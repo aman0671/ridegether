@@ -5,6 +5,32 @@ see [ridegether_v2/docs/testing/stage-1-checklist.md](ridegether_v2/docs/testing
 for automated test results). Everything below requires either your explicit go-ahead for a remote
 change, or tooling/hardware this machine doesn't have. Nothing here has been done yet.
 
+## Heads-up: the plan text already contains project-looking credentials
+
+Task 9 of the Stage 1 plan includes an example run command with what look like a real, already
+existing Supabase project URL, publishable key, and Google Map ID:
+
+- `SUPABASE_URL=https://gzwvfaopdrkhfjopblnu.supabase.co`
+- `SUPABASE_PUBLISHABLE_KEY=SUPABASE_PUBLISHABLE_KEY`
+- `GOOGLE_MAP_ID=9f79cd4c4982c43f69482527`
+
+These are safe to be public by design (a Supabase publishable/anon key and a Maps "Map ID" are both
+meant for client-side use, protected by RLS/API restrictions — unlike a service-role key). If this is
+your real, existing production project (the one behind the current browser MVP):
+
+- It likely **already has a real schema and a real `ride-api` function** — the reconstructed ones in
+  this repo are a best-effort guess and may not match. Compare before running `supabase db push` or
+  `supabase functions deploy ride-api` against this project.
+- **Do not deploy the reconstructed `ride-api` over the real one** without first checking what the
+  live function currently does (`supabase functions download ride-api`, or read it in the dashboard)
+  — the live website may depend on its current exact behavior, and overwriting it could break the
+  browser MVP you asked me not to touch.
+- Safer option for testing Stage 1: deploy the reconstructed function under a different name (e.g.
+  `ride-api-v2`) and point the app at that, or use a separate dev/staging Supabase project, until
+  fully reconciled.
+
+Tell me whether to reuse this project as-is, reconcile first, or use a separate project.
+
 ## 0. First: reconcile the reconstructed backend
 
 This workspace never contained the real `ride-api` Edge Function or Supabase schema — only the
