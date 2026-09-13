@@ -12,6 +12,10 @@
 .swiftpm/
 migrate_working_dir/
 
+# RideGether: real Google API keys, never commit these (see .example templates)
+android/app/secrets.properties
+ios/Flutter/Secrets.xcconfig
+
 # IntelliJ related
 *.iml
 *.ipr

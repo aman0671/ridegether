@@ -3,6 +3,10 @@
         android:label="ridegether_v2"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <!-- Value is injected from secrets.properties (git-ignored) via the Secrets Gradle Plugin. -->
+        <meta-data
+            android:name="com.google.android.geo.API_KEY"
+            android:value="${MAPS_API_KEY}" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
