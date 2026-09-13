@@ -1,15 +1,26 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
-    // Reads the Google Maps/Navigation API key from the git-ignored secrets.properties
-    // (falls back to local.defaults.properties) instead of hardcoding it.
-    id("com.google.android.libraries.mapsplatform.secrets-gradle-plugin")
+}
+
+// Reads the Google Maps/Navigation API key from the git-ignored secrets.properties (falls back to
+// local.defaults.properties). Read directly rather than via the Secrets Gradle Plugin, which does not
+// inject manifestPlaceholders correctly against this project's AGP/Gradle version.
+val secretsProperties = Properties().apply {
+    val secretsFile = file("secrets.properties")
+    val defaultsFile = file("local.defaults.properties")
+    val source = if (secretsFile.exists()) secretsFile else defaultsFile
+    source.inputStream().use { load(it) }
 }
 
 android {
     namespace = "app.ridegether.ridegether_v2"
-    compileSdk = flutter.compileSdkVersion
+    // flutter.compileSdkVersion resolves to 35 here, but flutter_plugin_android_lifecycle (pulled in
+    // by google_navigation_flutter) requires compiling against API 36+.
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -31,6 +42,7 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["MAPS_API_KEY"] = secretsProperties.getProperty("MAPS_API_KEY", "")
     }
 
     buildTypes {
@@ -50,6 +62,13 @@ kotlin {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+}
+
+// The Navigation SDK pulls in three Cronet artifacts that all declare the same AGP namespace
+// (org.chromium.net), which this AGP version rejects. We don't use Cronet directly (Supabase/http
+// calls don't depend on it), so drop it rather than pin AGP/Gradle versions down.
+configurations.all {
+    exclude(group = "org.chromium.net")
 }
 
 flutter {

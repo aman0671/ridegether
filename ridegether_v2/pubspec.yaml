@@ -49,6 +49,13 @@ dev_dependencies:
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
 
+# google_navigation_flutter 0.11.0 hardcodes Android compileSdk 35 in its own build file, but the
+# latest flutter_plugin_android_lifecycle (2.0.35, a transitive dep) now requires compileSdk 36+.
+# Pin to 2.0.26, the last version that targeted a fixed compileSdk 35, to keep them compatible.
+dependency_overrides:
+  flutter_plugin_android_lifecycle: 2.0.26
+
+
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
 
