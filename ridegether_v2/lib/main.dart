@@ -3,6 +3,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'app.dart';
 import 'config/app_config.dart';
+import 'core/navigation/app_router.dart';
+import 'features/rides/data/ride_api.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -11,5 +13,7 @@ Future<void> main() async {
     url: config.supabaseUrl,
     publishableKey: config.supabasePublishableKey,
   );
-  runApp(const RideGetherApp());
+  final rideApi = RideApi(SupabaseRideApiClient(Supabase.instance.client));
+  final appRouter = AppRouter(rideApi);
+  runApp(RideGetherApp(router: appRouter.router));
 }

@@ -5,6 +5,7 @@ import '../data/ride_api.dart';
 import '../domain/canonical_route.dart';
 import '../domain/ride.dart';
 import '../domain/ride_member.dart';
+import '../domain/route_candidate.dart';
 
 enum RideSessionStatus { idle, loading, waitingRoom, activeRide, error }
 
@@ -39,10 +40,25 @@ class RideSessionState {
         myMemberId: state.myMemberId,
       );
 
+  factory RideSessionState.fromCreatedRide(CreatedRide created) => RideSessionState._(
+        status: RideSessionStatus.waitingRoom,
+        ride: created.ride,
+        members: [created.member],
+        myMemberId: created.member.id,
+      );
+
   RideSessionState withRide(Ride nextRide) => RideSessionState._(
         status: nextRide.isActive ? RideSessionStatus.activeRide : RideSessionStatus.waitingRoom,
         ride: nextRide,
         activeRoute: activeRoute,
+        members: members,
+        myMemberId: myMemberId,
+      );
+
+  RideSessionState withActiveRoute(CanonicalRoute route) => RideSessionState._(
+        status: status,
+        ride: ride,
+        activeRoute: route,
         members: members,
         myMemberId: myMemberId,
       );
@@ -57,24 +73,69 @@ class RideSessionController extends ChangeNotifier {
   RideSessionState _state = const RideSessionState.idle();
   RideSessionState get state => _state;
 
-  Future<void> join(String code, String displayName) async {
-    _setState(const RideSessionState.loading());
-    try {
-      final result = await _api.joinRide(code, displayName);
-      _setState(RideSessionState.fromRideState(result));
-    } on ApiFailure catch (failure) {
-      _setState(RideSessionState.error(failure.message));
-    }
+  Future<void> createRide({
+    required String displayName,
+    String? name,
+    required String originPlaceId,
+    required String originName,
+    required double originLat,
+    required double originLng,
+    required String destinationPlaceId,
+    required String destinationName,
+    required double destinationLat,
+    required double destinationLng,
+    String travelMode = 'DRIVE',
+    int behindThresholdM = 800,
+  }) {
+    return _run((_) async {
+      final created = await _api.createRide(
+        displayName: displayName,
+        name: name,
+        originPlaceId: originPlaceId,
+        originName: originName,
+        originLat: originLat,
+        originLng: originLng,
+        destinationPlaceId: destinationPlaceId,
+        destinationName: destinationName,
+        destinationLat: destinationLat,
+        destinationLng: destinationLng,
+        travelMode: travelMode,
+        behindThresholdM: behindThresholdM,
+      );
+      return RideSessionState.fromCreatedRide(created);
+    });
   }
 
-  Future<void> startRide() async {
+  Future<void> join(String code, String displayName) {
+    return _run((_) async {
+      final result = await _api.joinRide(code, displayName);
+      return RideSessionState.fromRideState(result);
+    });
+  }
+
+  Future<void> selectRoute(RouteCandidate candidate) {
+    return _run((previous) async {
+      final ride = previous.ride;
+      if (ride == null) return previous;
+      final route = await _api.selectRoute(ride.id, candidate);
+      return previous.withActiveRoute(route);
+    });
+  }
+
+  Future<void> startRide() {
+    return _run((previous) async {
+      final ride = previous.ride;
+      if (ride == null) return previous;
+      final updated = await _api.startRide(ride.id);
+      return previous.withRide(updated);
+    });
+  }
+
+  Future<void> _run(Future<RideSessionState> Function(RideSessionState previous) action) async {
     final previous = _state;
-    final ride = previous.ride;
-    if (ride == null) return;
     _setState(const RideSessionState.loading());
     try {
-      final updated = await _api.startRide(ride.id);
-      _setState(previous.withRide(updated));
+      _setState(await action(previous));
     } on ApiFailure catch (failure) {
       _setState(RideSessionState.error(failure.message));
     }
