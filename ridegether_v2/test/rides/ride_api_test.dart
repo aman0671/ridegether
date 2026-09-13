@@ -1,0 +1,201 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ridegether_v2/core/api/api_failure.dart';
+import 'package:ridegether_v2/features/rides/data/ride_api.dart';
+import 'package:ridegether_v2/features/rides/domain/route_candidate.dart';
+
+class FakeRideApiClient implements RideApiClient {
+  FakeRideApiClient(this.response);
+  Map<String, dynamic> response;
+  Map<String, dynamic>? lastBody;
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
+    lastBody = body;
+    return response;
+  }
+}
+
+const rideJson = {
+  'id': 'ride-1',
+  'code': 'ABCD-1234',
+  'name': null,
+  'leaderUserId': 'leader-1',
+  'status': 'waiting',
+  'originName': 'Origin',
+  'destinationName': 'Destination',
+  'travelMode': 'DRIVE',
+  'behindThresholdM': 800,
+  'activeRouteVersion': null,
+};
+
+const memberJson = {
+  'id': 'member-1',
+  'rideId': 'ride-1',
+  'userId': 'leader-1',
+  'displayName': 'Leader',
+  'role': 'leader',
+  'joinedAt': '2026-09-13T10:00:00.000Z',
+};
+
+const canonicalRouteJson = {
+  'version': 1,
+  'routeToken': 'token-1',
+  'encodedPolyline': 'encoded-1',
+  'distanceM': 1000,
+  'durationS': 600,
+  'originLat': 1.0,
+  'originLng': 2.0,
+  'destinationLat': 3.0,
+  'destinationLng': 4.0,
+};
+
+void main() {
+  test('backend ride_not_found becomes a friendly ApiFailure, not a raw code', () async {
+    final api = RideApi(FakeRideApiClient({'error': 'ride_not_found'}));
+
+    await expectLater(
+      () => api.getState('ride-1'),
+      throwsA(
+        isA<ApiFailure>().having((f) => f.message, 'message', 'This ride has ended or no longer exists.'),
+      ),
+    );
+  });
+
+  test('createRide sends the create action and parses ride + member', () async {
+    final client = FakeRideApiClient({'ride': rideJson, 'member': memberJson});
+    final api = RideApi(client);
+
+    final result = await api.createRide(
+      displayName: 'Leader',
+      originPlaceId: 'origin-place',
+      originName: 'Origin',
+      originLat: 1,
+      originLng: 2,
+      destinationPlaceId: 'dest-place',
+      destinationName: 'Destination',
+      destinationLat: 3,
+      destinationLng: 4,
+    );
+
+    expect(client.lastBody!['action'], 'create');
+    expect(result.ride.id, 'ride-1');
+    expect(result.member.role, 'leader');
+  });
+
+  test('previewRide parses the ride', () async {
+    final client = FakeRideApiClient({'ride': rideJson});
+    final api = RideApi(client);
+
+    final ride = await api.previewRide('ABCD-1234');
+
+    expect(client.lastBody, {'action': 'preview', 'code': 'ABCD-1234'});
+    expect(ride.code, 'ABCD-1234');
+    expect(ride.isWaiting, true);
+  });
+
+  test('joinRide returns ride status so late joiners can be routed to the live screen', () async {
+    final activeRide = {...rideJson, 'status': 'active', 'activeRouteVersion': 1};
+    final client = FakeRideApiClient({
+      'ride': activeRide,
+      'activeRoute': canonicalRouteJson,
+      'members': [memberJson],
+      'myMemberId': 'member-2',
+    });
+    final api = RideApi(client);
+
+    final state = await api.joinRide('ABCD-1234', 'Rider One');
+
+    expect(client.lastBody, {'action': 'join', 'code': 'ABCD-1234', 'displayName': 'Rider One'});
+    expect(state.ride.isActive, true);
+    expect(state.activeRoute?.version, 1);
+    expect(state.members, hasLength(1));
+    expect(state.myMemberId, 'member-2');
+  });
+
+  test('getState parses a null activeRoute before a route is selected', () async {
+    final client = FakeRideApiClient({
+      'ride': rideJson,
+      'activeRoute': null,
+      'members': [memberJson],
+      'myMemberId': 'member-1',
+    });
+    final api = RideApi(client);
+
+    final state = await api.getState('ride-1');
+
+    expect(client.lastBody, {'action': 'state', 'rideId': 'ride-1'});
+    expect(state.activeRoute, isNull);
+  });
+
+  test('searchPlaces parses suggestions', () async {
+    final client = FakeRideApiClient({
+      'suggestions': [
+        {'placeId': 'p1', 'description': '221B Baker Street'},
+      ],
+    });
+    final api = RideApi(client);
+
+    final suggestions = await api.searchPlaces('Baker', 'session-1');
+
+    expect(client.lastBody, {'action': 'place_search', 'input': 'Baker', 'sessionToken': 'session-1'});
+    expect(suggestions, [(placeId: 'p1', description: '221B Baker Street')]);
+  });
+
+  test('getPlaceDetails parses a place', () async {
+    final client = FakeRideApiClient({
+      'place': {'placeId': 'p1', 'name': 'Baker Street', 'lat': 1.5, 'lng': 2.5},
+    });
+    final api = RideApi(client);
+
+    final place = await api.getPlaceDetails('p1', 'session-1');
+
+    expect(client.lastBody, {'action': 'place_details', 'placeId': 'p1', 'sessionToken': 'session-1'});
+    expect(place, (placeId: 'p1', name: 'Baker Street', lat: 1.5, lng: 2.5));
+  });
+
+  test('getRouteOptions parses candidates without storing them', () async {
+    final client = FakeRideApiClient({
+      'candidates': [
+        {'routeToken': 'token-1', 'encodedPolyline': 'poly-1', 'distanceM': 1000, 'durationS': 600},
+      ],
+    });
+    final api = RideApi(client);
+
+    final candidates = await api.getRouteOptions('ride-1');
+
+    expect(client.lastBody, {'action': 'route_options', 'rideId': 'ride-1'});
+    expect(candidates.single.routeToken, 'token-1');
+  });
+
+  test('selectRoute sends the chosen candidate and parses the stored canonical route', () async {
+    final client = FakeRideApiClient({'activeRoute': canonicalRouteJson});
+    final api = RideApi(client);
+    const candidate = RouteCandidate(
+      routeToken: 'token-1',
+      encodedPolyline: 'encoded-1',
+      distanceM: 1000,
+      durationS: 600,
+    );
+
+    final route = await api.selectRoute('ride-1', candidate);
+
+    expect(client.lastBody, {
+      'action': 'select_route',
+      'rideId': 'ride-1',
+      'candidate': candidate.toJson(),
+    });
+    expect(route.version, 1);
+  });
+
+  test('startRide parses the now-active ride', () async {
+    final client = FakeRideApiClient({
+      'ride': {...rideJson, 'status': 'active', 'activeRouteVersion': 1},
+    });
+    final api = RideApi(client);
+
+    final ride = await api.startRide('ride-1');
+
+    expect(client.lastBody, {'action': 'start', 'rideId': 'ride-1'});
+    expect(ride.isActive, true);
+  });
+}
