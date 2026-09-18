@@ -1,7 +1,7 @@
-import { assertEquals } from 'jsr:@std/assert@1';
+import { assertEquals } from "jsr:@std/assert@1";
 import {
-  handleRideApiAction,
   type CreateRideInput,
+  handleRideApiAction,
   type InsertRideRouteInput,
   type LastLocationRecord,
   type MemberRole,
@@ -10,8 +10,27 @@ import {
   type RideMemberRecord,
   type RideRecord,
   type RideRouteRecord,
-} from './handler.ts';
-import type { PlaceDetails, PlaceSuggestion, RouteCandidate, TravelMode } from './route_helpers.ts';
+} from "./handler.ts";
+import type {
+  PlaceDetails,
+  PlaceSuggestion,
+  RouteCandidate,
+  TravelMode,
+} from "./route_helpers.ts";
+
+type LocationCall = {
+  rideId: string;
+  memberId: string;
+  latitude: number;
+  longitude: number;
+  speedMps: number | null;
+  headingDeg: number | null;
+  accuracyM: number | null;
+  routeProgressM: number;
+  navigationState: "onRoute" | "offRoute" | "rejoining" | "arrived";
+  routeVersion: number;
+  recordedAt: string;
+};
 
 class FakeRideApiDeps implements RideApiDeps {
   rides = new Map<string, RideRecord>();
@@ -22,6 +41,8 @@ class FakeRideApiDeps implements RideApiDeps {
   atomicStartCalls = 0;
   atomicEndCalls = 0;
   atomicLeaveCalls = 0;
+  locationCalls: LocationCall[] = [];
+  avatarCalls: Array<{ memberId: string; avatarPath: string | null }> = [];
 
   private newId(prefix: string): string {
     return `${prefix}-${this.nextId++}`;
@@ -29,20 +50,20 @@ class FakeRideApiDeps implements RideApiDeps {
 
   seedRide(overrides: Partial<RideRecord> = {}): RideRecord {
     const ride: RideRecord = {
-      id: this.newId('ride'),
-      code: 'ABCD-1234',
+      id: this.newId("ride"),
+      code: "ABCD-1234",
       name: null,
-      leaderUserId: 'leader-1',
-      status: 'waiting',
-      originPlaceId: 'origin-place',
-      originName: 'Origin',
+      leaderUserId: "leader-1",
+      status: "waiting",
+      originPlaceId: "origin-place",
+      originName: "Origin",
       originLat: 1,
       originLng: 2,
-      destinationPlaceId: 'dest-place',
-      destinationName: 'Destination',
+      destinationPlaceId: "dest-place",
+      destinationName: "Destination",
       destinationLat: 3,
       destinationLng: 4,
-      travelMode: 'DRIVE',
+      travelMode: "DRIVE",
       behindThresholdM: 800,
       activeRouteVersion: null,
       startedAt: null,
@@ -55,22 +76,29 @@ class FakeRideApiDeps implements RideApiDeps {
     return ride;
   }
 
-  seedMember(rideId: string, userId: string, role: MemberRole = 'rider'): RideMemberRecord {
+  seedMember(
+    rideId: string,
+    userId: string,
+    role: MemberRole = "rider",
+  ): RideMemberRecord {
     const member: RideMemberRecord = {
-      id: this.newId('member'),
+      id: this.newId("member"),
       rideId,
       userId,
       displayName: userId,
       role,
       joinedAt: new Date().toISOString(),
-    };
+      avatarPath: null,
+    } as RideMemberRecord;
     this.membersByRide.get(rideId)!.push(member);
     return member;
   }
 
-  createRide(input: CreateRideInput): Promise<{ ride: RideRecord; member: RideMemberRecord }> {
+  createRide(
+    input: CreateRideInput,
+  ): Promise<{ ride: RideRecord; member: RideMemberRecord }> {
     const ride = this.seedRide({
-      code: this.newId('CODE'),
+      code: this.newId("CODE"),
       leaderUserId: input.leaderUserId,
       name: input.name,
       originPlaceId: input.originPlaceId,
@@ -84,7 +112,7 @@ class FakeRideApiDeps implements RideApiDeps {
       travelMode: input.travelMode,
       behindThresholdM: input.behindThresholdM,
     });
-    const member = this.seedMember(ride.id, input.leaderUserId, 'leader');
+    const member = this.seedMember(ride.id, input.leaderUserId, "leader");
     return Promise.resolve({ ride, member });
   }
 
@@ -100,18 +128,26 @@ class FakeRideApiDeps implements RideApiDeps {
   }
 
   getMember(rideId: string, userId: string): Promise<RideMemberRecord | null> {
-    return Promise.resolve(this.membersByRide.get(rideId)?.find((m) => m.userId === userId) ?? null);
+    return Promise.resolve(
+      this.membersByRide.get(rideId)?.find((m) => m.userId === userId) ?? null,
+    );
   }
 
-  addMember(rideId: string, userId: string, displayName: string, role: MemberRole): Promise<RideMemberRecord> {
+  addMember(
+    rideId: string,
+    userId: string,
+    displayName: string,
+    role: MemberRole,
+  ): Promise<RideMemberRecord> {
     const member: RideMemberRecord = {
-      id: this.newId('member'),
+      id: this.newId("member"),
       rideId,
       userId,
       displayName,
       role,
       joinedAt: new Date().toISOString(),
-    };
+      avatarPath: null,
+    } as RideMemberRecord;
     this.membersByRide.get(rideId)!.push(member);
     return Promise.resolve(member);
   }
@@ -131,18 +167,22 @@ class FakeRideApiDeps implements RideApiDeps {
   getActiveRoute(rideId: string): Promise<RideRouteRecord | null> {
     const ride = this.rides.get(rideId);
     if (!ride || ride.activeRouteVersion == null) return Promise.resolve(null);
-    const route = this.routesByRide.get(rideId)?.find((r) => r.version === ride.activeRouteVersion);
+    const route = this.routesByRide.get(rideId)?.find((r) =>
+      r.version === ride.activeRouteVersion
+    );
     return Promise.resolve(route ?? null);
   }
 
   getMaxRouteVersion(rideId: string): Promise<number> {
     const routes = this.routesByRide.get(rideId) ?? [];
-    return Promise.resolve(routes.reduce((max, r) => Math.max(max, r.version), 0));
+    return Promise.resolve(
+      routes.reduce((max, r) => Math.max(max, r.version), 0),
+    );
   }
 
   insertRideRoute(input: InsertRideRouteInput): Promise<RideRouteRecord> {
     const route: RideRouteRecord = {
-      id: this.newId('route'),
+      id: this.newId("route"),
       createdAt: new Date().toISOString(),
       ...input,
     };
@@ -150,7 +190,9 @@ class FakeRideApiDeps implements RideApiDeps {
     return Promise.resolve(route);
   }
 
-  async selectRoute(input: Omit<InsertRideRouteInput, 'version'>): Promise<RideRouteRecord> {
+  async selectRoute(
+    input: Omit<InsertRideRouteInput, "version">,
+  ): Promise<RideRouteRecord> {
     this.atomicSelectCalls++;
     const version = (await this.getMaxRouteVersion(input.rideId)) + 1;
     const route = await this.insertRideRoute({ ...input, version });
@@ -166,7 +208,7 @@ class FakeRideApiDeps implements RideApiDeps {
 
   markRideActive(rideId: string): Promise<RideRecord> {
     const ride = this.rides.get(rideId)!;
-    ride.status = 'active';
+    ride.status = "active";
     ride.startedAt = new Date().toISOString();
     return Promise.resolve(ride);
   }
@@ -179,7 +221,7 @@ class FakeRideApiDeps implements RideApiDeps {
   endRide(rideId: string, _userId: string): Promise<RideRecord> {
     this.atomicEndCalls++;
     const ride = this.rides.get(rideId)!;
-    ride.status = 'ended';
+    ride.status = "ended";
     ride.endedAt = new Date().toISOString();
     return Promise.resolve(ride);
   }
@@ -187,16 +229,41 @@ class FakeRideApiDeps implements RideApiDeps {
   leaveRide(rideId: string, userId: string): Promise<void> {
     this.atomicLeaveCalls++;
     const members = this.membersByRide.get(rideId) ?? [];
-    this.membersByRide.set(rideId, members.filter((member) => member.userId !== userId));
+    this.membersByRide.set(
+      rideId,
+      members.filter((member) => member.userId !== userId),
+    );
     return Promise.resolve();
   }
 
-  searchPlaces(_input: string, _sessionToken: string): Promise<PlaceSuggestion[]> {
+  upsertLatestLocation(input: LocationCall): Promise<void> {
+    this.locationCalls.push(input);
+    return Promise.resolve();
+  }
+
+  setMemberAvatar(
+    memberId: string,
+    avatarPath: string | null,
+  ): Promise<RideMemberRecord> {
+    this.avatarCalls.push({ memberId, avatarPath });
+    const member = [...this.membersByRide.values()].flat().find((entry) =>
+      entry.id === memberId
+    )!;
+    return Promise.resolve({ ...member, avatarPath } as RideMemberRecord);
+  }
+
+  searchPlaces(
+    _input: string,
+    _sessionToken: string,
+  ): Promise<PlaceSuggestion[]> {
     return Promise.resolve([]);
   }
 
-  getPlaceDetails(placeId: string, _sessionToken: string): Promise<PlaceDetails> {
-    return Promise.resolve({ placeId, name: 'Fake place', lat: 0, lng: 0 });
+  getPlaceDetails(
+    placeId: string,
+    _sessionToken: string,
+  ): Promise<PlaceDetails> {
+    return Promise.resolve({ placeId, name: "Fake place", lat: 0, lng: 0 });
   }
 
   computeRouteCandidates(
@@ -205,99 +272,293 @@ class FakeRideApiDeps implements RideApiDeps {
     _travelMode: TravelMode,
   ): Promise<RouteCandidate[]> {
     return Promise.resolve([
-      { routeToken: 'token-1', encodedPolyline: 'poly-1', distanceM: 1000, durationS: 600 },
-      { routeToken: 'token-2', encodedPolyline: 'poly-2', distanceM: 1200, durationS: 500 },
+      {
+        routeToken: "token-1",
+        encodedPolyline: "poly-1",
+        distanceM: 1000,
+        durationS: 600,
+      },
+      {
+        routeToken: "token-2",
+        encodedPolyline: "poly-2",
+        distanceM: 1200,
+        durationS: 500,
+      },
     ]);
   }
 }
 
-const candidate = { routeToken: 'token-1', encodedPolyline: 'poly-1', distanceM: 1000, durationS: 600 };
+const candidate = {
+  routeToken: "token-1",
+  encodedPolyline: "poly-1",
+  distanceM: 1000,
+  durationS: 600,
+};
 
-Deno.test('a member may request the current state', async () => {
+function locationPayload(
+  rideId: string,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    action: "location",
+    rideId,
+    memberId: "forged-member-id",
+    latitude: 12.9716,
+    longitude: 77.5946,
+    speedMps: 15.2,
+    headingDeg: 90,
+    accuracyM: 4,
+    routeProgressM: 1200,
+    navigationState: "onRoute",
+    routeVersion: 2,
+    recordedAt: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+Deno.test("location saves the authenticated member state", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active", activeRouteVersion: 2 });
+  const rider = deps.seedMember(ride.id, "rider-1");
+
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "rider-1" },
+    locationPayload(ride.id),
+  );
+
+  assertEquals(result, { saved: true });
+  assertEquals(deps.locationCalls[0].memberId, rider.id);
+  assertEquals(deps.locationCalls[0].routeVersion, 2);
+});
+
+Deno.test("location rejects a caller who is not a ride member", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active", activeRouteVersion: 2 });
+
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "stranger" },
+    locationPayload(ride.id),
+  );
+
+  assertEquals(result, { error: "not_a_member" });
+  assertEquals(deps.locationCalls, []);
+});
+
+for (
+  const [name, overrides] of [
+    ["latitude below -90", { latitude: -90.1 }],
+    ["longitude above 180", { longitude: 180.1 }],
+  ] as const
+) {
+  Deno.test(`location rejects ${name}`, async () => {
+    const deps = new FakeRideApiDeps();
+    const ride = deps.seedRide({ status: "active", activeRouteVersion: 2 });
+    deps.seedMember(ride.id, "rider-1");
+
+    const result = await handleRideApiAction(
+      deps,
+      { userId: "rider-1" },
+      locationPayload(ride.id, overrides),
+    );
+
+    assertEquals(result, { error: "invalid_location" });
+    assertEquals(deps.locationCalls, []);
+  });
+}
+
+Deno.test("location rejects a timestamp more than 30 seconds in the future", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active", activeRouteVersion: 2 });
+  deps.seedMember(ride.id, "rider-1");
+
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "rider-1" },
+    locationPayload(ride.id, {
+      recordedAt: new Date(Date.now() + 31_000).toISOString(),
+    }),
+  );
+
+  assertEquals(result, { error: "invalid_location" });
+  assertEquals(deps.locationCalls, []);
+});
+
+Deno.test("location rejects a route version other than the active route version", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active", activeRouteVersion: 2 });
+  deps.seedMember(ride.id, "rider-1");
+
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "rider-1" },
+    locationPayload(ride.id, { routeVersion: 1 }),
+  );
+
+  assertEquals(result, { error: "route_version_mismatch" });
+  assertEquals(deps.locationCalls, []);
+});
+
+for (
+  const [name, overrides] of [
+    ["an unsupported navigation state", { navigationState: "paused" }],
+    ["a non-finite speed", { speedMps: Number.NaN }],
+    ["a non-finite heading", { headingDeg: Number.NaN }],
+    ["a non-finite accuracy", { accuracyM: Number.NaN }],
+  ] as const
+) {
+  Deno.test(`location rejects ${name}`, async () => {
+    const deps = new FakeRideApiDeps();
+    const ride = deps.seedRide({ status: "active", activeRouteVersion: 2 });
+    deps.seedMember(ride.id, "rider-1");
+
+    const result = await handleRideApiAction(
+      deps,
+      { userId: "rider-1" },
+      locationPayload(ride.id, overrides),
+    );
+
+    assertEquals(result, { error: "invalid_location" });
+  });
+}
+
+Deno.test("set_avatar accepts only the authenticated user avatar path", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'leader-1', 'leader');
-  deps.seedMember(ride.id, 'rider-1', 'rider');
+  const rider = deps.seedMember(ride.id, "rider-1");
 
-  const result = await handleRideApiAction(deps, { userId: 'rider-1' }, { action: 'state', rideId: ride.id });
+  const saved = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "set_avatar",
+    rideId: ride.id,
+    avatarPath: "rider-1/avatar.jpg",
+  });
+  const removed = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "set_avatar",
+    rideId: ride.id,
+    avatarPath: null,
+  });
+
+  assertEquals(saved.error, undefined);
+  assertEquals(removed.error, undefined);
+  assertEquals(deps.avatarCalls, [
+    { memberId: rider.id, avatarPath: "rider-1/avatar.jpg" },
+    { memberId: rider.id, avatarPath: null },
+  ]);
+});
+
+Deno.test("set_avatar rejects a path outside the authenticated user avatar object", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide();
+  deps.seedMember(ride.id, "rider-1");
+
+  const result = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "set_avatar",
+    rideId: ride.id,
+    avatarPath: "other-user/avatar.jpg",
+  });
+
+  assertEquals(result, { error: "invalid_avatar_path" });
+  assertEquals(deps.avatarCalls, []);
+});
+
+Deno.test("a member may request the current state", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide();
+  deps.seedMember(ride.id, "leader-1", "leader");
+  deps.seedMember(ride.id, "rider-1", "rider");
+
+  const result = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "state",
+    rideId: ride.id,
+  });
 
   assertEquals(result.error, undefined);
   assertEquals((result.ride as RideRecord).id, ride.id);
 });
 
-Deno.test('state rejects a caller who is not a ride member', async () => {
+Deno.test("state rejects a caller who is not a ride member", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'leader-1', 'leader');
+  deps.seedMember(ride.id, "leader-1", "leader");
 
-  const result = await handleRideApiAction(deps, { userId: 'stranger' }, { action: 'state', rideId: ride.id });
-
-  assertEquals(result, { error: 'not_a_member' });
-});
-
-Deno.test('state on an unknown ride id returns ride_not_found', async () => {
-  const deps = new FakeRideApiDeps();
-  const result = await handleRideApiAction(deps, { userId: 'anyone' }, { action: 'state', rideId: 'missing' });
-  assertEquals(result, { error: 'ride_not_found' });
-});
-
-Deno.test('joining a waiting ride keeps ride.status waiting', async () => {
-  const deps = new FakeRideApiDeps();
-  const ride = deps.seedRide({ status: 'waiting' });
-  deps.seedMember(ride.id, 'leader-1', 'leader');
-
-  const result = await handleRideApiAction(deps, { userId: 'rider-1' }, {
-    action: 'join',
-    code: ride.code,
-    displayName: 'Rider One',
+  const result = await handleRideApiAction(deps, { userId: "stranger" }, {
+    action: "state",
+    rideId: ride.id,
   });
 
-  assertEquals((result.ride as RideRecord).status, 'waiting');
+  assertEquals(result, { error: "not_a_member" });
 });
 
-Deno.test('joining an active ride returns ride.status active for a late joiner', async () => {
+Deno.test("state on an unknown ride id returns ride_not_found", async () => {
   const deps = new FakeRideApiDeps();
-  const ride = deps.seedRide({ status: 'active', activeRouteVersion: 1 });
-  deps.seedMember(ride.id, 'leader-1', 'leader');
+  const result = await handleRideApiAction(deps, { userId: "anyone" }, {
+    action: "state",
+    rideId: "missing",
+  });
+  assertEquals(result, { error: "ride_not_found" });
+});
 
-  const result = await handleRideApiAction(deps, { userId: 'rider-late' }, {
-    action: 'join',
+Deno.test("joining a waiting ride keeps ride.status waiting", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "waiting" });
+  deps.seedMember(ride.id, "leader-1", "leader");
+
+  const result = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "join",
     code: ride.code,
-    displayName: 'Late Rider',
+    displayName: "Rider One",
   });
 
-  assertEquals((result.ride as RideRecord).status, 'active');
+  assertEquals((result.ride as RideRecord).status, "waiting");
 });
 
-Deno.test('joining without a display name for a new member fails', async () => {
+Deno.test("joining an active ride returns ride.status active for a late joiner", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active", activeRouteVersion: 1 });
+  deps.seedMember(ride.id, "leader-1", "leader");
+
+  const result = await handleRideApiAction(deps, { userId: "rider-late" }, {
+    action: "join",
+    code: ride.code,
+    displayName: "Late Rider",
+  });
+
+  assertEquals((result.ride as RideRecord).status, "active");
+});
+
+Deno.test("joining without a display name for a new member fails", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'leader-1', 'leader');
+  deps.seedMember(ride.id, "leader-1", "leader");
 
-  const result = await handleRideApiAction(deps, { userId: 'rider-1' }, { action: 'join', code: ride.code });
-
-  assertEquals(result, { error: 'display_name_required' });
-});
-
-Deno.test('joining an unknown code returns ride_not_found', async () => {
-  const deps = new FakeRideApiDeps();
-  const result = await handleRideApiAction(deps, { userId: 'rider-1' }, {
-    action: 'join',
-    code: 'NOPE-0000',
-    displayName: 'Rider',
+  const result = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "join",
+    code: ride.code,
   });
-  assertEquals(result, { error: 'ride_not_found' });
+
+  assertEquals(result, { error: "display_name_required" });
 });
 
-Deno.test('join normalizes lowercase codes with spaces', async () => {
+Deno.test("joining an unknown code returns ride_not_found", async () => {
   const deps = new FakeRideApiDeps();
-  const ride = deps.seedRide({ code: 'ABCD-1234' });
-  deps.seedMember(ride.id, 'leader-1', 'leader');
+  const result = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "join",
+    code: "NOPE-0000",
+    displayName: "Rider",
+  });
+  assertEquals(result, { error: "ride_not_found" });
+});
 
-  const result = await handleRideApiAction(deps, { userId: 'rider-1' }, {
-    action: 'join',
-    code: '  abcd 1234  ',
-    displayName: 'Rider',
+Deno.test("join normalizes lowercase codes with spaces", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ code: "ABCD-1234" });
+  deps.seedMember(ride.id, "leader-1", "leader");
+
+  const result = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "join",
+    code: "  abcd 1234  ",
+    displayName: "Rider",
   });
 
   assertEquals((result.ride as RideRecord).id, ride.id);
@@ -305,71 +566,74 @@ Deno.test('join normalizes lowercase codes with spaces', async () => {
 
 for (
   const [name, overrides] of [
-    ['blank origin name', { originName: '   ' }],
-    ['non-finite origin latitude', { originLat: Number.NaN }],
-    ['out-of-range destination longitude', { destinationLng: 181 }],
-    ['threshold below live constraint', { behindThresholdM: 99 }],
-    ['threshold above live constraint', { behindThresholdM: 10001 }],
+    ["blank origin name", { originName: "   " }],
+    ["non-finite origin latitude", { originLat: Number.NaN }],
+    ["out-of-range destination longitude", { destinationLng: 181 }],
+    ["threshold below live constraint", { behindThresholdM: 99 }],
+    ["threshold above live constraint", { behindThresholdM: 10001 }],
   ] as const
 ) {
   Deno.test(`create rejects ${name}`, async () => {
     const deps = new FakeRideApiDeps();
-    const result = await handleRideApiAction(deps, { userId: 'leader-1' }, {
-      action: 'create',
-      displayName: 'Leader',
-      originName: 'Origin',
+    const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+      action: "create",
+      displayName: "Leader",
+      originName: "Origin",
       originLat: 12.9,
       originLng: 77.6,
-      destinationName: 'Destination',
+      destinationName: "Destination",
       destinationLat: 13,
       destinationLng: 77.7,
       behindThresholdM: 800,
       ...overrides,
     });
 
-    assertEquals(result, { error: 'invalid_ride_details' });
+    assertEquals(result, { error: "invalid_ride_details" });
   });
 }
 
-Deno.test('only the leader may request route_options', async () => {
+Deno.test("only the leader may request route_options", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'leader-1', 'leader');
-  deps.seedMember(ride.id, 'rider-1', 'rider');
+  deps.seedMember(ride.id, "leader-1", "leader");
+  deps.seedMember(ride.id, "rider-1", "rider");
 
-  const asRider = await handleRideApiAction(deps, { userId: 'rider-1' }, { action: 'route_options', rideId: ride.id });
-  assertEquals(asRider, { error: 'leader_only' });
+  const asRider = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "route_options",
+    rideId: ride.id,
+  });
+  assertEquals(asRider, { error: "leader_only" });
 
-  const asLeader = await handleRideApiAction(deps, { userId: 'leader-1' }, {
-    action: 'route_options',
+  const asLeader = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "route_options",
     rideId: ride.id,
   });
   assertEquals(Array.isArray(asLeader.candidates), true);
   assertEquals((asLeader.candidates as unknown[]).length, 2);
 });
 
-Deno.test('only the leader may select a route', async () => {
+Deno.test("only the leader may select a route", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'leader-1', 'leader');
-  deps.seedMember(ride.id, 'rider-1', 'rider');
+  deps.seedMember(ride.id, "leader-1", "leader");
+  deps.seedMember(ride.id, "rider-1", "rider");
 
-  const result = await handleRideApiAction(deps, { userId: 'rider-1' }, {
-    action: 'select_route',
+  const result = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "select_route",
     rideId: ride.id,
     candidate,
   });
 
-  assertEquals(result, { error: 'leader_only' });
+  assertEquals(result, { error: "leader_only" });
 });
 
-Deno.test('select_route inserts version 1 when none exists', async () => {
+Deno.test("select_route inserts version 1 when none exists", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'leader-1', 'leader');
+  deps.seedMember(ride.id, "leader-1", "leader");
 
-  const result = await handleRideApiAction(deps, { userId: 'leader-1' }, {
-    action: 'select_route',
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "select_route",
     rideId: ride.id,
     candidate,
   });
@@ -379,124 +643,170 @@ Deno.test('select_route inserts version 1 when none exists', async () => {
   assertEquals(deps.atomicSelectCalls, 1);
 });
 
-Deno.test('a later select_route creates max(version)+1', async () => {
+Deno.test("a later select_route creates max(version)+1", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'leader-1', 'leader');
+  deps.seedMember(ride.id, "leader-1", "leader");
 
-  await handleRideApiAction(deps, { userId: 'leader-1' }, { action: 'select_route', rideId: ride.id, candidate });
-  const second = await handleRideApiAction(deps, { userId: 'leader-1' }, {
-    action: 'select_route',
+  await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "select_route",
     rideId: ride.id,
-    candidate: { ...candidate, routeToken: 'token-2' },
+    candidate,
+  });
+  const second = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "select_route",
+    rideId: ride.id,
+    candidate: { ...candidate, routeToken: "token-2" },
   });
 
   assertEquals((second.activeRoute as RideRouteRecord).version, 2);
   assertEquals(deps.rides.get(ride.id)!.activeRouteVersion, 2);
 });
 
-Deno.test('select_route is rejected once the ride is active', async () => {
+Deno.test("select_route is rejected once the ride is active", async () => {
   const deps = new FakeRideApiDeps();
-  const ride = deps.seedRide({ status: 'active', activeRouteVersion: 1 });
-  deps.seedMember(ride.id, 'leader-1', 'leader');
+  const ride = deps.seedRide({ status: "active", activeRouteVersion: 1 });
+  deps.seedMember(ride.id, "leader-1", "leader");
 
-  const result = await handleRideApiAction(deps, { userId: 'leader-1' }, {
-    action: 'select_route',
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "select_route",
     rideId: ride.id,
     candidate,
   });
 
-  assertEquals(result, { error: 'active_route_change_not_enabled' });
+  assertEquals(result, { error: "active_route_change_not_enabled" });
 });
 
-Deno.test('state returns activeRoute matching rides.active_route_version', async () => {
+Deno.test("state returns activeRoute matching rides.active_route_version", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'leader-1', 'leader');
+  deps.seedMember(ride.id, "leader-1", "leader");
 
-  await handleRideApiAction(deps, { userId: 'leader-1' }, { action: 'select_route', rideId: ride.id, candidate });
-  const state = await handleRideApiAction(deps, { userId: 'leader-1' }, { action: 'state', rideId: ride.id });
+  await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "select_route",
+    rideId: ride.id,
+    candidate,
+  });
+  const state = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "state",
+    rideId: ride.id,
+  });
 
-  assertEquals((state.activeRoute as RideRouteRecord).version, deps.rides.get(ride.id)!.activeRouteVersion);
+  assertEquals(
+    (state.activeRoute as RideRouteRecord).version,
+    deps.rides.get(ride.id)!.activeRouteVersion,
+  );
 });
 
-Deno.test('start requires a selected route', async () => {
+Deno.test("start requires a selected route", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'leader-1', 'leader');
+  deps.seedMember(ride.id, "leader-1", "leader");
 
-  const result = await handleRideApiAction(deps, { userId: 'leader-1' }, { action: 'start', rideId: ride.id });
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "start",
+    rideId: ride.id,
+  });
 
-  assertEquals(result, { error: 'route_required' });
+  assertEquals(result, { error: "route_required" });
 });
 
-Deno.test('leader can start a ride once a route is selected', async () => {
+Deno.test("leader can start a ride once a route is selected", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'leader-1', 'leader');
-  await handleRideApiAction(deps, { userId: 'leader-1' }, { action: 'select_route', rideId: ride.id, candidate });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "select_route",
+    rideId: ride.id,
+    candidate,
+  });
 
-  const result = await handleRideApiAction(deps, { userId: 'leader-1' }, { action: 'start', rideId: ride.id });
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "start",
+    rideId: ride.id,
+  });
 
-  assertEquals((result.ride as RideRecord).status, 'active');
+  assertEquals((result.ride as RideRecord).status, "active");
   assertEquals(deps.atomicStartCalls, 1);
 });
 
-Deno.test('a rider may not start the ride', async () => {
+Deno.test("a rider may not start the ride", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'leader-1', 'leader');
-  deps.seedMember(ride.id, 'rider-1', 'rider');
-  await handleRideApiAction(deps, { userId: 'leader-1' }, { action: 'select_route', rideId: ride.id, candidate });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  deps.seedMember(ride.id, "rider-1", "rider");
+  await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "select_route",
+    rideId: ride.id,
+    candidate,
+  });
 
-  const result = await handleRideApiAction(deps, { userId: 'rider-1' }, { action: 'start', rideId: ride.id });
+  const result = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "start",
+    rideId: ride.id,
+  });
 
-  assertEquals(result, { error: 'leader_only' });
+  assertEquals(result, { error: "leader_only" });
 });
 
-Deno.test('an active rider can leave and immediately loses membership', async () => {
+Deno.test("an active rider can leave and immediately loses membership", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'leader-1', 'leader');
-  deps.seedMember(ride.id, 'rider-1', 'rider');
+  deps.seedMember(ride.id, "leader-1", "leader");
+  deps.seedMember(ride.id, "rider-1", "rider");
 
-  const result = await handleRideApiAction(deps, { userId: 'rider-1' }, { action: 'leave', rideId: ride.id });
+  const result = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "leave",
+    rideId: ride.id,
+  });
 
   assertEquals(result, { left: true });
   assertEquals(deps.atomicLeaveCalls, 1);
-  assertEquals(await deps.getMember(ride.id, 'rider-1'), null);
+  assertEquals(await deps.getMember(ride.id, "rider-1"), null);
 });
 
-Deno.test('the leader must end instead of leaving the ride', async () => {
+Deno.test("the leader must end instead of leaving the ride", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'leader-1', 'leader');
+  deps.seedMember(ride.id, "leader-1", "leader");
 
-  const result = await handleRideApiAction(deps, { userId: 'leader-1' }, { action: 'leave', rideId: ride.id });
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "leave",
+    rideId: ride.id,
+  });
 
-  assertEquals(result, { error: 'leader_must_end' });
+  assertEquals(result, { error: "leader_must_end" });
   assertEquals(deps.atomicLeaveCalls, 0);
 });
 
-Deno.test('only the leader may end a ride', async () => {
+Deno.test("only the leader may end a ride", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'rider-1', 'rider');
+  deps.seedMember(ride.id, "rider-1", "rider");
 
-  const result = await handleRideApiAction(deps, { userId: 'rider-1' }, { action: 'end', rideId: ride.id });
+  const result = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "end",
+    rideId: ride.id,
+  });
 
-  assertEquals(result, { error: 'leader_only' });
+  assertEquals(result, { error: "leader_only" });
 });
 
-Deno.test('ending a ride returns the ended ride and blocks later state reads', async () => {
+Deno.test("ending a ride returns the ended ride and blocks later state reads", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
-  deps.seedMember(ride.id, 'leader-1', 'leader');
+  deps.seedMember(ride.id, "leader-1", "leader");
 
-  const result = await handleRideApiAction(deps, { userId: 'leader-1' }, { action: 'end', rideId: ride.id });
-  const laterState = await handleRideApiAction(deps, { userId: 'leader-1' }, { action: 'state', rideId: ride.id });
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "end",
+    rideId: ride.id,
+  });
+  const laterState = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "state",
+    rideId: ride.id,
+  });
 
-  assertEquals((result.ride as RideRecord).status, 'ended');
+  assertEquals((result.ride as RideRecord).status, "ended");
   assertEquals(deps.atomicEndCalls, 1);
-  assertEquals(laterState, { error: 'ride_not_found' });
+  assertEquals(laterState, { error: "ride_not_found" });
 });
