@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -18,6 +19,26 @@ class _AvatarPickerFieldState extends State<AvatarPickerField> {
   Uint8List? _preview;
   String? _error;
   bool _isPicking = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_recoverLost());
+  }
+
+  Future<void> _recoverLost() async {
+    try {
+      final preview = await widget.repository.recoverLost();
+      if (mounted && preview != null) setState(() => _preview = preview);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error =
+              'Could not restore your photo. You can continue without it.',
+        );
+      }
+    }
+  }
 
   Future<void> _pick(ImageSource source) async {
     if (_isPicking) return;
@@ -46,6 +67,12 @@ class _AvatarPickerFieldState extends State<AvatarPickerField> {
       _preview = null;
       _error = null;
     });
+  }
+
+  @override
+  void dispose() {
+    widget.repository.removeSelected();
+    super.dispose();
   }
 
   @override

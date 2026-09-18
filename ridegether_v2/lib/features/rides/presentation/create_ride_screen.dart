@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../app.dart';
 import '../../navigation/application/current_location_provider.dart';
 import '../../group_riding/data/rider_avatar_repository.dart';
 import '../../group_riding/presentation/avatar_picker_field.dart';
@@ -105,23 +106,31 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
     final ride = widget.sessionController.state.ride;
     if (ride != null &&
         widget.sessionController.state.status != RideSessionStatus.error) {
-      try {
-        await widget.avatarRepository?.uploadSelected(ride.id);
-      } catch (_) {
-        if (mounted) {
-          setState(
-            () => _avatarError =
-                'Your ride is ready, but the profile photo was not uploaded.',
-          );
-        }
-      }
-      if (!mounted) return;
+      final avatarRepository = widget.avatarRepository;
+      avatarRepository?.beginSession();
       context.go('/ride/${ride.id}/routes');
+      if (avatarRepository != null) {
+        unawaited(_uploadAvatar(avatarRepository, ride.id));
+      }
+    }
+  }
+
+  Future<void> _uploadAvatar(
+    RiderAvatarRepository repository,
+    String rideId,
+  ) async {
+    try {
+      await repository.uploadSelected(rideId);
+    } catch (_) {
+      RideGetherApp.showRootMessage(
+        'Your ride is ready, but the profile photo was not uploaded.',
+      );
     }
   }
 
   @override
   void dispose() {
+    widget.avatarRepository?.removeSelected();
     _displayNameController.dispose();
     super.dispose();
   }

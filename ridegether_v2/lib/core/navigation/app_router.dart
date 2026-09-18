@@ -28,18 +28,24 @@ class AppRouter {
       GoRoute(path: '/', builder: (context, state) => const HomeScreen()),
       GoRoute(
         path: '/create',
-        builder: (context, state) => CreateRideScreen(
-          rideApi: rideApi,
-          sessionController: sessionController,
-          avatarRepository: avatarRepository,
-        ),
+        builder: (context, state) {
+          avatarRepository?.beginSession(clearPendingSelection: true);
+          return CreateRideScreen(
+            rideApi: rideApi,
+            sessionController: sessionController,
+            avatarRepository: avatarRepository,
+          );
+        },
       ),
       GoRoute(
         path: '/join',
-        builder: (context, state) => JoinRideScreen(
-          sessionController: sessionController,
-          avatarRepository: avatarRepository,
-        ),
+        builder: (context, state) {
+          avatarRepository?.beginSession(clearPendingSelection: true);
+          return JoinRideScreen(
+            sessionController: sessionController,
+            avatarRepository: avatarRepository,
+          );
+        },
       ),
       GoRoute(
         path: '/ride/:rideId/routes',

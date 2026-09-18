@@ -48,6 +48,7 @@ class AvatarFlowClient implements RideApiClient {
   AvatarFlowClient({this.joinStatus = 'waiting'});
 
   final String joinStatus;
+  int setAvatarCalls = 0;
 
   @override
   Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
@@ -83,6 +84,7 @@ class AvatarFlowClient implements RideApiClient {
       case 'route_options':
         return {'candidates': <Map<String, dynamic>>[]};
       case 'set_avatar':
+        setAvatarCalls++;
         return {};
     }
     throw StateError('Unexpected action: ${body['action']}');
@@ -90,10 +92,17 @@ class AvatarFlowClient implements RideApiClient {
 }
 
 class UiAvatarPicker implements RiderAvatarPicker {
-  UiAvatarPicker({this.file, this.error});
+  UiAvatarPicker({
+    this.file,
+    this.error,
+    this.recoveredFile,
+    this.recoveryError,
+  });
 
   final XFile? file;
   final Object? error;
+  final XFile? recoveredFile;
+  final Object? recoveryError;
   ImageSource? lastSource;
 
   @override
@@ -101,6 +110,12 @@ class UiAvatarPicker implements RiderAvatarPicker {
     lastSource = source;
     if (error case final error?) throw error;
     return file;
+  }
+
+  @override
+  Future<XFile?> retrieveLostImage() async {
+    if (recoveryError case final error?) throw error;
+    return recoveredFile;
   }
 }
 
@@ -116,13 +131,19 @@ class UiAvatarProcessor implements RiderAvatarImageProcessor {
 class UiAvatarStorage implements RiderAvatarStorage {
   UiAvatarStorage({this.uploadError});
 
-  final Object? uploadError;
+  Object? uploadError;
+  int uploadCalls = 0;
+  int downloadCalls = 0;
+  Uint8List downloaded = Uint8List.fromList([1]);
 
   @override
   Future<Uint8List> download({
     required String bucket,
     required String path,
-  }) async => Uint8List(0);
+  }) async {
+    downloadCalls++;
+    return downloaded;
+  }
 
   @override
   Future<void> upload({
@@ -132,6 +153,7 @@ class UiAvatarStorage implements RiderAvatarStorage {
     required String contentType,
     required bool upsert,
   }) async {
+    uploadCalls++;
     if (uploadError case final error?) throw error;
   }
 }
@@ -205,6 +227,113 @@ void main() {
     await tester.tap(find.byKey(const Key('avatarGalleryButton')));
     await tester.pumpAndSettle();
     expect(picker.lastSource, ImageSource.gallery);
+  });
+
+  testWidgets('avatar field restores an Android lost image on startup', (
+    tester,
+  ) async {
+    final api = RideApi(AvatarFlowClient());
+    final picker = UiAvatarPicker(
+      recoveredFile: XFile.fromData(Uint8List.fromList([1, 2, 3])),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AvatarPickerField(
+            repository: avatarRepository(api, picker: picker),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('avatarPreview')), findsOneWidget);
+  });
+
+  testWidgets('lost image recovery errors stay inline and non-blocking', (
+    tester,
+  ) async {
+    final api = RideApi(AvatarFlowClient());
+    final picker = UiAvatarPicker(recoveryError: Exception('recovery failed'));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AvatarPickerField(
+            repository: avatarRepository(api, picker: picker),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Could not restore your photo. You can continue without it.'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('avatarGalleryButton')), findsOneWidget);
+  });
+
+  testWidgets('abandoned Create selection is not uploaded from Join', (
+    tester,
+  ) async {
+    final client = AvatarFlowClient();
+    final api = RideApi(client);
+    final storage = UiAvatarStorage();
+    final picker = UiAvatarPicker(
+      file: XFile.fromData(Uint8List.fromList([1, 2, 3])),
+    );
+    final appRouter = AppRouter(
+      api,
+      avatarRepository: avatarRepository(api, picker: picker, storage: storage),
+    );
+    await tester.pumpWidget(RideGetherApp(router: appRouter.router));
+    await tester.tap(find.text('Create Ride'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('avatarGalleryButton')));
+    await tester.pumpAndSettle();
+
+    appRouter.router.go('/join');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('joinCodeField')), 'ABCD-1234');
+    await tester.enterText(
+      find.byKey(const Key('joinDisplayNameField')),
+      'Rider',
+    );
+    await tester.tap(find.text('Join'));
+    await tester.pumpAndSettle();
+
+    expect(
+      appRouter.router.routeInformationProvider.value.uri.path,
+      '/ride/ride-1/waiting',
+    );
+    expect(storage.uploadCalls, 0);
+    expect(client.setAvatarCalls, 0);
+    await tester.pumpWidget(const SizedBox());
+    appRouter.router.dispose();
+    appRouter.sessionController.dispose();
+  });
+
+  testWidgets('opening a new ride form clears the avatar byte cache', (
+    tester,
+  ) async {
+    final api = RideApi(AvatarFlowClient());
+    final storage = UiAvatarStorage();
+    final avatars = avatarRepository(api, storage: storage);
+    expect(await avatars.load('user-2/avatar.jpg'), [1]);
+    storage.downloaded = Uint8List.fromList([2]);
+    final appRouter = AppRouter(api, avatarRepository: avatars);
+    await tester.pumpWidget(RideGetherApp(router: appRouter.router));
+
+    await tester.tap(find.text('Join Ride'));
+    await tester.pumpAndSettle();
+
+    expect(await avatars.load('user-2/avatar.jpg'), [2]);
+    expect(storage.downloadCalls, 2);
+    await tester.pumpWidget(const SizedBox());
+    appRouter.router.dispose();
+    appRouter.sessionController.dispose();
   });
 
   testWidgets('avatar selection failure is inline and does not block joining', (
@@ -291,20 +420,17 @@ void main() {
     appRouter.sessionController.dispose();
   });
 
-  testWidgets('avatar upload failure does not block successful creation', (
+  testWidgets('upload failure navigates, stays visible, and is not reused', (
     tester,
   ) async {
     final api = RideApi(AvatarFlowClient());
     final picker = UiAvatarPicker(
       file: XFile.fromData(Uint8List.fromList([1])),
     );
+    final storage = UiAvatarStorage(uploadError: Exception('upload failed'));
     final appRouter = AppRouter(
       api,
-      avatarRepository: avatarRepository(
-        api,
-        picker: picker,
-        storage: UiAvatarStorage(uploadError: Exception('upload failed')),
-      ),
+      avatarRepository: avatarRepository(api, picker: picker, storage: storage),
     );
     await tester.pumpWidget(RideGetherApp(router: appRouter.router));
     await tester.tap(find.text('Create Ride'));
@@ -314,12 +440,30 @@ void main() {
     await fillCreateForm(tester);
 
     await tester.tap(find.widgetWithText(ElevatedButton, 'Create Ride'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
 
     expect(
       appRouter.router.routeInformationProvider.value.uri.path,
       '/ride/ride-1/routes',
     );
+    expect(
+      find.text('Your ride is ready, but the profile photo was not uploaded.'),
+      findsOneWidget,
+    );
+    expect(storage.uploadCalls, 1);
+
+    storage.uploadError = null;
+    appRouter.router.go('/join');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('joinCodeField')), 'ABCD-1234');
+    await tester.enterText(
+      find.byKey(const Key('joinDisplayNameField')),
+      'Rider',
+    );
+    await tester.tap(find.text('Join'));
+    await tester.pumpAndSettle();
+    expect(storage.uploadCalls, 1);
     await tester.pumpWidget(const SizedBox());
     appRouter.router.dispose();
     appRouter.sessionController.dispose();

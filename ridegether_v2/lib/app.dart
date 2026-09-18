@@ -11,6 +11,16 @@ class RideGetherApp extends StatefulWidget {
   final GoRouter router;
   final String? startupDiagnostic;
 
+  static final messengerKey = GlobalKey<ScaffoldMessengerState>();
+
+  static void showRootMessage(String message) {
+    final messenger = messengerKey.currentState;
+    if (messenger == null) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   @override
   State<RideGetherApp> createState() => _RideGetherAppState();
 }
@@ -23,6 +33,7 @@ class _RideGetherAppState extends State<RideGetherApp> {
     return MaterialApp.router(
       title: 'RideGether',
       routerConfig: widget.router,
+      scaffoldMessengerKey: RideGetherApp.messengerKey,
       builder: (context, child) {
         if (!_showStartupDiagnostic) return child ?? const SizedBox.shrink();
         return Column(

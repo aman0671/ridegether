@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../app.dart';
 import '../../group_riding/data/rider_avatar_repository.dart';
 import '../../group_riding/presentation/avatar_picker_field.dart';
 import '../application/ride_session_controller.dart';
@@ -26,6 +29,7 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
 
   @override
   void dispose() {
+    widget.avatarRepository?.removeSelected();
     _codeController.dispose();
     _displayNameController.dispose();
     super.dispose();
@@ -41,17 +45,8 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
     final state = widget.sessionController.state;
     final ride = state.ride;
     if (ride == null) return;
-    try {
-      await widget.avatarRepository?.uploadSelected(ride.id);
-    } catch (_) {
-      if (mounted) {
-        setState(
-          () => _avatarError =
-              'You joined the ride, but the profile photo was not uploaded.',
-        );
-      }
-    }
-    if (!mounted) return;
+    final avatarRepository = widget.avatarRepository;
+    avatarRepository?.beginSession();
     switch (state.status) {
       case RideSessionStatus.waitingRoom:
         context.go('/ride/${ride.id}/waiting');
@@ -59,6 +54,22 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
         context.go('/ride/${ride.id}/live');
       default:
         break;
+    }
+    if (avatarRepository != null) {
+      unawaited(_uploadAvatar(avatarRepository, ride.id));
+    }
+  }
+
+  Future<void> _uploadAvatar(
+    RiderAvatarRepository repository,
+    String rideId,
+  ) async {
+    try {
+      await repository.uploadSelected(rideId);
+    } catch (_) {
+      RideGetherApp.showRootMessage(
+        'You joined the ride, but the profile photo was not uploaded.',
+      );
     }
   }
 
