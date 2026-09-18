@@ -1,0 +1,110 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ridegether_v2/features/auth/auth_bootstrap.dart';
+import 'package:ridegether_v2/features/rides/data/ride_api.dart';
+import 'package:ridegether_v2/features/rides/application/ride_session_controller.dart';
+
+import 'ride_session_controller_test.dart' as f;
+
+class PendingAuth implements AuthClient {
+  final result = Completer<String>();
+  int calls = 0;
+  @override
+  String? get currentUserId => null;
+  @override
+  Future<String> signInAnonymously() {
+    calls++;
+    return result.future;
+  }
+}
+
+class RecordingClient implements RideApiClient {
+  int calls = 0;
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
+    calls++;
+    return {'ok': true};
+  }
+}
+
+void main() {
+  test(
+    'concurrent API calls wait for one anonymous sign-in before transport',
+    () async {
+      final auth = PendingAuth();
+      final transport = RecordingClient();
+      final client = AuthenticatedRideApiClient(transport, AuthBootstrap(auth));
+      final first = client.invoke({'action': 'state'});
+      final second = client.invoke({'action': 'place_search'});
+      await Future<void>.delayed(Duration.zero);
+      expect(auth.calls, 1);
+      expect(transport.calls, 0);
+      auth.result.complete('signed-in-user');
+      await Future.wait([first, second]);
+      expect(transport.calls, 2);
+    },
+  );
+  test('refresh fetches active route and riders when another phone starts the ride', () async {
+    final client = f.FakeRideApiClient([
+      {
+        'ride': f.rideJson,
+        'activeRoute': null,
+        'members': [f.memberJson],
+        'myMemberId': 'member-1',
+      },
+      {
+        'ride': {...f.rideJson, 'status': 'active'},
+        'activeRoute': f.canonicalRouteJson,
+        'members': [
+          f.memberJson,
+          {...f.memberJson, 'id': 'member-2', 'role': 'rider'},
+        ],
+        'myMemberId': 'member-1',
+      },
+    ]);
+    final controller = RideSessionController(RideApi(client));
+    await controller.join('ABCD-1234', 'Leader');
+    await controller.refresh();
+    expect(client.bodies.last, {'action': 'state', 'rideId': 'ride-1'});
+    expect(controller.state.status, RideSessionStatus.activeRide);
+    expect(controller.state.activeRoute?.version, 1);
+    expect(controller.state.members.length, 2);
+  });
+  test('leader end updates local session to ended', () async {
+    final client = f.FakeRideApiClient([
+      {
+        'ride': {...f.rideJson, 'status': 'active'},
+        'activeRoute': f.canonicalRouteJson,
+        'members': [f.memberJson],
+        'myMemberId': 'member-1',
+      },
+      {
+        'ride': {...f.rideJson, 'status': 'ended'},
+      },
+    ]);
+    final controller = RideSessionController(RideApi(client));
+    await controller.join('ABCD-1234', 'Leader');
+    await controller.endRide();
+    expect(client.bodies.last['action'], 'end');
+    expect(controller.state.status, RideSessionStatus.ended);
+  });
+  test('revoked membership closes a live session on refresh', () async {
+    final controller = RideSessionController(
+      RideApi(
+        f.FakeRideApiClient([
+          {
+            'ride': {...f.rideJson, 'status': 'active'},
+            'activeRoute': f.canonicalRouteJson,
+            'members': [f.memberJson],
+            'myMemberId': 'member-1',
+          },
+          {'error': 'not_a_member'},
+        ]),
+      ),
+    );
+    await controller.join('ABCD-1234', 'Leader');
+    await controller.refresh();
+    expect(controller.state.status, RideSessionStatus.ended);
+  });
+}

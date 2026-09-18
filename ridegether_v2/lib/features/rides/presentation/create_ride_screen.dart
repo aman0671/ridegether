@@ -4,19 +4,30 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../navigation/application/current_location_provider.dart';
 import '../application/ride_session_controller.dart';
+import '../../../core/api/api_failure.dart';
 import '../data/ride_api.dart';
 
 String _generateSessionToken() {
   final random = Random.secure();
-  return List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  return List.generate(
+    16,
+    (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
 }
 
 class CreateRideScreen extends StatefulWidget {
-  const CreateRideScreen({super.key, required this.rideApi, required this.sessionController});
+  const CreateRideScreen({
+    super.key,
+    required this.rideApi,
+    required this.sessionController,
+    this.currentLocationProvider,
+  });
 
   final RideApi rideApi;
   final RideSessionController sessionController;
+  final CurrentLocationProvider? currentLocationProvider;
 
   @override
   State<CreateRideScreen> createState() => _CreateRideScreenState();
@@ -24,12 +35,49 @@ class CreateRideScreen extends StatefulWidget {
 
 class _CreateRideScreenState extends State<CreateRideScreen> {
   final _displayNameController = TextEditingController();
-  final _sessionToken = _generateSessionToken();
   PlaceDetails? _origin;
   PlaceDetails? _destination;
+  bool _isLocating = false;
+  String? _locationError;
 
   bool get _canCreate =>
-      _displayNameController.text.trim().isNotEmpty && _origin != null && _destination != null;
+      _displayNameController.text.trim().isNotEmpty &&
+      _origin != null &&
+      _destination != null;
+
+  Future<void> _useCurrentLocation() async {
+    if (_isLocating) return;
+    setState(() {
+      _isLocating = true;
+      _locationError = null;
+    });
+    try {
+      final location =
+          await (widget.currentLocationProvider ??
+                  const GeolocatorCurrentLocationProvider())
+              .getCurrentLocation();
+      if (!mounted) return;
+      setState(() {
+        _origin = (
+          placeId: '',
+          name: 'Current location',
+          lat: location.latitude,
+          lng: location.longitude,
+        );
+      });
+    } on CurrentLocationException catch (error) {
+      if (mounted) setState(() => _locationError = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _locationError =
+              'Could not get your current location. Please try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isLocating = false);
+    }
+  }
 
   Future<void> _create() async {
     final origin = _origin;
@@ -50,7 +98,8 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
     if (!mounted) return;
 
     final ride = widget.sessionController.state.ride;
-    if (ride != null) {
+    if (ride != null &&
+        widget.sessionController.state.status != RideSessionStatus.error) {
       context.go('/ride/${ride.id}/routes');
     }
   }
@@ -72,8 +121,7 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
           final isLoading = state.status == RideSessionStatus.loading;
           return Padding(
             padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: ListView(
               children: [
                 TextField(
                   key: const Key('createDisplayNameField'),
@@ -86,15 +134,37 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
                   key: const Key('createOriginField'),
                   label: 'Origin',
                   rideApi: widget.rideApi,
-                  sessionToken: _sessionToken,
-                  onSelected: (place) => setState(() => _origin = place),
+                  selectedPlace: _origin,
+                  onSelected: (place) => setState(() {
+                    _origin = place;
+                    _locationError = null;
+                  }),
                 ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    key: const Key('useCurrentLocationButton'),
+                    onPressed: _isLocating ? null : _useCurrentLocation,
+                    icon: _isLocating
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.my_location),
+                    label: const Text('Use current location'),
+                  ),
+                ),
+                if (_locationError != null)
+                  Text(
+                    _locationError!,
+                    style: const TextStyle(color: Colors.red),
+                  ),
                 const SizedBox(height: 16),
                 _PlaceAutocompleteField(
                   key: const Key('createDestinationField'),
                   label: 'Destination',
                   rideApi: widget.rideApi,
-                  sessionToken: _sessionToken,
+                  selectedPlace: _destination,
                   onSelected: (place) => setState(() => _destination = place),
                 ),
                 const SizedBox(height: 24),
@@ -104,7 +174,10 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
                 ),
                 if (state.status == RideSessionStatus.error) ...[
                   const SizedBox(height: 16),
-                  Text(state.errorMessage ?? '', style: const TextStyle(color: Colors.red)),
+                  Text(
+                    state.errorMessage ?? '',
+                    style: const TextStyle(color: Colors.red),
+                  ),
                 ],
               ],
             ),
@@ -120,17 +193,18 @@ class _PlaceAutocompleteField extends StatefulWidget {
     super.key,
     required this.label,
     required this.rideApi,
-    required this.sessionToken,
+    required this.selectedPlace,
     required this.onSelected,
   });
 
   final String label;
   final RideApi rideApi;
-  final String sessionToken;
-  final ValueChanged<PlaceDetails> onSelected;
+  final PlaceDetails? selectedPlace;
+  final ValueChanged<PlaceDetails?> onSelected;
 
   @override
-  State<_PlaceAutocompleteField> createState() => _PlaceAutocompleteFieldState();
+  State<_PlaceAutocompleteField> createState() =>
+      _PlaceAutocompleteFieldState();
 }
 
 class _PlaceAutocompleteFieldState extends State<_PlaceAutocompleteField> {
@@ -140,6 +214,22 @@ class _PlaceAutocompleteFieldState extends State<_PlaceAutocompleteField> {
   final _controller = TextEditingController();
   Timer? _debounce;
   List<PlaceSuggestion> _suggestions = [];
+  String _sessionToken = _generateSessionToken();
+  String? _error;
+  int _revision = 0;
+
+  @override
+  void didUpdateWidget(covariant _PlaceAutocompleteField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final selectedPlace = widget.selectedPlace;
+    if (selectedPlace != oldWidget.selectedPlace &&
+        selectedPlace != null &&
+        selectedPlace.placeId.isEmpty) {
+      _controller.text = selectedPlace.name;
+      _suggestions = [];
+      _error = null;
+    }
+  }
 
   @override
   void dispose() {
@@ -150,22 +240,51 @@ class _PlaceAutocompleteFieldState extends State<_PlaceAutocompleteField> {
 
   void _onChanged(String input) {
     _debounce?.cancel();
-    if (input.length < _minQueryLength) {
-      setState(() => _suggestions = []);
-      return;
-    }
+    final revision = ++_revision;
+    widget.onSelected(null);
+    setState(() {
+      _error = null;
+      _suggestions = [];
+    });
+    if (input.trim().length < _minQueryLength) return;
     _debounce = Timer(_debounceDuration, () async {
-      final suggestions = await widget.rideApi.searchPlaces(input, widget.sessionToken);
-      if (mounted) setState(() => _suggestions = suggestions);
+      try {
+        final suggestions = await widget.rideApi.searchPlaces(
+          input,
+          _sessionToken,
+        );
+        if (mounted && revision == _revision) {
+          setState(() => _suggestions = suggestions);
+        }
+      } on ApiFailure catch (failure) {
+        if (mounted && revision == _revision) {
+          setState(() => _error = failure.message);
+        }
+      }
     });
   }
 
   Future<void> _select(PlaceSuggestion suggestion) async {
-    final place = await widget.rideApi.getPlaceDetails(suggestion.placeId, widget.sessionToken);
-    if (!mounted) return;
-    _controller.text = suggestion.description;
-    setState(() => _suggestions = []);
-    widget.onSelected(place);
+    _debounce?.cancel();
+    final revision = ++_revision;
+    try {
+      final place = await widget.rideApi.getPlaceDetails(
+        suggestion.placeId,
+        _sessionToken,
+      );
+      if (!mounted || revision != _revision) return;
+      _controller.text = suggestion.description;
+      setState(() {
+        _suggestions = [];
+        _error = null;
+      });
+      _sessionToken = _generateSessionToken();
+      widget.onSelected(place);
+    } on ApiFailure catch (failure) {
+      if (mounted && revision == _revision) {
+        setState(() => _error = failure.message);
+      }
+    }
   }
 
   @override
@@ -175,7 +294,11 @@ class _PlaceAutocompleteFieldState extends State<_PlaceAutocompleteField> {
       children: [
         TextField(
           controller: _controller,
-          decoration: InputDecoration(labelText: widget.label),
+          decoration: InputDecoration(
+            labelText: widget.label,
+            errorText: _error,
+            errorMaxLines: 3,
+          ),
           onChanged: _onChanged,
         ),
         for (final suggestion in _suggestions)

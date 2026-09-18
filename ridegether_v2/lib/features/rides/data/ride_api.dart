@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import '../../auth/auth_bootstrap.dart';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/api/api_failure.dart';
@@ -23,13 +27,36 @@ abstract interface class RideApiClient {
   Future<Map<String, dynamic>> invoke(Map<String, dynamic> body);
 }
 
+/// Authenticates before every API action, sharing an in-flight sign-in.
+class AuthenticatedRideApiClient implements RideApiClient {
+  AuthenticatedRideApiClient(this._inner, this._auth);
+  final RideApiClient _inner;
+  final AuthBootstrap _auth;
+  Future<String>? _pendingAuthentication;
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
+    final authentication = _pendingAuthentication ??= _auth
+        .ensureAuthenticatedUserId();
+    try {
+      await authentication;
+    } finally {
+      if (identical(_pendingAuthentication, authentication)) {
+        _pendingAuthentication = null;
+      }
+    }
+    return _inner.invoke(body);
+  }
+}
+
 class SupabaseRideApiClient implements RideApiClient {
-  SupabaseRideApiClient(this._client);
+  SupabaseRideApiClient(this._client, {this.functionName = 'ride-api-v2'});
+  final String functionName;
   final SupabaseClient _client;
 
   @override
   Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
-    final response = await _client.functions.invoke('ride-api', body: body);
+    final response = await _client.functions.invoke(functionName, body: body);
     return Map<String, dynamic>.from(response.data as Map);
   }
 }
@@ -39,23 +66,43 @@ class RideApi {
   final RideApiClient _client;
 
   Future<Map<String, dynamic>> _invoke(Map<String, dynamic> body) async {
-    final data = await _client.invoke(body);
-    if (data['error'] != null) {
-      throw ApiFailure.fromBackendCode(data['error'] as String);
+    try {
+      final data = await _client
+          .invoke(body)
+          .timeout(const Duration(seconds: 30));
+      if (data['error'] != null) {
+        throw ApiFailure.fromBackendCode(data['error'] as String);
+      }
+      return data;
+    } on ApiFailure {
+      rethrow;
+    } on FunctionException catch (error) {
+      final details = error.details;
+      final code = details is Map ? details['error'] : null;
+      throw ApiFailure.fromBackendCode(code is String ? code : 'server_error');
+    } on AuthException {
+      throw const ApiFailure(
+        'Could not sign in. Check your connection and try again.',
+      );
+    } on TimeoutException {
+      throw const ApiFailure('The request timed out. Please try again.');
+    } on Exception {
+      throw const ApiFailure(
+        'Could not connect. Check your internet connection and try again.',
+      );
     }
-    return data;
   }
 
   RideState _stateFromJson(Map<String, dynamic> data) => (
-        ride: Ride.fromJson(data['ride'] as Map<String, dynamic>),
-        activeRoute: data['activeRoute'] == null
-            ? null
-            : CanonicalRoute.fromJson(data['activeRoute'] as Map<String, dynamic>),
-        members: (data['members'] as List)
-            .map((e) => RideMember.fromJson(e as Map<String, dynamic>))
-            .toList(),
-        myMemberId: data['myMemberId'] as String,
-      );
+    ride: Ride.fromJson(data['ride'] as Map<String, dynamic>),
+    activeRoute: data['activeRoute'] == null
+        ? null
+        : CanonicalRoute.fromJson(data['activeRoute'] as Map<String, dynamic>),
+    members: (data['members'] as List)
+        .map((e) => RideMember.fromJson(e as Map<String, dynamic>))
+        .toList(),
+    myMemberId: data['myMemberId'] as String,
+  );
 
   Future<CreatedRide> createRide({
     required String displayName,
@@ -98,7 +145,11 @@ class RideApi {
   }
 
   Future<RideState> joinRide(String code, String displayName) async {
-    final data = await _invoke({'action': 'join', 'code': code, 'displayName': displayName});
+    final data = await _invoke({
+      'action': 'join',
+      'code': code,
+      'displayName': displayName,
+    });
     return _stateFromJson(data);
   }
 
@@ -107,7 +158,10 @@ class RideApi {
     return _stateFromJson(data);
   }
 
-  Future<List<PlaceSuggestion>> searchPlaces(String input, String sessionToken) async {
+  Future<List<PlaceSuggestion>> searchPlaces(
+    String input,
+    String sessionToken,
+  ) async {
     final data = await _invoke({
       'action': 'place_search',
       'input': input,
@@ -123,7 +177,10 @@ class RideApi {
         .toList();
   }
 
-  Future<PlaceDetails> getPlaceDetails(String placeId, String sessionToken) async {
+  Future<PlaceDetails> getPlaceDetails(
+    String placeId,
+    String sessionToken,
+  ) async {
     final data = await _invoke({
       'action': 'place_details',
       'placeId': placeId,
@@ -145,7 +202,10 @@ class RideApi {
         .toList();
   }
 
-  Future<CanonicalRoute> selectRoute(String rideId, RouteCandidate candidate) async {
+  Future<CanonicalRoute> selectRoute(
+    String rideId,
+    RouteCandidate candidate,
+  ) async {
     final data = await _invoke({
       'action': 'select_route',
       'rideId': rideId,
@@ -157,5 +217,14 @@ class RideApi {
   Future<Ride> startRide(String rideId) async {
     final data = await _invoke({'action': 'start', 'rideId': rideId});
     return Ride.fromJson(data['ride'] as Map<String, dynamic>);
+  }
+
+  Future<Ride> endRide(String rideId) async {
+    final data = await _invoke({'action': 'end', 'rideId': rideId});
+    return Ride.fromJson(data['ride'] as Map<String, dynamic>);
+  }
+
+  Future<void> leaveRide(String rideId) async {
+    await _invoke({'action': 'leave', 'rideId': rideId});
   }
 }

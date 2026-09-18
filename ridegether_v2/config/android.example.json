@@ -1,0 +1,5 @@
+﻿{
+  "SUPABASE_URL": "https://YOUR_PROJECT.supabase.co",
+  "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_YOUR_KEY",
+  "RIDE_API_FUNCTION": "ride-api-v2"
+}

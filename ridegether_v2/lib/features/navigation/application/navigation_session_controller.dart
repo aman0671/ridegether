@@ -1,0 +1,237 @@
+import 'dart:async';
+
+import 'package:ridegether_v2/features/navigation/application/location_permission_service.dart';
+import 'package:ridegether_v2/features/navigation/application/navigation_service.dart';
+import 'package:ridegether_v2/features/navigation/application/rejoin_planner.dart';
+import 'package:ridegether_v2/features/navigation/application/route_geometry.dart';
+import 'package:ridegether_v2/features/navigation/domain/navigation_location.dart';
+import 'package:ridegether_v2/features/navigation/domain/navigation_status.dart';
+import 'package:ridegether_v2/features/rides/domain/canonical_route.dart';
+
+class NavigationSessionController {
+  NavigationSessionController({
+    required this._navigationService,
+    required this._permissionService,
+    required CanonicalRoute route,
+    this.deviationThresholdM = 60,
+    this.requiredDeviationSamples = 3,
+    this.requiredRejoinSamples = 3,
+  }) : _route = route,
+       _canonicalPolyline = decodeEncodedPolyline(route.encodedPolyline);
+
+  final NavigationService _navigationService;
+  final LocationPermissionService _permissionService;
+  final CanonicalRoute _route;
+  final List<RoutePoint> _canonicalPolyline;
+  final double deviationThresholdM;
+  final int requiredDeviationSamples;
+  final int requiredRejoinSamples;
+
+  final StreamController<NavigationStatus> _statusController =
+      StreamController<NavigationStatus>.broadcast();
+
+  StreamSubscription<NavigationLocation>? _locationSubscription;
+  StreamSubscription<NavigationStatus>? _serviceStatusSubscription;
+  Completer<NavigationLocation>? _firstLocation;
+  RouteProjection? _lastGoodProjection;
+  NavigationStatus _currentStatus = NavigationStatus.idle;
+  int _deviationSamples = 0;
+  int _rejoinSamples = 0;
+  bool _guidanceStarted = false;
+  bool _transitionInProgress = false;
+  bool _disposed = false;
+  Future<void>? _startOperation;
+
+  NavigationStatus get currentStatus => _currentStatus;
+  Stream<NavigationStatus> get statuses => _statusController.stream;
+
+  Future<void> start() => _startOperation ??= _start();
+
+  Future<void> _start() async {
+    _setStatus(NavigationStatus.requestingPermission);
+    final permission = await _permissionService.ensureNavigationPermission();
+    if (_disposed) return;
+
+    if (permission == LocationPermissionResult.denied) {
+      _setStatus(NavigationStatus.permissionDenied);
+      return;
+    }
+    if (permission == LocationPermissionResult.permanentlyDenied) {
+      _setStatus(NavigationStatus.permissionPermanentlyDenied);
+      return;
+    }
+
+    try {
+      _setStatus(NavigationStatus.initializing);
+      _firstLocation = Completer<NavigationLocation>();
+      _locationSubscription = _navigationService.snappedLocations.listen(
+        _handleLocation,
+      );
+      _serviceStatusSubscription = _navigationService.status.listen((status) {
+        if (status == NavigationStatus.arrived) markArrived();
+      });
+      await _navigationService.initialize();
+      if (_disposed) return;
+
+      if (!(_firstLocation?.isCompleted ?? false)) {
+        _setStatus(NavigationStatus.waitingForLocation);
+      }
+      await _firstLocation!.future;
+      if (_disposed) return;
+
+      _setStatus(NavigationStatus.routeLoading);
+      await _navigationService.loadCanonicalRoute(_route);
+      if (_disposed) return;
+      await _navigationService.startGuidance();
+      _guidanceStarted = true;
+      _setStatus(NavigationStatus.onRoute);
+    } catch (_) {
+      if (!_disposed) {
+        _setStatus(NavigationStatus.error);
+      }
+      rethrow;
+    }
+  }
+
+  void _handleLocation(NavigationLocation location) {
+    if (_disposed || !location.isValid) {
+      return;
+    }
+
+    final firstLocation = _firstLocation;
+    if (firstLocation != null && !firstLocation.isCompleted) {
+      firstLocation.complete(location);
+    }
+
+    final projection = projectOntoRoute(
+      location: location,
+      polyline: _canonicalPolyline,
+    );
+
+    if (!_guidanceStarted || _transitionInProgress) {
+      if (projection.distanceFromRouteM <= deviationThresholdM) {
+        _lastGoodProjection = projection;
+      }
+      return;
+    }
+
+    if (_currentStatus == NavigationStatus.rejoining ||
+        _currentStatus == NavigationStatus.offRoute) {
+      _evaluateRejoin(projection);
+      return;
+    }
+
+    if (projection.distanceFromRouteM > deviationThresholdM) {
+      _deviationSamples++;
+      if (_deviationSamples >= requiredDeviationSamples) {
+        _deviationSamples = 0;
+        unawaited(_beginRejoin(location));
+      }
+      return;
+    }
+
+    _deviationSamples = 0;
+    _lastGoodProjection = projection;
+  }
+
+  Future<void> _beginRejoin(NavigationLocation location) async {
+    if (_transitionInProgress || _disposed) return;
+    _transitionInProgress = true;
+    _setStatus(NavigationStatus.offRoute);
+
+    try {
+      final lastGood =
+          _lastGoodProjection ??
+          projectOntoRoute(location: location, polyline: _canonicalPolyline);
+      final rejoinPoint = chooseForwardRejoinPoint(
+        lastGoodProjection: lastGood,
+        currentLocation: location,
+        canonicalPolyline: _canonicalPolyline,
+      );
+      await _navigationService.loadRejoinRoute(
+        rejoinPoint: rejoinPoint,
+        canonicalRoute: _route,
+      );
+      if (_disposed) return;
+      await _navigationService.startGuidance();
+      if (!_disposed) {
+        _setStatus(NavigationStatus.rejoining);
+      }
+    } catch (_) {
+      if (!_disposed) {
+        _setStatus(NavigationStatus.error);
+      }
+    } finally {
+      _transitionInProgress = false;
+    }
+  }
+
+  void _evaluateRejoin(RouteProjection projection) {
+    final lastGoodProgressM = _lastGoodProjection?.progressM ?? 0;
+    final forwardEnough = projection.progressM >= lastGoodProgressM;
+    final onCanonicalRoute =
+        projection.distanceFromRouteM <= deviationThresholdM;
+
+    if (!onCanonicalRoute || !forwardEnough) {
+      _rejoinSamples = 0;
+      return;
+    }
+
+    _rejoinSamples++;
+    if (_rejoinSamples >= requiredRejoinSamples) {
+      _rejoinSamples = 0;
+      unawaited(_resumeCanonicalRoute(projection));
+    }
+  }
+
+  Future<void> _resumeCanonicalRoute(RouteProjection projection) async {
+    if (_transitionInProgress || _disposed) return;
+    _transitionInProgress = true;
+    try {
+      _setStatus(NavigationStatus.routeLoading);
+      await _navigationService.loadCanonicalRoute(_route);
+      if (_disposed) return;
+      await _navigationService.startGuidance();
+      _lastGoodProjection = projection;
+      if (!_disposed) {
+        _setStatus(NavigationStatus.onRoute);
+      }
+    } catch (_) {
+      if (!_disposed) {
+        _setStatus(NavigationStatus.error);
+      }
+    } finally {
+      _transitionInProgress = false;
+    }
+  }
+
+  void markArrived() => _setStatus(NavigationStatus.arrived);
+
+  void _setStatus(NavigationStatus status) {
+    if (_disposed || _currentStatus == status) return;
+    _currentStatus = status;
+    _statusController.add(status);
+  }
+
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    if (_firstLocation != null && !_firstLocation!.isCompleted) {
+      _firstLocation!.complete(
+        const NavigationLocation(latitude: 0, longitude: 0),
+      );
+    }
+    try {
+      await _startOperation;
+    } catch (_) {
+      /* Startup already reports its error. */
+    }
+    await _locationSubscription?.cancel();
+    await _serviceStatusSubscription?.cancel();
+    if (_guidanceStarted) {
+      await _navigationService.stopGuidance();
+    }
+    await _navigationService.dispose();
+    await _statusController.close();
+  }
+}

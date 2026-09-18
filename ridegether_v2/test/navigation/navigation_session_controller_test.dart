@@ -1,0 +1,205 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ridegether_v2/features/navigation/application/location_permission_service.dart';
+import 'package:ridegether_v2/features/navigation/application/navigation_service.dart';
+import 'package:ridegether_v2/features/navigation/application/navigation_session_controller.dart';
+import 'package:ridegether_v2/features/navigation/domain/navigation_location.dart';
+import 'package:ridegether_v2/features/navigation/domain/navigation_status.dart';
+import 'package:ridegether_v2/features/rides/domain/canonical_route.dart';
+
+class _GrantedPermissions implements LocationPermissionAdapter {
+  @override
+  Future<LocationPermissionState> requestForeground() async =>
+      LocationPermissionState.granted;
+
+  @override
+  Future<LocationPermissionState> requestBackground() async =>
+      LocationPermissionState.granted;
+}
+
+class _FakeNavigationService implements NavigationService {
+  final locations = StreamController<NavigationLocation>.broadcast();
+  final statuses = StreamController<NavigationStatus>.broadcast();
+  final calls = <String>[];
+  final rejoinPoints = <RoutePoint>[];
+
+  @override
+  Stream<NavigationLocation> get snappedLocations => locations.stream;
+
+  @override
+  Stream<NavigationStatus> get status => statuses.stream;
+
+  @override
+  Future<void> initialize() async => calls.add('initialize');
+
+  @override
+  Future<void> loadCanonicalRoute(CanonicalRoute route) async =>
+      calls.add('load:${route.version}');
+
+  @override
+  Future<void> loadRejoinRoute({
+    required RoutePoint rejoinPoint,
+    required CanonicalRoute canonicalRoute,
+  }) async {
+    calls.add('rejoin:${canonicalRoute.version}');
+    rejoinPoints.add(rejoinPoint);
+  }
+
+  @override
+  Future<void> startGuidance() async => calls.add('start');
+
+  @override
+  Future<void> stopGuidance() async => calls.add('stop');
+
+  @override
+  Future<void> dispose() async {
+    calls.add('dispose');
+    await locations.close();
+    await statuses.close();
+  }
+}
+
+const route = CanonicalRoute(
+  version: 7,
+  routeToken: 'route-token',
+  encodedPolyline: '???_pR',
+  distanceM: 1112,
+  durationS: 120,
+  originLat: 0,
+  originLng: 0,
+  destinationLat: 0,
+  destinationLng: 0.01,
+);
+
+Future<void> settle() => Future<void>.delayed(Duration.zero);
+
+void main() {
+  late _FakeNavigationService service;
+  late NavigationSessionController controller;
+
+  setUp(() {
+    service = _FakeNavigationService();
+    controller = NavigationSessionController(
+      navigationService: service,
+      permissionService: LocationPermissionService(_GrantedPermissions()),
+      route: route,
+    );
+  });
+
+  tearDown(() async {
+    await controller.dispose();
+  });
+
+  test(
+    'waits for the first valid snapped location before loading route',
+    () async {
+      final start = controller.start();
+      await settle();
+
+      expect(service.calls, <String>['initialize']);
+      expect(controller.currentStatus, NavigationStatus.waitingForLocation);
+
+      service.locations.add(
+        const NavigationLocation(latitude: double.nan, longitude: 0),
+      );
+      await settle();
+      expect(service.calls, <String>['initialize']);
+
+      service.locations.add(
+        const NavigationLocation(latitude: 0, longitude: 0.001),
+      );
+      await start;
+
+      expect(service.calls, <String>['initialize', 'load:7', 'start']);
+      expect(controller.currentStatus, NavigationStatus.onRoute);
+    },
+  );
+
+  test(
+    'requires three off-route samples before loading a forward rejoin',
+    () async {
+      final start = controller.start();
+      await settle();
+      service.locations.add(
+        const NavigationLocation(latitude: 0, longitude: 0.001),
+      );
+      await start;
+
+      service.locations.add(
+        const NavigationLocation(latitude: 0.001, longitude: 0.003),
+      );
+      service.locations.add(
+        const NavigationLocation(latitude: 0.001, longitude: 0.0035),
+      );
+      await settle();
+      expect(service.rejoinPoints, isEmpty);
+      expect(controller.currentStatus, NavigationStatus.onRoute);
+
+      service.locations.add(
+        const NavigationLocation(latitude: 0.001, longitude: 0.004),
+      );
+      await settle();
+      await settle();
+
+      expect(service.calls.where((call) => call == 'rejoin:7'), hasLength(1));
+      expect(service.rejoinPoints.single.longitude, greaterThan(0.004));
+      expect(controller.currentStatus, NavigationStatus.rejoining);
+    },
+  );
+
+  test(
+    'requires three forward on-route samples before resuming canonical route',
+    () async {
+      final start = controller.start();
+      await settle();
+      service.locations.add(
+        const NavigationLocation(latitude: 0, longitude: 0.001),
+      );
+      await start;
+
+      for (var i = 0; i < 3; i++) {
+        service.locations.add(
+          NavigationLocation(latitude: 0.001, longitude: 0.003 + i * 0.0002),
+        );
+      }
+      await settle();
+      await settle();
+      expect(controller.currentStatus, NavigationStatus.rejoining);
+
+      service.locations.add(
+        const NavigationLocation(latitude: 0, longitude: 0.004),
+      );
+      service.locations.add(
+        const NavigationLocation(latitude: 0, longitude: 0.0042),
+      );
+      await settle();
+      expect(service.calls.where((call) => call == 'load:7'), hasLength(1));
+
+      service.locations.add(
+        const NavigationLocation(latitude: 0, longitude: 0.0044),
+      );
+      await settle();
+      await settle();
+
+      expect(service.calls.where((call) => call == 'load:7'), hasLength(2));
+      expect(controller.currentStatus, NavigationStatus.onRoute);
+    },
+  );
+
+  test('stops guidance before disposing the navigation service', () async {
+    final start = controller.start();
+    await settle();
+    service.locations.add(
+      const NavigationLocation(latitude: 0, longitude: 0.001),
+    );
+    await start;
+
+    await controller.dispose();
+
+    expect(service.calls.sublist(service.calls.length - 2), <String>[
+      'stop',
+      'dispose',
+    ]);
+  });
+}

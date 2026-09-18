@@ -1,5 +1,8 @@
 # RideGether V2 — Stage 1 Work Summary
 
+> Historical Stage 1 record. For the current deployed backend and Android Stage 2 status, see
+> [android-live-progress.md](android-live-progress.md) and [next-steps.md](next-steps.md).
+
 **Scope:** Everything done in this workspace from initial setup through a working local Android debug
 build, implementing `docs/superpowers/plans/2026-09-13-ridegether-v2-stage-1-foundation.md`.
 **Repo state:** local git repo only (no remote configured), branch `main`, 13 commits, working tree clean.

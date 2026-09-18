@@ -1,0 +1,30 @@
+package app.ridegether.ridegether_v2
+
+import android.content.Context
+import android.util.Log
+import io.flutter.app.FlutterApplication
+
+class RideGetherApplication : FlutterApplication() {
+    override fun onCreate() {
+        super.onCreate()
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                getSharedPreferences(DIAGNOSTICS_PREFERENCES, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(UNCAUGHT_EXCEPTION_KEY, Log.getStackTraceString(throwable))
+                    .putLong(UNCAUGHT_EXCEPTION_TIME_KEY, System.currentTimeMillis())
+                    .commit()
+            } catch (_: Throwable) {
+                // Never interfere with Android's original crash handling.
+            }
+            previousHandler?.uncaughtException(thread, throwable)
+        }
+    }
+
+    companion object {
+        private const val DIAGNOSTICS_PREFERENCES = "navigation_diagnostics"
+        private const val UNCAUGHT_EXCEPTION_KEY = "last_uncaught_exception"
+        private const val UNCAUGHT_EXCEPTION_TIME_KEY = "last_uncaught_exception_time"
+    }
+}

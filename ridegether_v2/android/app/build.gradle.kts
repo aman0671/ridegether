@@ -50,6 +50,7 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            proguardFiles("proguard-rules.pro")
         }
     }
 }
@@ -62,13 +63,6 @@ kotlin {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
-}
-
-// The Navigation SDK pulls in three Cronet artifacts that all declare the same AGP namespace
-// (org.chromium.net), which this AGP version rejects. We don't use Cronet directly (Supabase/http
-// calls don't depend on it), so drop it rather than pin AGP/Gradle versions down.
-configurations.all {
-    exclude(group = "org.chromium.net")
 }
 
 flutter {

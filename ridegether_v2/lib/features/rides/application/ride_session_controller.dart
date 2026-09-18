@@ -7,7 +7,7 @@ import '../domain/ride.dart';
 import '../domain/ride_member.dart';
 import '../domain/route_candidate.dart';
 
-enum RideSessionStatus { idle, loading, waitingRoom, activeRide, error }
+enum RideSessionStatus { idle, loading, waitingRoom, activeRide, ended, error }
 
 class RideSessionState {
   const RideSessionState._({
@@ -22,7 +22,7 @@ class RideSessionState {
   const RideSessionState.idle() : this._(status: RideSessionStatus.idle);
   const RideSessionState.loading() : this._(status: RideSessionStatus.loading);
   const RideSessionState.error(String message)
-      : this._(status: RideSessionStatus.error, errorMessage: message);
+    : this._(status: RideSessionStatus.error, errorMessage: message);
 
   final RideSessionStatus status;
   final Ride? ride;
@@ -33,35 +33,56 @@ class RideSessionState {
 
   /// Late joiners land directly on activeRide; only a `waiting` ride shows the waiting room.
   factory RideSessionState.fromRideState(RideState state) => RideSessionState._(
-        status: state.ride.isActive ? RideSessionStatus.activeRide : RideSessionStatus.waitingRoom,
-        ride: state.ride,
-        activeRoute: state.activeRoute,
-        members: state.members,
-        myMemberId: state.myMemberId,
-      );
+    status: state.ride.isEnded
+        ? RideSessionStatus.ended
+        : state.ride.isActive
+        ? RideSessionStatus.activeRide
+        : RideSessionStatus.waitingRoom,
+    ride: state.ride,
+    activeRoute: state.activeRoute,
+    members: state.members,
+    myMemberId: state.myMemberId,
+  );
 
-  factory RideSessionState.fromCreatedRide(CreatedRide created) => RideSessionState._(
+  factory RideSessionState.fromCreatedRide(CreatedRide created) =>
+      RideSessionState._(
         status: RideSessionStatus.waitingRoom,
         ride: created.ride,
         members: [created.member],
         myMemberId: created.member.id,
       );
 
+  RideSessionState withStatus(
+    RideSessionStatus status, {
+    String? errorMessage,
+  }) => RideSessionState._(
+    status: status,
+    ride: ride,
+    activeRoute: activeRoute,
+    members: members,
+    myMemberId: myMemberId,
+    errorMessage: errorMessage,
+  );
+
   RideSessionState withRide(Ride nextRide) => RideSessionState._(
-        status: nextRide.isActive ? RideSessionStatus.activeRide : RideSessionStatus.waitingRoom,
-        ride: nextRide,
-        activeRoute: activeRoute,
-        members: members,
-        myMemberId: myMemberId,
-      );
+    status: nextRide.isEnded
+        ? RideSessionStatus.ended
+        : nextRide.isActive
+        ? RideSessionStatus.activeRide
+        : RideSessionStatus.waitingRoom,
+    ride: nextRide,
+    activeRoute: activeRoute,
+    members: members,
+    myMemberId: myMemberId,
+  );
 
   RideSessionState withActiveRoute(CanonicalRoute route) => RideSessionState._(
-        status: status,
-        ride: ride,
-        activeRoute: route,
-        members: members,
-        myMemberId: myMemberId,
-      );
+    status: status,
+    ride: ride,
+    activeRoute: route,
+    members: members,
+    myMemberId: myMemberId,
+  );
 }
 
 /// Pure ride-session state machine. Navigation/Google SDK concerns are handled
@@ -69,6 +90,9 @@ class RideSessionState {
 class RideSessionController extends ChangeNotifier {
   RideSessionController(this._api);
   final RideApi _api;
+  int _operation = 0;
+  bool _refreshing = false;
+  bool _disposed = false;
 
   RideSessionState _state = const RideSessionState.idle();
   RideSessionState get state => _state;
@@ -131,13 +155,74 @@ class RideSessionController extends ChangeNotifier {
     });
   }
 
-  Future<void> _run(Future<RideSessionState> Function(RideSessionState previous) action) async {
-    final previous = _state;
-    _setState(const RideSessionState.loading());
+  Future<void> endRide() => _run((previous) async {
+    final ride = previous.ride;
+    if (ride == null) return previous;
+    return previous.withRide(await _api.endRide(ride.id));
+  });
+
+  Future<void> leaveRide() => _run((previous) async {
+    final ride = previous.ride;
+    if (ride == null) return previous;
+    await _api.leaveRide(ride.id);
+    return previous.withStatus(RideSessionStatus.ended);
+  });
+
+  /// Poll authoritative state without hiding the current screen or overlapping mutations.
+  Future<void> refresh() async {
+    final ride = _state.ride;
+    if (ride == null ||
+        _refreshing ||
+        _state.status == RideSessionStatus.loading ||
+        _state.status == RideSessionStatus.ended ||
+        _disposed) {
+      return;
+    }
+    final operation = _operation;
+    _refreshing = true;
     try {
-      _setState(await action(previous));
+      final result = await _api.getState(ride.id);
+      if (!_disposed && operation == _operation && _state.ride?.id == ride.id) {
+        _setState(RideSessionState.fromRideState(result));
+      }
     } on ApiFailure catch (failure) {
-      _setState(RideSessionState.error(failure.message));
+      if (!_disposed && operation == _operation) {
+        final status =
+            failure.code == 'ride_not_found' || failure.code == 'not_a_member'
+            ? RideSessionStatus.ended
+            : _state.status;
+        _setState(_state.withStatus(status, errorMessage: failure.message));
+      }
+    } finally {
+      _refreshing = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _operation++;
+    super.dispose();
+  }
+
+  Future<void> _run(
+    Future<RideSessionState> Function(RideSessionState previous) action,
+  ) async {
+    final previous = _state;
+    final operation = ++_operation;
+    _setState(previous.withStatus(RideSessionStatus.loading));
+    try {
+      final next = await action(previous);
+      if (!_disposed && operation == _operation) _setState(next);
+    } on ApiFailure catch (failure) {
+      if (!_disposed && operation == _operation) {
+        _setState(
+          previous.withStatus(
+            RideSessionStatus.error,
+            errorMessage: failure.message,
+          ),
+        );
+      }
     }
   }
 

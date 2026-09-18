@@ -1,7 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <application
-        android:label="ridegether_v2"
-        android:name="${applicationName}"
+        android:label="RideGether"
+        android:name=".RideGetherApplication"
         android:icon="@mipmap/ic_launcher">
         <!-- Value is injected from secrets.properties (git-ignored) via the Secrets Gradle Plugin. -->
         <meta-data

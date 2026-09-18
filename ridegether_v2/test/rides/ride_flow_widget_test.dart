@@ -9,7 +9,8 @@ class FakeRideApiClient implements RideApiClient {
   final Map<String, dynamic> response;
 
   @override
-  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async => response;
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async =>
+      response;
 }
 
 const memberJson = {
@@ -22,17 +23,17 @@ const memberJson = {
 };
 
 Map<String, dynamic> rideJson(String status) => {
-      'id': 'ride-1',
-      'code': 'ABCD-1234',
-      'name': null,
-      'leaderUserId': 'leader-1',
-      'status': status,
-      'originName': 'Origin',
-      'destinationName': 'Destination',
-      'travelMode': 'DRIVE',
-      'behindThresholdM': 800,
-      'activeRouteVersion': 1,
-    };
+  'id': 'ride-1',
+  'code': 'ABCD-1234',
+  'name': null,
+  'leaderUserId': 'leader-1',
+  'status': status,
+  'originName': 'Origin',
+  'destinationName': 'Destination',
+  'travelMode': 'DRIVE',
+  'behindThresholdM': 800,
+  'activeRouteVersion': 1,
+};
 
 Future<void> _joinAs(WidgetTester tester, {required String status}) async {
   final client = FakeRideApiClient({
@@ -47,7 +48,10 @@ Future<void> _joinAs(WidgetTester tester, {required String status}) async {
   await tester.tap(find.text('Join Ride'));
   await tester.pumpAndSettle();
   await tester.enterText(find.byKey(const Key('joinCodeField')), 'ABCD-1234');
-  await tester.enterText(find.byKey(const Key('joinDisplayNameField')), 'Rider One');
+  await tester.enterText(
+    find.byKey(const Key('joinDisplayNameField')),
+    'Rider One',
+  );
   await tester.tap(find.text('Join'));
   await tester.pumpAndSettle();
 }
@@ -65,12 +69,20 @@ void main() {
     await _joinAs(tester, status: 'waiting');
 
     expect(find.text('Waiting Room'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('a late joiner to an active ride skips the waiting room entirely', (tester) async {
-    await _joinAs(tester, status: 'active');
+  testWidgets(
+    'a late joiner to an active ride skips the waiting room entirely',
+    (tester) async {
+      await _joinAs(tester, status: 'active');
 
-    expect(find.text('Waiting Room'), findsNothing);
-    expect(find.text('Live ride navigation starts here.'), findsOneWidget);
-  });
+      expect(find.text('Waiting Room'), findsNothing);
+      expect(
+        find.text('No route is available for this ride yet.'),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }

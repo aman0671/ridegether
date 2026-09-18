@@ -14,4 +14,24 @@ void main() {
     await tester.pumpWidget(RideGetherApp(router: router));
     expect(find.text('RideGether'), findsOneWidget);
   });
+
+  testWidgets('keeps a previous native crash visible until dismissed', (
+    tester,
+  ) async {
+    final router = AppRouter(RideApi(_FakeRideApiClient())).router;
+    await tester.pumpWidget(
+      RideGetherApp(
+        router: router,
+        startupDiagnostic:
+            'Previous navigation process exit\nReason: CRASH_NATIVE (5)\n'
+            'Last stage: START_GUIDANCE',
+      ),
+    );
+
+    expect(find.textContaining('CRASH_NATIVE'), findsOneWidget);
+    expect(find.textContaining('START_GUIDANCE'), findsOneWidget);
+    await tester.tap(find.text('Dismiss'));
+    await tester.pump();
+    expect(find.textContaining('CRASH_NATIVE'), findsNothing);
+  });
 }
