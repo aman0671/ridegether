@@ -19,10 +19,11 @@
   controller, overlay, avatar-session cache, and navigation cleanup in order.
 - Active sharing now stops as soon as the session enters loading, waiting,
   error, or ended state. It can restart after a later active transition.
-- Startup waits for the channel's asynchronous `subscribed` event. Later
-  subscribed events serialize pause, authoritative refresh, replacement, and
-  resume. Navigation retries stop publication before rebinding the new
-  progress stream.
+- Startup waits for the channel's asynchronous `subscribed` event. Every later
+  subscribed event is queued in an error-resilient serialized tail, so each
+  transition performs pause, authoritative refresh, replacement, and resume
+  without overlap or stale resume. Navigation retries stop publication before
+  rebinding the new progress stream.
 - Concurrent session refresh callers share the same in-flight authoritative
   request.
 - The app router now passes the existing ride session controller, Ride API,
@@ -42,6 +43,9 @@
 - RED was also verified by removing the initial subscribed gate: the active
   test observed an early state refresh before subscription. Restoring the gate
   produced GREEN.
+- RED was verified with a blocked first recovery refresh: two subscribed events
+  initially produced one refresh gate. The serialized tail now produces two
+  ordered recovery cycles after both gates are released.
 - `flutter test test/navigation/live_navigation_screen_test.dart test/rides/live_session_test.dart` passed: 15 tests.
 - `flutter analyze` passed with no issues.
 - Full `flutter test` passed: 136 tests.

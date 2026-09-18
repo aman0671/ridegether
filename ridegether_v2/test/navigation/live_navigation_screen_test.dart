@@ -314,6 +314,31 @@ class _BlockingLeaveClient implements RideApiClient {
   }
 }
 
+class _QueuedRefreshClient implements RideApiClient {
+  _QueuedRefreshClient(this.stateResponse);
+
+  final Map<String, dynamic> stateResponse;
+  final refreshes = <Completer<Map<String, dynamic>>>[];
+  var stateCalls = 0;
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) {
+    if (body['action'] == 'join') {
+      return Future<Map<String, dynamic>>.value(stateResponse);
+    }
+    if (body['action'] == 'state') {
+      stateCalls++;
+      if (stateCalls == 1) {
+        return Future<Map<String, dynamic>>.value(stateResponse);
+      }
+      final refresh = Completer<Map<String, dynamic>>();
+      refreshes.add(refresh);
+      return refresh.future;
+    }
+    return Future<Map<String, dynamic>>.value(const {'ok': true});
+  }
+}
+
 const _route = CanonicalRoute(
   version: 1,
   routeToken: 'route-token',
@@ -574,19 +599,14 @@ void main() {
   testWidgets('later subscriptions serialize pause refresh replace resume', (
     tester,
   ) async {
-    Map<String, dynamic> activeResponse() => {
+    final response = <String, dynamic>{
       'ride': {...ride_fixtures.rideJson, 'status': 'active'},
       'activeRoute': ride_fixtures.canonicalRouteJson,
       'members': [ride_fixtures.memberJson],
       'locations': const [],
       'myMemberId': 'member-1',
     };
-    final client = ride_fixtures.FakeRideApiClient([
-      activeResponse(),
-      activeResponse(),
-      activeResponse(),
-      activeResponse(),
-    ]);
+    final client = _QueuedRefreshClient(response);
     final api = RideApi(client);
     final session = RideSessionController(api);
     await session.join('ABCD-1234', 'Leader');
@@ -636,6 +656,14 @@ void main() {
     events.clear();
     channel.emit(RideChannelConnectionState.subscribed);
     channel.emit(RideChannelConnectionState.subscribed);
+    await tester.pump();
+    await tester.pump();
+    expect(client.refreshes, hasLength(1));
+    client.refreshes.single.complete(response);
+    await tester.pump();
+    await tester.pump();
+    expect(client.refreshes, hasLength(2));
+    client.refreshes[1].complete(response);
     await tester.pump();
     await tester.pump();
     expect(

@@ -118,7 +118,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   Completer<NavigationSessionController> _controllerReady = Completer();
   Future<void>? _groupStartFuture;
   Future<void>? _groupTeardownFuture;
-  Future<void>? _recoveryFuture;
+  Future<void>? _recoveryTail;
   int _groupGeneration = 0;
   Future<void>? _teardownFuture;
   NavigationStatus _status = NavigationStatus.idle;
@@ -374,23 +374,43 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   }
 
   Future<void> _queueRecoveryAfterSubscribe() {
-    final pending = _recoveryFuture;
-    if (pending != null) return pending;
+    final previous = _recoveryTail ?? Future<void>.value();
     late final Future<void> recovery;
-    recovery = _recoverAfterSubscribe().whenComplete(() {
-      if (identical(_recoveryFuture, recovery)) _recoveryFuture = null;
+    recovery = _runRecoveryAfter(previous).whenComplete(() {
+      if (identical(_recoveryTail, recovery)) _recoveryTail = null;
     });
-    _recoveryFuture = recovery;
+    _recoveryTail = recovery;
     return recovery;
+  }
+
+  Future<void> _runRecoveryAfter(Future<void> previous) async {
+    try {
+      await previous;
+    } catch (error) {
+      debugPrint('Previous live rider recovery failed: $error');
+    }
+    if (_disposed || !_groupIsConfigured) return;
+    try {
+      await _recoverAfterSubscribe();
+    } catch (error) {
+      _setGroupError('Live rider updates are unavailable.');
+      debugPrint('Live rider recovery failed: $error');
+    }
   }
 
   Future<void> _recoverAfterSubscribe() async {
     final publisher = _publisher;
-    if (publisher == null || !_groupReady || _disposed) return;
+    final generation = _groupGeneration;
+    if (publisher == null || !_groupReady || _disposed || !_groupIsConfigured) {
+      return;
+    }
     publisher.pause();
     try {
       await widget.sessionController?.refresh();
-      if (!mounted || _disposed || !_groupIsConfigured) {
+      if (!mounted ||
+          _disposed ||
+          generation != _groupGeneration ||
+          !_groupIsConfigured) {
         await _stopGroupLifecycle();
         return;
       }
@@ -399,7 +419,10 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       _setGroupError('Live rider updates are unavailable.');
       debugPrint('Live rider state refresh failed: $error');
     } finally {
-      if (!_disposed && _groupReady && _groupIsConfigured) {
+      if (!_disposed &&
+          generation == _groupGeneration &&
+          _groupReady &&
+          _groupIsConfigured) {
         publisher.resume();
       }
     }
@@ -505,7 +528,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _groupGeneration++;
     _groupReady = false;
     _groupStartFuture = null;
-    _recoveryFuture = null;
+    _recoveryTail = null;
     final publisher = _publisher;
     final channel = _channel;
     final groupController = _groupController;
