@@ -153,39 +153,92 @@ class RiderAvatarRepository {
   final Map<String, Uint8List> _cache = {};
 
   XFile? _selected;
+  int _selectionOperationGeneration = 0;
+  int _selectionVersion = 0;
+  int _sessionGeneration = 0;
+  Future<void> _uploadQueue = Future<void>.value();
 
   bool get hasSelected => _selected != null;
 
   Future<Uint8List?> pick(ImageSource source) async {
-    final selected = await _picker.pickImage(source);
-    if (selected == null) return null;
-    final preview = await selected.readAsBytes();
-    _selected = selected;
-    return preview;
+    final operation = ++_selectionOperationGeneration;
+    try {
+      final selected = await _picker.pickImage(source);
+      if (!_isCurrentSelectionOperation(operation) || selected == null) {
+        return null;
+      }
+      final preview = await selected.readAsBytes();
+      if (!_isCurrentSelectionOperation(operation)) return null;
+      _selected = selected;
+      _selectionVersion++;
+      return preview;
+    } catch (error, stackTrace) {
+      if (!_isCurrentSelectionOperation(operation)) return null;
+      Error.throwWithStackTrace(error, stackTrace);
+    }
   }
 
   Future<Uint8List?> recoverLost() async {
-    final recovered = await _picker.retrieveLostImage();
-    if (recovered == null) return null;
-    final preview = await recovered.readAsBytes();
-    _selected = recovered;
-    return preview;
+    final operation = ++_selectionOperationGeneration;
+    try {
+      final recovered = await _picker.retrieveLostImage();
+      if (!_isCurrentSelectionOperation(operation) || recovered == null) {
+        return null;
+      }
+      final preview = await recovered.readAsBytes();
+      if (!_isCurrentSelectionOperation(operation)) return null;
+      _selected = recovered;
+      _selectionVersion++;
+      return preview;
+    } catch (error, stackTrace) {
+      if (!_isCurrentSelectionOperation(operation)) return null;
+      Error.throwWithStackTrace(error, stackTrace);
+    }
   }
 
-  void removeSelected() {
+  bool _isCurrentSelectionOperation(int operation) =>
+      operation == _selectionOperationGeneration;
+
+  void clearSelected() {
+    _selectionOperationGeneration++;
+    _selectionVersion++;
     _selected = null;
   }
 
+  void removeSelected() => clearSelected();
+
   void beginSession({bool clearPendingSelection = false}) {
-    clearSessionCache();
-    if (clearPendingSelection) removeSelected();
+    _sessionGeneration++;
+    _cache.clear();
+    if (clearPendingSelection) clearSelected();
   }
 
-  void clearSessionCache() => _cache.clear();
+  void clearSessionCache() {
+    _sessionGeneration++;
+    _cache.clear();
+  }
 
   Future<void> uploadSelected(String rideId) async {
     final selected = _selected;
     if (selected == null) return;
+    final selectionVersion = _selectionVersion;
+    final sessionGeneration = _sessionGeneration;
+    final operation = _uploadQueue.then<void>(
+      (_) => _upload(rideId, selected, selectionVersion, sessionGeneration),
+    );
+    _uploadQueue = operation.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stackTrace) {},
+    );
+    return operation;
+  }
+
+  Future<void> _upload(
+    String rideId,
+    XFile selected,
+    int selectionVersion,
+    int sessionGeneration,
+  ) async {
     try {
       final userId = _authenticatedUserId();
       if (userId == null || userId.isEmpty) {
@@ -207,19 +260,27 @@ class RiderAvatarRepository {
         contentType: 'image/jpeg',
         upsert: true,
       );
-      _cache[path] = bytes;
+      if (_sessionGeneration == sessionGeneration) {
+        _cache[path] = bytes;
+      }
       await _rideApi.setAvatar(rideId, path);
     } finally {
-      _selected = null;
+      if (_selectionVersion == selectionVersion &&
+          identical(_selected, selected)) {
+        clearSelected();
+      }
     }
   }
 
   Future<Uint8List?> load(String avatarPath) async {
     final cached = _cache[avatarPath];
     if (cached != null) return cached;
+    final sessionGeneration = _sessionGeneration;
     try {
       final bytes = await _storage.download(bucket: _bucket, path: avatarPath);
-      _cache[avatarPath] = bytes;
+      if (_sessionGeneration == sessionGeneration) {
+        _cache[avatarPath] = bytes;
+      }
       return bytes;
     } catch (_) {
       return null;
