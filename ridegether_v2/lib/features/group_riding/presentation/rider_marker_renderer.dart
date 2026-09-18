@@ -89,7 +89,7 @@ class RiderMarkerRenderer {
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 5
-        ..color = Colors.white,
+        ..color = _freshnessColor(state.freshness),
     );
     _paintCenteredText(
       canvas,
@@ -135,12 +135,23 @@ class RiderMarkerRenderer {
       textDirection: TextDirection.ltr,
       maxLines: 1,
       ellipsis: '…',
-    )..layout(maxWidth: _size - 8);
-    painter.paint(
-      canvas,
-      Offset(center.dx - painter.width / 2, center.dy - painter.height / 2),
     );
+    try {
+      painter.layout(maxWidth: _size - 8);
+      painter.paint(
+        canvas,
+        Offset(center.dx - painter.width / 2, center.dy - painter.height / 2),
+      );
+    } finally {
+      painter.dispose();
+    }
   }
+
+  Color _freshnessColor(RiderFreshness freshness) => switch (freshness) {
+    RiderFreshness.live => const Color(0xff2e7d32),
+    RiderFreshness.delayed => const Color(0xffffa000),
+    RiderFreshness.stale => const Color(0xff757575),
+  };
 
   int _stableHash(String value) {
     var hash = 0;

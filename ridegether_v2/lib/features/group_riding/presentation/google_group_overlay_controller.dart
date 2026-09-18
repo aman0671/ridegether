@@ -63,71 +63,184 @@ class GoogleGroupOverlayController {
   final PeriodicTimerFactory _timerFactory;
   final _markers = <String, Marker>{};
   final _images = <String, ImageDescriptor>{};
+  final _retiredImages = <ImageDescriptor>{};
   final _states = <String, RiderMarkerState>{};
+  Future<void> _operations = Future.value();
+  Future<void>? _clearFuture;
+  int _revision = 0;
+  int _animationGeneration = 0;
   Timer? _animationTimer;
   DateTime? _animationStartedAt;
-  Map<String, RiderMarkerState>? _animationStarts;
+  Map<String, LatLng>? _animationStarts;
   Map<String, RiderMarkerState>? _animationTargets;
   bool _cleared = false;
 
-  Future<void> apply(List<RiderMarkerState> states) async {
-    if (_cleared) return;
+  Future<void> apply(List<RiderMarkerState> states) {
+    if (_cleared) return Future.value();
+    final revision = ++_revision;
     final desired = {
       for (final state in states)
         if (state.memberId != myMemberId) state.memberId: state,
     };
-    final removed = _markers.keys
-        .where((id) => !desired.containsKey(id))
-        .toList();
+    return _schedule(() => _apply(revision, desired));
+  }
+
+  Future<void> _apply(
+    int revision,
+    Map<String, RiderMarkerState> desired,
+  ) async {
+    if (!_isCurrent(revision)) return;
+    _cancelAnimation();
+    await _retryRetiredImages();
+    if (!_isCurrent(revision)) return;
+
+    final ownedIds = {..._markers.keys, ..._images.keys};
+    final removed = ownedIds.where((id) => !desired.containsKey(id)).toList();
     if (removed.isNotEmpty) await _remove(removed);
+    if (!_isCurrent(revision)) return;
+
+    final moved = <String, RiderMarkerState>{};
 
     for (final entry in desired.entries) {
+      if (!_isCurrent(revision)) return;
       final existing = _markers[entry.key];
       if (existing == null) {
-        final bitmap = await render(entry.value);
-        if (_cleared) return;
-        final image = await map.registerImage(bitmap);
-        if (_cleared) {
-          await map.unregisterImage(image);
-          return;
-        }
-        final added = await map.addMarkers([_options(entry.value, image)]);
-        if (_cleared) {
-          if (added.isNotEmpty) await map.removeMarkers(added);
-          await map.unregisterImage(image);
-          return;
-        }
-        if (added.length != 1) {
-          await map.unregisterImage(image);
-          throw StateError('The native map did not add a rider marker.');
-        }
-        _markers[entry.key] = added.single;
-        _images[entry.key] = image;
-        _states[entry.key] = entry.value;
+        await _removeOrphanImage(entry.key);
+        if (!_isCurrent(revision)) return;
+        await _add(revision, entry.value);
+      } else if (_appearanceChanged(_states[entry.key], entry.value)) {
+        await _replaceAppearance(revision, entry.value, existing);
+      }
+      if (!_isCurrent(revision)) return;
+      final marker = _markers[entry.key];
+      if (marker == null) continue;
+      final position = marker.options.position;
+      if (position.latitude != entry.value.latitude ||
+          position.longitude != entry.value.longitude) {
+        moved[entry.key] = entry.value;
+      } else if (marker.options.rotation != (entry.value.headingDeg ?? 0)) {
+        await _updateHeading(revision, entry.value, marker);
+      }
+      _states[entry.key] = entry.value;
+    }
+    if (!_isCurrent(revision)) return;
+    if (moved.isNotEmpty) {
+      await _startAnimation(revision, moved);
+    }
+  }
+
+  Future<void> _add(int revision, RiderMarkerState state) async {
+    final bitmap = await render(state);
+    if (!_isCurrent(revision)) return;
+    final image = await map.registerImage(bitmap);
+    if (!_isCurrent(revision)) {
+      await map.unregisterImage(image);
+      return;
+    }
+    late final List<Marker> added;
+    try {
+      added = await map.addMarkers([_options(state, image)]);
+    } on Object {
+      await map.unregisterImage(image);
+      rethrow;
+    }
+    if (added.length != 1) {
+      if (added.isNotEmpty) await map.removeMarkers(added);
+      await map.unregisterImage(image);
+      throw StateError('The native map did not add a rider marker.');
+    }
+    if (!_isCurrent(revision)) {
+      await _discardAdded(state, added.single, image);
+      return;
+    }
+    _markers[state.memberId] = added.single;
+    _images[state.memberId] = image;
+    _states[state.memberId] = state;
+  }
+
+  Future<void> _discardAdded(
+    RiderMarkerState state,
+    Marker marker,
+    ImageDescriptor image,
+  ) async {
+    try {
+      await map.removeMarkers([marker]);
+    } on Object {
+      _markers[state.memberId] = marker;
+      _images[state.memberId] = image;
+      _states[state.memberId] = state;
+      rethrow;
+    }
+    try {
+      await map.unregisterImage(image);
+    } on Object {
+      _images[state.memberId] = image;
+      rethrow;
+    }
+  }
+
+  Future<void> _replaceAppearance(
+    int revision,
+    RiderMarkerState state,
+    Marker existing,
+  ) async {
+    final bitmap = await render(state);
+    if (!_isCurrent(revision)) return;
+    final image = await map.registerImage(bitmap);
+    if (!_isCurrent(revision)) {
+      await map.unregisterImage(image);
+      return;
+    }
+    late final List<Marker> updated;
+    try {
+      updated = await map.updateMarkers([
+        existing.copyWith(
+          options: existing.options.copyWith(
+            icon: image,
+            rotation: state.headingDeg ?? 0,
+          ),
+        ),
+      ]);
+    } on Object {
+      await map.unregisterImage(image);
+      rethrow;
+    }
+    if (updated.length != 1 || updated.single.markerId != existing.markerId) {
+      await map.unregisterImage(image);
+      throw StateError('The native map did not update a rider marker.');
+    }
+    if (!_isCurrent(revision)) {
+      await map.updateMarkers([existing]);
+      await map.unregisterImage(image);
+      return;
+    }
+    final oldImage = _images[state.memberId];
+    _markers[state.memberId] = updated.single;
+    _images[state.memberId] = image;
+    if (oldImage != null) {
+      try {
+        await map.unregisterImage(oldImage);
+      } on Object {
+        _retiredImages.add(oldImage);
       }
     }
+  }
 
-    final moved = <String, RiderMarkerState>{
-      for (final entry in desired.entries)
-        if (_states[entry.key] case final previous?)
-          if (previous.latitude != entry.value.latitude ||
-              previous.longitude != entry.value.longitude)
-            entry.key: entry.value,
-    };
-    if (moved.isNotEmpty) {
-      _animationStarts = {for (final id in moved.keys) id: _states[id]!};
-      _animationTargets = moved;
-      _animationStartedAt = _now();
-      _animationTimer?.cancel();
-      _animationTimer = _timerFactory(
-        _animationTick,
-        (_) => unawaited(_animate()),
-      );
-      await _animate();
+  Future<void> _updateHeading(
+    int revision,
+    RiderMarkerState state,
+    Marker existing,
+  ) async {
+    final updated = await map.updateMarkers([
+      existing.copyWith(
+        options: existing.options.copyWith(rotation: state.headingDeg ?? 0),
+      ),
+    ]);
+    if (!_isCurrent(revision)) return;
+    if (updated.length != 1 || updated.single.markerId != existing.markerId) {
+      throw StateError('The native map did not update a rider marker.');
     }
-    for (final entry in desired.entries) {
-      if (!moved.containsKey(entry.key)) _states[entry.key] = entry.value;
-    }
+    _markers[state.memberId] = updated.single;
   }
 
   MarkerOptions _options(RiderMarkerState state, ImageDescriptor image) =>
@@ -139,11 +252,35 @@ class GoogleGroupOverlayController {
         zIndex: 10,
       );
 
-  Future<void> _animate() async {
+  bool _appearanceChanged(RiderMarkerState? previous, RiderMarkerState next) =>
+      previous == null ||
+      previous.displayName != next.displayName ||
+      previous.avatarPath != next.avatarPath ||
+      previous.freshness != next.freshness;
+
+  Future<void> _startAnimation(
+    int revision,
+    Map<String, RiderMarkerState> targets,
+  ) async {
+    final generation = ++_animationGeneration;
+    _animationStarts = {
+      for (final id in targets.keys) id: _markers[id]!.options.position,
+    };
+    _animationTargets = targets;
+    _animationStartedAt = _now();
+    _animationTimer = _timerFactory(
+      _animationTick,
+      (_) => unawaited(_schedule(() => _animate(revision, generation))),
+    );
+    await _animate(revision, generation);
+  }
+
+  Future<void> _animate(int revision, int generation) async {
+    if (!_isAnimationCurrent(revision, generation)) return;
     final startedAt = _animationStartedAt;
     final starts = _animationStarts;
     final targets = _animationTargets;
-    if (_cleared || startedAt == null || starts == null || targets == null) {
+    if (startedAt == null || starts == null || targets == null) {
       return;
     }
     final progress =
@@ -173,10 +310,7 @@ class GoogleGroupOverlayController {
     }
     if (updates.isNotEmpty) {
       final updated = await map.updateMarkers(updates);
-      if (_cleared) {
-        if (updated.isNotEmpty) await map.removeMarkers(updated);
-        return;
-      }
+      if (!_isAnimationCurrent(revision, generation)) return;
       for (final marker in updated) {
         final id = _markers.entries
             .where((entry) => entry.value.markerId == marker.markerId)
@@ -187,48 +321,81 @@ class GoogleGroupOverlayController {
         }
       }
     }
-    if (progress >= 1) {
+    if (progress >= 1 && _isAnimationCurrent(revision, generation)) {
       _animationTimer?.cancel();
       _animationTimer = null;
-      _states.addAll(targets);
       _animationStarts = null;
       _animationTargets = null;
       _animationStartedAt = null;
+      _animationGeneration++;
     }
   }
 
   Future<void> _remove(List<String> ids) async {
     for (final id in ids) {
-      _animationStarts?.remove(id);
-      _animationTargets?.remove(id);
-    }
-    if (_animationTargets?.isEmpty ?? false) {
-      _animationTimer?.cancel();
-      _animationTimer = null;
-      _animationStarts = null;
-      _animationTargets = null;
-      _animationStartedAt = null;
-    }
-    final markers = ids
-        .map((id) => _markers.remove(id))
-        .whereType<Marker>()
-        .toList();
-    if (markers.isNotEmpty) {
-      await map.removeMarkers(markers);
-    }
-    for (final id in ids) {
-      _states.remove(id);
-      final image = _images.remove(id);
-      if (image != null) await map.unregisterImage(image);
+      final marker = _markers[id];
+      if (marker != null) {
+        await map.removeMarkers([marker]);
+        _markers.remove(id);
+        _states.remove(id);
+      }
+      await _removeOrphanImage(id);
     }
   }
 
-  Future<void> clear() async {
-    if (_cleared) return;
-    _cleared = true;
+  Future<void> _removeOrphanImage(String id) async {
+    final image = _images[id];
+    if (image == null) return;
+    await map.unregisterImage(image);
+    _images.remove(id);
+  }
+
+  Future<void> _retryRetiredImages() async {
+    for (final image in _retiredImages.toList()) {
+      try {
+        await map.unregisterImage(image);
+        _retiredImages.remove(image);
+      } on Object {
+        // Retain ownership and retry on the next serialized operation.
+      }
+    }
+  }
+
+  void _cancelAnimation() {
+    _animationGeneration++;
     _animationTimer?.cancel();
     _animationTimer = null;
-    await _remove(_markers.keys.toList());
+    _animationStarts = null;
+    _animationTargets = null;
+    _animationStartedAt = null;
+  }
+
+  bool _isCurrent(int revision) => !_cleared && revision == _revision;
+
+  bool _isAnimationCurrent(int revision, int generation) =>
+      _isCurrent(revision) && generation == _animationGeneration;
+
+  Future<void> _schedule(Future<void> Function() action) {
+    final result = _operations.then((_) => action());
+    _operations = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
+  }
+
+  Future<void> clear() {
+    final pending = _clearFuture;
+    if (pending != null) return pending;
+    _cleared = true;
+    _revision++;
+    _cancelAnimation();
+    final clear = _schedule(() async {
+      await _remove({..._markers.keys, ..._images.keys}.toList());
+      await _retryRetiredImages();
+    });
+    _clearFuture = clear;
+    return clear;
   }
 }
 

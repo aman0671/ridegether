@@ -108,6 +108,49 @@ void main() {
     },
   );
 
+  test(
+    'an older recovery snapshot cannot replace a newer live state',
+    () async {
+      var now = baseTime.add(const Duration(seconds: 2));
+      final remote = StreamController<LiveRiderState>();
+      final controller = GroupRideController(
+        myMemberId: 'me',
+        members: [member('me', 'Me'), member('other', 'Prince')],
+        remoteStates: remote.stream,
+        now: () => now,
+      );
+      final emitted = <List<RiderMarkerState>>[];
+      final subscription = controller.markers.listen(emitted.add);
+      remote.add(
+        state('other', baseTime.add(const Duration(seconds: 1)), latitude: 13),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      controller.replaceAuthoritativeState(
+        members: [member('me', 'Me'), member('other', 'Prince')],
+        snapshots: [
+          RideLocationSnapshot(
+            rideId: 'ride-1',
+            memberId: 'other',
+            latitude: 11,
+            longitude: 77,
+            recordedAt: baseTime,
+            routeProgressM: 100,
+            navigationState: 'onRoute',
+            routeVersion: 1,
+          ),
+        ],
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(emitted.last.single.latitude, 13);
+
+      await subscription.cancel();
+      await remote.close();
+      await controller.dispose();
+    },
+  );
+
   test('debounces live, delayed, and stale freshness transitions for three seconds', () async {
     var now = baseTime;
     final timers = _FakeTimers();
