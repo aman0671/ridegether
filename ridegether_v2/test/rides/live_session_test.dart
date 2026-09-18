@@ -71,6 +71,32 @@ void main() {
     expect(controller.state.activeRoute?.version, 1);
     expect(controller.state.members.length, 2);
   });
+
+  test(
+    'active lifecycle state retains the publisher member and snapshots',
+    () async {
+      final controller = RideSessionController(
+        RideApi(
+          f.FakeRideApiClient([
+            {
+              'ride': {...f.rideJson, 'status': 'active'},
+              'activeRoute': f.canonicalRouteJson,
+              'members': [f.memberJson],
+              'locations': [f.locationJson],
+              'myMemberId': 'member-1',
+            },
+          ]),
+        ),
+      );
+
+      await controller.join('ABCD-1234', 'Leader');
+
+      expect(controller.state.status, RideSessionStatus.activeRide);
+      expect(controller.state.ride?.id, 'ride-1');
+      expect(controller.state.myMemberId, 'member-1');
+      expect(controller.state.locations.single.memberId, 'member-2');
+    },
+  );
   test('leader end updates local session to ended', () async {
     final client = f.FakeRideApiClient([
       {

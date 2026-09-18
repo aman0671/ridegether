@@ -1,8 +1,19 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:google_navigation_flutter/google_navigation_flutter.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../group_riding/application/group_ride_controller.dart';
+import '../../group_riding/application/live_state_publisher.dart';
+import '../../group_riding/data/realtime_ride_channel.dart';
+import '../../group_riding/data/rider_avatar_repository.dart';
+import '../../group_riding/domain/live_rider_state.dart';
+import '../../group_riding/domain/rider_marker_state.dart';
+import '../../group_riding/presentation/google_group_overlay_controller.dart';
+import '../../group_riding/presentation/rider_marker_renderer.dart';
 import '../application/navigation_service.dart';
 import '../application/navigation_session_controller.dart';
 import '../application/location_permission_service.dart';
@@ -10,6 +21,41 @@ import '../domain/navigation_status.dart';
 import '../infrastructure/google_navigation_host.dart';
 import '../infrastructure/google_navigation_service.dart';
 import '../../rides/domain/canonical_route.dart';
+import '../../rides/application/ride_session_controller.dart';
+import '../../rides/data/ride_api.dart';
+import '../../rides/domain/ride_location_snapshot.dart';
+import '../../rides/domain/ride_member.dart';
+
+typedef LiveChannelFactory = RealtimeRideChannel Function({
+  required String rideId,
+  required String memberId,
+});
+
+typedef LivePublisherFactory = LiveStatePublisher Function({
+  required String rideId,
+  required String memberId,
+  required RealtimeRideChannel channel,
+  required LiveStateSnapshotPublisher snapshots,
+});
+
+typedef LiveGroupControllerFactory = GroupRideController Function({
+  required String myMemberId,
+  required List<RideMember> members,
+  required List<RideLocationSnapshot> snapshots,
+  required Stream<LiveRiderState> remoteStates,
+  required Stream<RideChannelConnectionState> connectionStates,
+});
+
+typedef LiveOverlayFactory = GoogleGroupOverlayController Function({
+  required GroupMarkerMap map,
+  required Future<ByteData> Function(RiderMarkerState state) render,
+  required String myMemberId,
+});
+
+typedef NavigationHostBuilder = Widget Function(
+  String? mapId,
+  ValueChanged<GoogleNavigationViewController> onViewCreated,
+);
 
 class LiveNavigationScreen extends StatefulWidget {
   const LiveNavigationScreen({
@@ -20,6 +66,19 @@ class LiveNavigationScreen extends StatefulWidget {
     this.navigationService,
     this.permissionService,
     this.rideActions,
+    this.sessionController,
+    this.rideId,
+    this.members = const [],
+    this.currentMemberId,
+    this.snapshots = const [],
+    this.rideApi,
+    this.supabaseClient,
+    this.avatarRepository,
+    this.channelFactory,
+    this.publisherFactory,
+    this.groupControllerFactory,
+    this.overlayFactory,
+    this.navigationHostBuilder,
   });
   final CanonicalRoute route;
   final String? mapId;
@@ -27,6 +86,19 @@ class LiveNavigationScreen extends StatefulWidget {
   final NavigationService? navigationService;
   final LocationPermissionService? permissionService;
   final Widget? rideActions;
+  final RideSessionController? sessionController;
+  final String? rideId;
+  final List<RideMember> members;
+  final String? currentMemberId;
+  final List<RideLocationSnapshot> snapshots;
+  final RideApi? rideApi;
+  final SupabaseClient? supabaseClient;
+  final RiderAvatarRepository? avatarRepository;
+  final LiveChannelFactory? channelFactory;
+  final LivePublisherFactory? publisherFactory;
+  final LiveGroupControllerFactory? groupControllerFactory;
+  final LiveOverlayFactory? overlayFactory;
+  final NavigationHostBuilder? navigationHostBuilder;
   @override
   State<LiveNavigationScreen> createState() => _LiveNavigationScreenState();
 }
@@ -34,25 +106,45 @@ class LiveNavigationScreen extends StatefulWidget {
 class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   NavigationSessionController? _controller;
   StreamSubscription<NavigationStatus>? _subscription;
+  RealtimeRideChannel? _channel;
+  LiveStatePublisher? _publisher;
+  GroupRideController? _groupController;
+  GoogleGroupOverlayController? _overlay;
+  GoogleNavigationViewController? _mapController;
+  StreamSubscription<Object>? _publisherErrorSubscription;
+  StreamSubscription<RideChannelConnectionState>? _connectionSubscription;
+  StreamSubscription<List<RiderMarkerState>>? _markerSubscription;
+  StreamSubscription<String?>? _groupMessageSubscription;
+  Completer<NavigationSessionController> _controllerReady = Completer();
+  Future<void>? _groupStartFuture;
+  Future<void>? _teardownFuture;
   NavigationStatus _status = NavigationStatus.idle;
   String? _error;
+  String? _groupError;
   NavigationErrorCode? _errorCode;
   NavigationDiagnostics? _diagnostics;
   bool _restarting = false;
+  bool _groupReady = false;
+  bool _disposed = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_start());
+      if (mounted) {
+        unawaited(_start());
+        unawaited(_startGroupLifecycle());
+      }
     });
   }
 
   Future<void> _start() async {
     if (_restarting) return;
     _restarting = true;
+    _controllerReady = Completer();
     await _subscription?.cancel();
     await _controller?.dispose();
+    _controller = null;
     if (!mounted) return;
     setState(() {
       _error = null;
@@ -68,6 +160,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       route: widget.route,
     );
     _controller = controller;
+    _controllerReady.complete(controller);
     _subscription = controller.statuses.listen((status) {
       if (mounted) setState(() => _status = status);
     });
@@ -90,11 +183,286 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     }
   }
 
+  bool get _groupIsConfigured {
+    final session = widget.sessionController;
+    if (session != null) {
+      return session.state.status == RideSessionStatus.activeRide;
+    }
+    return widget.rideId != null && widget.currentMemberId != null;
+  }
+
+  ({
+    String rideId,
+    String memberId,
+    List<RideMember> members,
+    List<RideLocationSnapshot> snapshots,
+  })?
+  get _authoritativeValues {
+    final session = widget.sessionController;
+    if (session != null) {
+      final state = session.state;
+      final ride = state.ride;
+      final myMemberId = state.myMemberId;
+      if (ride == null || myMemberId == null) return null;
+      return (
+        rideId: ride.id,
+        memberId: myMemberId,
+        members: state.members,
+        snapshots: state.locations,
+      );
+    }
+    final rideId = widget.rideId;
+    final memberId = widget.currentMemberId;
+    if (rideId == null || memberId == null) return null;
+    return (
+      rideId: rideId,
+      memberId: memberId,
+      members: widget.members,
+      snapshots: widget.snapshots,
+    );
+  }
+
+  Future<void> _startGroupLifecycle() {
+    if (!_groupIsConfigured || _groupController != null) {
+      return Future<void>.value();
+    }
+    final pending = _groupStartFuture;
+    if (pending != null) return pending;
+    late final Future<void> start;
+    start = _startGroupLifecycleInternal().whenComplete(() {
+      if (identical(_groupStartFuture, start)) _groupStartFuture = null;
+    });
+    _groupStartFuture = start;
+    return start;
+  }
+
+  Future<void> _startGroupLifecycleInternal() async {
+    final values = _authoritativeValues;
+    if (values == null) return;
+    final controller = await _controllerReady.future;
+    if (!mounted || _disposed) return;
+
+    final channel =
+        widget.channelFactory?.call(
+          rideId: values.rideId,
+          memberId: values.memberId,
+        ) ??
+        (widget.supabaseClient == null
+            ? null
+            : SupabaseRealtimeRideChannel.fromSupabase(
+                client: widget.supabaseClient!,
+                rideId: values.rideId,
+                memberId: values.memberId,
+              ));
+    if (channel == null) {
+      _setGroupError('Live rider updates are unavailable.');
+      return;
+    }
+    final groupController =
+        widget.groupControllerFactory?.call(
+          myMemberId: values.memberId,
+          members: values.members,
+          snapshots: values.snapshots,
+          remoteStates: channel.states,
+          connectionStates: channel.connectionStates,
+        ) ??
+        GroupRideController(
+          myMemberId: values.memberId,
+          members: values.members,
+          snapshots: values.snapshots,
+          remoteStates: channel.states,
+          connectionStates: channel.connectionStates,
+        );
+    final snapshots = widget.rideApi;
+    final publisher =
+        widget.publisherFactory?.call(
+          rideId: values.rideId,
+          memberId: values.memberId,
+          channel: channel,
+          snapshots: snapshots ?? _MissingSnapshotPublisher(),
+        ) ??
+        (snapshots == null
+            ? null
+            : LiveStatePublisher(
+                rideId: values.rideId,
+                memberId: values.memberId,
+                channel: channel,
+                snapshots: snapshots,
+              ));
+    if (publisher == null) {
+      await groupController.dispose();
+      await channel.dispose();
+      _setGroupError('Live rider updates are unavailable.');
+      return;
+    }
+
+    _channel = channel;
+    _groupController = groupController;
+    _publisher = publisher;
+    _groupMessageSubscription = groupController.connectionMessage.listen(
+      _setGroupError,
+    );
+    _publisherErrorSubscription = publisher.errors.listen((error) {
+      _setGroupError('Live rider updates are unavailable.');
+    });
+    _connectionSubscription = channel.connectionStates.listen((state) {
+      if (state == RideChannelConnectionState.subscribed && _groupReady) {
+        unawaited(_recoverAfterSubscribe());
+      }
+    });
+    try {
+      await channel.connect();
+      if (!mounted || _disposed) return;
+      await widget.sessionController?.refresh();
+      if (!mounted || _disposed) return;
+      _replaceAuthoritativeState();
+      publisher.start(controller.progressSamples);
+      _groupReady = true;
+      _attachOverlayIfPossible();
+    } on Object catch (error) {
+      _setGroupError('Live rider updates are unavailable.');
+      debugPrint('Live rider channel failed: $error');
+    }
+  }
+
+  void _replaceAuthoritativeState() {
+    final values = _authoritativeValues;
+    final groupController = _groupController;
+    if (values == null || groupController == null) return;
+    groupController.replaceAuthoritativeState(
+      members: values.members,
+      snapshots: values.snapshots,
+    );
+  }
+
+  Future<void> _recoverAfterSubscribe() async {
+    final publisher = _publisher;
+    if (publisher == null || !_groupReady || _disposed) return;
+    publisher.pause();
+    try {
+      await widget.sessionController?.refresh();
+      if (!mounted || _disposed) return;
+      _replaceAuthoritativeState();
+    } catch (error) {
+      _setGroupError('Live rider updates are unavailable.');
+      debugPrint('Live rider state refresh failed: $error');
+    } finally {
+      if (!_disposed) publisher.resume();
+    }
+  }
+
+  void _onViewCreated(GoogleNavigationViewController controller) {
+    if (_disposed) return;
+    _mapController = controller;
+    _attachOverlayIfPossible();
+  }
+
+  void _attachOverlayIfPossible() {
+    final mapController = _mapController;
+    final groupController = _groupController;
+    final memberId = _authoritativeValues?.memberId;
+    if (mapController == null || groupController == null || memberId == null) {
+      return;
+    }
+    if (_overlay != null) return;
+    final overlay =
+        widget.overlayFactory?.call(
+          map: GoogleNavigationGroupMarkerMap(mapController),
+          myMemberId: memberId,
+          render: _renderMarker,
+        ) ??
+        GoogleGroupOverlayController(
+          map: GoogleNavigationGroupMarkerMap(mapController),
+          myMemberId: memberId,
+          render: _renderMarker,
+        );
+    _overlay = overlay;
+    _markerSubscription = groupController.markers.listen((states) {
+      unawaited(
+        overlay.apply(states).catchError((error) {
+          _setGroupError('Live rider markers are unavailable.');
+        }),
+      );
+    });
+  }
+
+  Future<ByteData> _renderMarker(RiderMarkerState state) async {
+    final bytes = widget.avatarRepository == null || state.avatarPath == null
+        ? null
+        : await widget.avatarRepository!.load(state.avatarPath!);
+    return RiderMarkerRenderer().render(state, bytes);
+  }
+
+  void _setGroupError(String? message) {
+    if (!mounted || _disposed) return;
+    if (_groupError == message) return;
+    setState(() => _groupError = message);
+  }
+
+  @override
+  void didUpdateWidget(covariant LiveNavigationScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.members != widget.members ||
+        oldWidget.snapshots != widget.snapshots ||
+        oldWidget.currentMemberId != widget.currentMemberId ||
+        oldWidget.sessionController != widget.sessionController) {
+      _replaceAuthoritativeState();
+    }
+    if (_groupIsConfigured && _groupController == null) {
+      unawaited(_startGroupLifecycle());
+    }
+  }
+
   @override
   void dispose() {
-    unawaited(_subscription?.cancel());
-    unawaited(_controller?.dispose().catchError((Object _) {}));
+    _disposed = true;
+    unawaited(_disposeResources());
     super.dispose();
+  }
+
+  Future<void> _disposeResources() {
+    final pending = _teardownFuture;
+    if (pending != null) return pending;
+    late final Future<void> teardown;
+    teardown = _disposeResourcesInternal().whenComplete(() {
+      if (identical(_teardownFuture, teardown)) _teardownFuture = null;
+    });
+    _teardownFuture = teardown;
+    return teardown;
+  }
+
+  Future<void> _disposeResourcesInternal() async {
+    await _publisherErrorSubscription?.cancel();
+    try {
+      await _publisher?.dispose();
+    } catch (error) {
+      debugPrint('Live rider publisher dispose failed: $error');
+    }
+    await _connectionSubscription?.cancel();
+    await _groupMessageSubscription?.cancel();
+    try {
+      await _channel?.dispose();
+    } catch (error) {
+      debugPrint('Live rider channel dispose failed: $error');
+    }
+    try {
+      await _groupController?.dispose();
+    } catch (error) {
+      debugPrint('Live rider controller dispose failed: $error');
+    }
+    await _markerSubscription?.cancel();
+    try {
+      await _overlay?.clear();
+    } catch (error) {
+      debugPrint('Live rider overlay clear failed: $error');
+    }
+    widget.avatarRepository?.clearSessionCache();
+    await _subscription?.cancel();
+    try {
+      await _controller?.dispose();
+    } catch (error) {
+      debugPrint('Navigation controller dispose failed: $error');
+    }
   }
 
   String? get _message =>
@@ -142,7 +510,14 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
               child: Stack(
                 children: [
                   if (showMap)
-                    GoogleNavigationHost(mapId: widget.mapId)
+                    widget.navigationHostBuilder?.call(
+                          widget.mapId,
+                          _onViewCreated,
+                        ) ??
+                        GoogleNavigationHost(
+                          mapId: widget.mapId,
+                          onViewCreated: _onViewCreated,
+                        )
                   else
                     const Center(child: Icon(Icons.navigation, size: 64)),
                   if (_message != null)
@@ -203,6 +578,32 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                         ),
                       ),
                     ),
+                  if (_groupError != null)
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: 12,
+                      child: Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Material(
+                          color: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerHighest
+                              .withValues(alpha: 0.94),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 7,
+                            ),
+                            child: Text(
+                              _groupError!,
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -220,4 +621,10 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       ),
     );
   }
+}
+
+class _MissingSnapshotPublisher implements LiveStateSnapshotPublisher {
+  @override
+  Future<void> publishLocation(String rideId, LiveRiderState state) =>
+      Future<void>.error(StateError('Ride API is not configured.'));
 }

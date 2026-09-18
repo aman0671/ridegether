@@ -1,0 +1,33 @@
+# Task 9 report: active navigation group lifecycle
+
+## Delivered
+
+- `GoogleNavigationHost` now forwards its required native map callback without
+  invoking navigation UI methods, preserving the Samsung startup workaround.
+- `LiveNavigationScreen` gates group sharing on an active ride, connects the
+  private channel, refreshes authoritative state before starting the publisher,
+  and publishes navigation progress samples.
+- Realtime reconnects pause publication, refresh authoritative members and
+  snapshots, replace the merge state, and resume publication. Parent updates
+  also replace authoritative state.
+- Native map creation attaches one marker overlay. Remote-only marker states
+  continue through the existing membership merge and renderer; avatar loading
+  remains best effort.
+- Realtime, publisher, and marker failures use a compact banner while Google
+  navigation remains visible.
+- Teardown is guarded against async races and runs publisher, channel, group
+  controller, overlay, avatar-session cache, and navigation cleanup in order.
+- The app router now passes the existing ride session controller, Ride API,
+  Supabase client, and avatar repository through the active ride screen.
+
+## TDD and verification
+
+- Added a widget regression test proving waiting rides never invoke the channel
+  factory, plus an active-session state contract test.
+- RED was verified by temporarily removing the active status gate: the waiting
+  test invoked the channel factory and failed with `StateError`. Restoring the
+  gate produced GREEN.
+- `flutter test test/navigation/live_navigation_screen_test.dart test/rides/live_session_test.dart` passed.
+- `flutter analyze` passed with no issues.
+- Full `flutter test` passed: 130 tests.
+- `git diff --check` passed.

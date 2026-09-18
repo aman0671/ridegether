@@ -1,4 +1,5 @@
 import 'package:go_router/go_router.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../features/rides/application/ride_session_controller.dart';
 import '../../features/group_riding/data/rider_avatar_repository.dart';
@@ -14,11 +15,16 @@ import '../../features/rides/presentation/live_ride_session_screen.dart';
 /// route. Screens only ever see [RideApi]/[RideSessionController]; nothing
 /// outside this file constructs a [GoRouter] directly.
 class AppRouter {
-  AppRouter(this.rideApi, {this.avatarRepository, this.mapId})
-    : sessionController = RideSessionController(rideApi);
+  AppRouter(
+    this.rideApi, {
+    this.avatarRepository,
+    this.supabaseClient,
+    this.mapId,
+  }) : sessionController = RideSessionController(rideApi);
 
   final RideApi rideApi;
   final RiderAvatarRepository? avatarRepository;
+  final SupabaseClient? supabaseClient;
   final String? mapId;
   final RideSessionController sessionController;
 
@@ -63,6 +69,9 @@ class AppRouter {
         path: '/ride/:rideId/live',
         builder: (context, state) => LiveRideSessionScreen(
           sessionController: sessionController,
+          rideApi: rideApi,
+          supabaseClient: supabaseClient,
+          avatarRepository: avatarRepository,
           mapId: mapId,
         ),
       ),

@@ -2,18 +2,27 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../navigation/presentation/live_navigation_screen.dart';
+import '../../group_riding/data/rider_avatar_repository.dart';
 import '../application/ride_session_controller.dart';
+import '../data/ride_api.dart';
 
 /// Owns authoritative ride lifecycle; disposing the child ends local SDK guidance.
 class LiveRideSessionScreen extends StatefulWidget {
   const LiveRideSessionScreen({
     super.key,
     required this.sessionController,
+    this.rideApi,
+    this.supabaseClient,
+    this.avatarRepository,
     this.mapId,
   });
   final RideSessionController sessionController;
+  final RideApi? rideApi;
+  final SupabaseClient? supabaseClient;
+  final RiderAvatarRepository? avatarRepository;
   final String? mapId;
   @override
   State<LiveRideSessionScreen> createState() => _LiveRideSessionScreenState();
@@ -146,6 +155,14 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
                 route: route,
                 mapId: widget.mapId,
                 riderCount: state.members.length,
+                sessionController: widget.sessionController,
+                rideApi: widget.rideApi,
+                supabaseClient: widget.supabaseClient,
+                avatarRepository: widget.avatarRepository,
+                rideId: state.ride?.id,
+                members: state.members,
+                currentMemberId: state.myMemberId,
+                snapshots: state.locations,
                 rideActions: TextButton(
                   onPressed: state.status == RideSessionStatus.loading
                       ? null

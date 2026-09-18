@@ -27,6 +27,7 @@ Future<void> main() async {
   );
   final appRouter = AppRouter(
     rideApi,
+    supabaseClient: client,
     avatarRepository: RiderAvatarRepository(
       picker: ImagePickerRiderAvatarPicker(),
       storage: SupabaseRiderAvatarStorage(client),

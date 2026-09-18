@@ -8,6 +8,10 @@ import 'package:ridegether_v2/features/navigation/domain/navigation_location.dar
 import 'package:ridegether_v2/features/navigation/domain/navigation_status.dart';
 import 'package:ridegether_v2/features/navigation/presentation/live_navigation_screen.dart';
 import 'package:ridegether_v2/features/rides/domain/canonical_route.dart';
+import 'package:ridegether_v2/features/rides/application/ride_session_controller.dart';
+import 'package:ridegether_v2/features/rides/data/ride_api.dart';
+
+import '../rides/ride_session_controller_test.dart' as ride_fixtures;
 
 class _GrantedPermissions implements LocationPermissionAdapter {
   @override
@@ -98,6 +102,46 @@ const _route = CanonicalRoute(
 );
 
 void main() {
+  testWidgets('waiting rides do not start live sharing', (tester) async {
+    final session = RideSessionController(
+      RideApi(
+        ride_fixtures.FakeRideApiClient([
+          {
+            'ride': ride_fixtures.rideJson,
+            'activeRoute': ride_fixtures.canonicalRouteJson,
+            'members': [ride_fixtures.memberJson],
+            'locations': const [],
+            'myMemberId': 'member-1',
+          },
+        ]),
+      ),
+    );
+    await session.join('ABCD-1234', 'Leader');
+    expect(session.state.status, RideSessionStatus.waitingRoom);
+    expect(session.state.ride, isNotNull);
+    var channelCalls = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LiveNavigationScreen(
+          route: _route,
+          sessionController: session,
+          navigationService: _TermsRequiredNavigationService(),
+          permissionService: LocationPermissionService(_GrantedPermissions()),
+          channelFactory: ({required rideId, required memberId}) {
+            channelCalls++;
+            throw StateError('waiting rides must not connect');
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('Review navigation terms'), findsOneWidget);
+    expect(channelCalls, 0);
+  });
+
   testWidgets('terms failure offers a clear action to reopen the dialog', (
     tester,
   ) async {
