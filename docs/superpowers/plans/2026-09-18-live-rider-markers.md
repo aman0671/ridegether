@@ -383,7 +383,7 @@ git commit -m "feat: authorize private rider sharing"
 **Interfaces:**
 - Produces: `RealtimeRideChannel.connect()`, `states`, `connectionStates`, `send(LiveRiderState)`, and `dispose()`.
 - Produces: `RideChannelConnectionState { connecting, subscribed, disconnected, error }`.
-- Produces: `LiveStatePublisher.start(Stream<NavigationProgressSample>)`, `pause()`, `resume()`, and `stop()`.
+- Produces: `LiveStatePublisher.start(Stream<NavigationProgressSample>)`, `pause()`, `resume()`, `stop()`, and terminal `dispose()`.
 - Produces: `RideApi.publishLocation(String rideId, LiveRiderState state)`.
 - Enforces: private-channel authorization is re-evaluated by disposing and recreating the subscription at least every five minutes; disposal cancels that clock.
 
@@ -663,7 +663,7 @@ git commit -m "feat: add optional rider profile photos"
 
 - [ ] **Step 1: Write lifecycle widget/controller tests**
 
-Verify no channel/publisher starts while a ride is waiting. On an active ride, verify authoritative refresh occurs before publisher start, the map-created callback attaches the overlay, only remote marker states are applied, a realtime failure shows a compact message while navigation remains visible, and leave/end/dispose immediately stops publisher, disposes the channel (including its authorization-refresh timer), disposes the controller, and clears markers. Combine this with the Task 5 fake-clock reconnect test to prove removed or ended ride access is re-evaluated within five minutes even if no local lifecycle event fires.
+Verify no channel/publisher starts while a ride is waiting. On an active ride, verify authoritative refresh occurs before publisher start, the map-created callback attaches the overlay, only remote marker states are applied, a realtime failure shows a compact message while navigation remains visible, and leave/end/dispose immediately disposes the publisher (including its error stream), disposes the channel (including its authorization-refresh timer), disposes the controller, and clears markers. Combine this with the Task 5 fake-clock reconnect test to prove removed or ended ride access is re-evaluated within five minutes even if no local lifecycle event fires.
 
 - [ ] **Step 2: Run focused tests and confirm missing wiring fails**
 
@@ -694,7 +694,7 @@ Future<void> _recoverAfterSubscribe() async {
 
 - [ ] **Step 5: Implement shutdown and non-blocking status UI**
 
-Await or guard every disposable in this order: stop publisher, dispose channel, dispose group controller, clear overlay, dispose navigation controller. Keep Google guidance running for realtime/avatar/marker failures and show only a small connection banner above map controls.
+Await or guard every disposable in this order: dispose publisher, dispose channel, dispose group controller, clear overlay, dispose navigation controller. Keep Google guidance running for realtime/avatar/marker failures and show only a small connection banner above map controls.
 
 - [ ] **Step 6: Run focused and full Flutter checks**
 
