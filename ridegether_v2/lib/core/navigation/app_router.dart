@@ -1,6 +1,7 @@
 import 'package:go_router/go_router.dart';
 
 import '../../features/rides/application/ride_session_controller.dart';
+import '../../features/group_riding/data/rider_avatar_repository.dart';
 import '../../features/rides/data/ride_api.dart';
 import '../../features/rides/presentation/create_ride_screen.dart';
 import '../../features/rides/presentation/home_screen.dart';
@@ -13,10 +14,11 @@ import '../../features/rides/presentation/live_ride_session_screen.dart';
 /// route. Screens only ever see [RideApi]/[RideSessionController]; nothing
 /// outside this file constructs a [GoRouter] directly.
 class AppRouter {
-  AppRouter(this.rideApi, {this.mapId})
+  AppRouter(this.rideApi, {this.avatarRepository, this.mapId})
     : sessionController = RideSessionController(rideApi);
 
   final RideApi rideApi;
+  final RiderAvatarRepository? avatarRepository;
   final String? mapId;
   final RideSessionController sessionController;
 
@@ -29,12 +31,15 @@ class AppRouter {
         builder: (context, state) => CreateRideScreen(
           rideApi: rideApi,
           sessionController: sessionController,
+          avatarRepository: avatarRepository,
         ),
       ),
       GoRoute(
         path: '/join',
-        builder: (context, state) =>
-            JoinRideScreen(sessionController: sessionController),
+        builder: (context, state) => JoinRideScreen(
+          sessionController: sessionController,
+          avatarRepository: avatarRepository,
+        ),
       ),
       GoRoute(
         path: '/ride/:rideId/routes',

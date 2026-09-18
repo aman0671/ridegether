@@ -151,6 +151,14 @@ class RideApi implements LiveStateSnapshotPublisher {
     return Ride.fromJson(data['ride'] as Map<String, dynamic>);
   }
 
+  Future<void> setAvatar(String rideId, String avatarPath) async {
+    await _invoke({
+      'action': 'set_avatar',
+      'rideId': rideId,
+      'avatarPath': avatarPath,
+    });
+  }
+
   Future<RideState> joinRide(String code, String displayName) async {
     final data = await _invoke({
       'action': 'join',

@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../navigation/application/current_location_provider.dart';
+import '../../group_riding/data/rider_avatar_repository.dart';
+import '../../group_riding/presentation/avatar_picker_field.dart';
 import '../application/ride_session_controller.dart';
 import '../../../core/api/api_failure.dart';
 import '../data/ride_api.dart';
@@ -22,11 +24,13 @@ class CreateRideScreen extends StatefulWidget {
     super.key,
     required this.rideApi,
     required this.sessionController,
+    this.avatarRepository,
     this.currentLocationProvider,
   });
 
   final RideApi rideApi;
   final RideSessionController sessionController;
+  final RiderAvatarRepository? avatarRepository;
   final CurrentLocationProvider? currentLocationProvider;
 
   @override
@@ -39,6 +43,7 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
   PlaceDetails? _destination;
   bool _isLocating = false;
   String? _locationError;
+  String? _avatarError;
 
   bool get _canCreate =>
       _displayNameController.text.trim().isNotEmpty &&
@@ -100,6 +105,17 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
     final ride = widget.sessionController.state.ride;
     if (ride != null &&
         widget.sessionController.state.status != RideSessionStatus.error) {
+      try {
+        await widget.avatarRepository?.uploadSelected(ride.id);
+      } catch (_) {
+        if (mounted) {
+          setState(
+            () => _avatarError =
+                'Your ride is ready, but the profile photo was not uploaded.',
+          );
+        }
+      }
+      if (!mounted) return;
       context.go('/ride/${ride.id}/routes');
     }
   }
@@ -129,6 +145,18 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
                   decoration: const InputDecoration(labelText: 'Display name'),
                   onChanged: (_) => setState(() {}),
                 ),
+                if (widget.avatarRepository != null) ...[
+                  const SizedBox(height: 16),
+                  AvatarPickerField(repository: widget.avatarRepository!),
+                  if (_avatarError != null)
+                    Text(
+                      _avatarError!,
+                      key: const Key('avatarUploadError'),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                ],
                 const SizedBox(height: 16),
                 _PlaceAutocompleteField(
                   key: const Key('createOriginField'),

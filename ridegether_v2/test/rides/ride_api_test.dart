@@ -277,6 +277,22 @@ void main() {
     expect(ride.isActive, true);
   });
 
+  test(
+    'setAvatar associates an owner-scoped path with the ride member',
+    () async {
+      final client = FakeRideApiClient({});
+      final api = RideApi(client);
+
+      await api.setAvatar('ride-1', 'user-1/avatar.jpg');
+
+      expect(client.lastBody, {
+        'action': 'set_avatar',
+        'rideId': 'ride-1',
+        'avatarPath': 'user-1/avatar.jpg',
+      });
+    },
+  );
+
   test('publishLocation sends the complete current live state', () async {
     final client = FakeRideApiClient({});
     final api = RideApi(client);
