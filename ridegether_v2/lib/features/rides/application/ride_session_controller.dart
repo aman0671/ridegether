@@ -98,7 +98,7 @@ class RideSessionController extends ChangeNotifier {
   RideSessionController(this._api);
   final RideApi _api;
   int _operation = 0;
-  bool _refreshing = false;
+  Future<void>? _refreshFuture;
   bool _disposed = false;
 
   RideSessionState _state = const RideSessionState.idle();
@@ -176,17 +176,26 @@ class RideSessionController extends ChangeNotifier {
   });
 
   /// Poll authoritative state without hiding the current screen or overlapping mutations.
-  Future<void> refresh() async {
+  Future<void> refresh() {
     final ride = _state.ride;
     if (ride == null ||
-        _refreshing ||
         _state.status == RideSessionStatus.loading ||
         _state.status == RideSessionStatus.ended ||
         _disposed) {
-      return;
+      return Future<void>.value();
     }
+    final pending = _refreshFuture;
+    if (pending != null) return pending;
+    late final Future<void> refresh;
+    refresh = _refreshInternal(ride).whenComplete(() {
+      if (identical(_refreshFuture, refresh)) _refreshFuture = null;
+    });
+    _refreshFuture = refresh;
+    return refresh;
+  }
+
+  Future<void> _refreshInternal(Ride ride) async {
     final operation = _operation;
-    _refreshing = true;
     try {
       final result = await _api.getState(ride.id);
       if (!_disposed && operation == _operation && _state.ride?.id == ride.id) {
@@ -200,8 +209,6 @@ class RideSessionController extends ChangeNotifier {
             : _state.status;
         _setState(_state.withStatus(status, errorMessage: failure.message));
       }
-    } finally {
-      _refreshing = false;
     }
   }
 

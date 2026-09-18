@@ -117,6 +117,9 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   StreamSubscription<String?>? _groupMessageSubscription;
   Completer<NavigationSessionController> _controllerReady = Completer();
   Future<void>? _groupStartFuture;
+  Future<void>? _groupTeardownFuture;
+  Future<void>? _recoveryFuture;
+  int _groupGeneration = 0;
   Future<void>? _teardownFuture;
   NavigationStatus _status = NavigationStatus.idle;
   String? _error;
@@ -142,6 +145,11 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     if (_restarting) return;
     _restarting = true;
     _controllerReady = Completer();
+    try {
+      await _publisher?.stop();
+    } catch (error) {
+      debugPrint('Live rider publisher restart failed: $error');
+    }
     await _subscription?.cancel();
     await _controller?.dispose();
     _controller = null;
@@ -164,6 +172,9 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _subscription = controller.statuses.listen((status) {
       if (mounted) setState(() => _status = status);
     });
+    if (_groupReady && _groupIsConfigured) {
+      _publisher?.start(controller.progressSamples);
+    }
     try {
       await controller.start();
     } catch (error) {
@@ -237,10 +248,14 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   }
 
   Future<void> _startGroupLifecycleInternal() async {
+    final previousTeardown = _groupTeardownFuture;
+    if (previousTeardown != null) await previousTeardown;
+    if (!_groupIsConfigured || _disposed) return;
+    final generation = _groupGeneration;
     final values = _authoritativeValues;
     if (values == null) return;
     final controller = await _controllerReady.future;
-    if (!mounted || _disposed) return;
+    if (!mounted || _disposed || generation != _groupGeneration) return;
 
     final channel =
         widget.channelFactory?.call(
@@ -296,6 +311,13 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       return;
     }
 
+    if (generation != _groupGeneration || !_groupIsConfigured || _disposed) {
+      await publisher.dispose();
+      await groupController.dispose();
+      await channel.dispose();
+      return;
+    }
+
     _channel = channel;
     _groupController = groupController;
     _publisher = publisher;
@@ -305,16 +327,31 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _publisherErrorSubscription = publisher.errors.listen((error) {
       _setGroupError('Live rider updates are unavailable.');
     });
+    final initialSubscription = Completer<void>();
     _connectionSubscription = channel.connectionStates.listen((state) {
-      if (state == RideChannelConnectionState.subscribed && _groupReady) {
-        unawaited(_recoverAfterSubscribe());
+      if (state == RideChannelConnectionState.subscribed) {
+        if (!initialSubscription.isCompleted) {
+          initialSubscription.complete();
+        } else if (_groupReady) {
+          unawaited(_queueRecoveryAfterSubscribe());
+        }
+      } else if (!initialSubscription.isCompleted &&
+          (state == RideChannelConnectionState.error ||
+              state == RideChannelConnectionState.disconnected)) {
+        initialSubscription.completeError(
+          StateError('The live rider channel did not subscribe.'),
+        );
       }
     });
     try {
       await channel.connect();
-      if (!mounted || _disposed) return;
+      await initialSubscription.future.timeout(const Duration(seconds: 15));
+      if (!mounted || _disposed || generation != _groupGeneration) return;
       await widget.sessionController?.refresh();
-      if (!mounted || _disposed) return;
+      if (!mounted || _disposed || !_groupIsConfigured) {
+        await _stopGroupLifecycle();
+        return;
+      }
       _replaceAuthoritativeState();
       publisher.start(controller.progressSamples);
       _groupReady = true;
@@ -322,6 +359,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     } on Object catch (error) {
       _setGroupError('Live rider updates are unavailable.');
       debugPrint('Live rider channel failed: $error');
+      await _stopGroupLifecycle();
     }
   }
 
@@ -335,19 +373,35 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     );
   }
 
+  Future<void> _queueRecoveryAfterSubscribe() {
+    final pending = _recoveryFuture;
+    if (pending != null) return pending;
+    late final Future<void> recovery;
+    recovery = _recoverAfterSubscribe().whenComplete(() {
+      if (identical(_recoveryFuture, recovery)) _recoveryFuture = null;
+    });
+    _recoveryFuture = recovery;
+    return recovery;
+  }
+
   Future<void> _recoverAfterSubscribe() async {
     final publisher = _publisher;
     if (publisher == null || !_groupReady || _disposed) return;
     publisher.pause();
     try {
       await widget.sessionController?.refresh();
-      if (!mounted || _disposed) return;
+      if (!mounted || _disposed || !_groupIsConfigured) {
+        await _stopGroupLifecycle();
+        return;
+      }
       _replaceAuthoritativeState();
     } catch (error) {
       _setGroupError('Live rider updates are unavailable.');
       debugPrint('Live rider state refresh failed: $error');
     } finally {
-      if (!_disposed) publisher.resume();
+      if (!_disposed && _groupReady && _groupIsConfigured) {
+        publisher.resume();
+      }
     }
   }
 
@@ -402,13 +456,17 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   @override
   void didUpdateWidget(covariant LiveNavigationScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!_groupIsConfigured) {
+      unawaited(_stopGroupLifecycle());
+      return;
+    }
     if (oldWidget.members != widget.members ||
         oldWidget.snapshots != widget.snapshots ||
         oldWidget.currentMemberId != widget.currentMemberId ||
         oldWidget.sessionController != widget.sessionController) {
       _replaceAuthoritativeState();
     }
-    if (_groupIsConfigured && _groupController == null) {
+    if (_groupController == null) {
       unawaited(_startGroupLifecycle());
     }
   }
@@ -432,37 +490,73 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   }
 
   Future<void> _disposeResourcesInternal() async {
-    await _publisherErrorSubscription?.cancel();
-    try {
-      await _publisher?.dispose();
-    } catch (error) {
-      debugPrint('Live rider publisher dispose failed: $error');
-    }
-    await _connectionSubscription?.cancel();
-    await _groupMessageSubscription?.cancel();
-    try {
-      await _channel?.dispose();
-    } catch (error) {
-      debugPrint('Live rider channel dispose failed: $error');
-    }
-    try {
-      await _groupController?.dispose();
-    } catch (error) {
-      debugPrint('Live rider controller dispose failed: $error');
-    }
-    await _markerSubscription?.cancel();
-    try {
-      await _overlay?.clear();
-    } catch (error) {
-      debugPrint('Live rider overlay clear failed: $error');
-    }
-    widget.avatarRepository?.clearSessionCache();
+    await _stopGroupLifecycle();
     await _subscription?.cancel();
     try {
       await _controller?.dispose();
     } catch (error) {
       debugPrint('Navigation controller dispose failed: $error');
     }
+  }
+
+  Future<void> _stopGroupLifecycle() {
+    final pending = _groupTeardownFuture;
+    if (pending != null) return pending;
+    _groupGeneration++;
+    _groupReady = false;
+    _groupStartFuture = null;
+    _recoveryFuture = null;
+    final publisher = _publisher;
+    final channel = _channel;
+    final groupController = _groupController;
+    final overlay = _overlay;
+    final publisherErrors = _publisherErrorSubscription;
+    final connections = _connectionSubscription;
+    final groupMessages = _groupMessageSubscription;
+    final markers = _markerSubscription;
+    _publisher = null;
+    _channel = null;
+    _groupController = null;
+    _overlay = null;
+    _publisherErrorSubscription = null;
+    _connectionSubscription = null;
+    _groupMessageSubscription = null;
+    _markerSubscription = null;
+    late final Future<void> teardown;
+    teardown =
+        () async {
+          await publisherErrors?.cancel();
+          try {
+            await publisher?.dispose();
+          } catch (error) {
+            debugPrint('Live rider publisher dispose failed: $error');
+          }
+          await connections?.cancel();
+          await groupMessages?.cancel();
+          try {
+            await channel?.dispose();
+          } catch (error) {
+            debugPrint('Live rider channel dispose failed: $error');
+          }
+          try {
+            await groupController?.dispose();
+          } catch (error) {
+            debugPrint('Live rider controller dispose failed: $error');
+          }
+          await markers?.cancel();
+          try {
+            await overlay?.clear();
+          } catch (error) {
+            debugPrint('Live rider overlay clear failed: $error');
+          }
+          widget.avatarRepository?.clearSessionCache();
+        }().whenComplete(() {
+          if (identical(_groupTeardownFuture, teardown)) {
+            _groupTeardownFuture = null;
+          }
+        });
+    _groupTeardownFuture = teardown;
+    return teardown;
   }
 
   String? get _message =>

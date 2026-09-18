@@ -17,6 +17,14 @@
   navigation remains visible.
 - Teardown is guarded against async races and runs publisher, channel, group
   controller, overlay, avatar-session cache, and navigation cleanup in order.
+- Active sharing now stops as soon as the session enters loading, waiting,
+  error, or ended state. It can restart after a later active transition.
+- Startup waits for the channel's asynchronous `subscribed` event. Later
+  subscribed events serialize pause, authoritative refresh, replacement, and
+  resume. Navigation retries stop publication before rebinding the new
+  progress stream.
+- Concurrent session refresh callers share the same in-flight authoritative
+  request.
 - The app router now passes the existing ride session controller, Ride API,
   Supabase client, and avatar repository through the active ride screen.
 
@@ -27,7 +35,10 @@
 - RED was verified by temporarily removing the active status gate: the waiting
   test invoked the channel factory and failed with `StateError`. Restoring the
   gate produced GREEN.
+- RED was also verified by removing the initial subscribed gate: the active
+  test observed an early state refresh before subscription. Restoring the gate
+  produced GREEN.
 - `flutter test test/navigation/live_navigation_screen_test.dart test/rides/live_session_test.dart` passed.
 - `flutter analyze` passed with no issues.
-- Full `flutter test` passed: 130 tests.
+- Full `flutter test` passed: 132 tests.
 - `git diff --check` passed.

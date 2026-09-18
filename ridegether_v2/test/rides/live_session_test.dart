@@ -28,6 +28,22 @@ class RecordingClient implements RideApiClient {
   }
 }
 
+class BlockingStateClient implements RideApiClient {
+  BlockingStateClient(this.initialState);
+  final Map<String, dynamic> initialState;
+  final stateResult = Completer<Map<String, dynamic>>();
+  int stateCalls = 0;
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) {
+    if (body['action'] == 'state') {
+      stateCalls++;
+      return stateResult.future;
+    }
+    return Future.value(initialState);
+  }
+}
+
 void main() {
   test(
     'concurrent API calls wait for one anonymous sign-in before transport',
@@ -45,6 +61,32 @@ void main() {
       expect(transport.calls, 2);
     },
   );
+
+  test('concurrent refresh callers await one authoritative request', () async {
+    final client = BlockingStateClient({
+      'ride': {...f.rideJson, 'status': 'active'},
+      'activeRoute': f.canonicalRouteJson,
+      'members': [f.memberJson],
+      'locations': const [],
+      'myMemberId': 'member-1',
+    });
+    final controller = RideSessionController(RideApi(client));
+    await controller.join('ABCD-1234', 'Leader');
+
+    final first = controller.refresh();
+    final second = controller.refresh();
+    expect(identical(first, second), isTrue);
+    expect(client.stateCalls, 1);
+    client.stateResult.complete({
+      'ride': {...f.rideJson, 'status': 'active'},
+      'activeRoute': f.canonicalRouteJson,
+      'members': [f.memberJson],
+      'locations': const [],
+      'myMemberId': 'member-1',
+    });
+    await Future.wait([first, second]);
+    expect(controller.state.status, RideSessionStatus.activeRide);
+  });
   test('refresh fetches active route and riders when another phone starts the ride', () async {
     final client = f.FakeRideApiClient([
       {
