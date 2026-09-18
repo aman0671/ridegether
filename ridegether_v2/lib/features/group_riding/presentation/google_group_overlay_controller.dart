@@ -236,11 +236,11 @@ class GoogleGroupOverlayController {
         options: existing.options.copyWith(rotation: state.headingDeg ?? 0),
       ),
     ]);
-    if (!_isCurrent(revision)) return;
     if (updated.length != 1 || updated.single.markerId != existing.markerId) {
       throw StateError('The native map did not update a rider marker.');
     }
-    _markers[state.memberId] = updated.single;
+    _reconcileOwnedMarkers(updated);
+    if (!_isCurrent(revision)) return;
   }
 
   MarkerOptions _options(RiderMarkerState state, ImageDescriptor image) =>
@@ -310,16 +310,8 @@ class GoogleGroupOverlayController {
     }
     if (updates.isNotEmpty) {
       final updated = await map.updateMarkers(updates);
+      _reconcileOwnedMarkers(updated);
       if (!_isAnimationCurrent(revision, generation)) return;
-      for (final marker in updated) {
-        final id = _markers.entries
-            .where((entry) => entry.value.markerId == marker.markerId)
-            .map((entry) => entry.key)
-            .firstOrNull;
-        if (id != null) {
-          _markers[id] = marker;
-        }
-      }
     }
     if (progress >= 1 && _isAnimationCurrent(revision, generation)) {
       _animationTimer?.cancel();
@@ -340,6 +332,16 @@ class GoogleGroupOverlayController {
         _states.remove(id);
       }
       await _removeOrphanImage(id);
+    }
+  }
+
+  void _reconcileOwnedMarkers(List<Marker> markers) {
+    for (final marker in markers) {
+      final id = _markers.entries
+          .where((entry) => entry.value.markerId == marker.markerId)
+          .map((entry) => entry.key)
+          .firstOrNull;
+      if (id != null) _markers[id] = marker;
     }
   }
 
@@ -390,10 +392,14 @@ class GoogleGroupOverlayController {
     _cleared = true;
     _revision++;
     _cancelAnimation();
-    final clear = _schedule(() async {
-      await _remove({..._markers.keys, ..._images.keys}.toList());
-      await _retryRetiredImages();
-    });
+    late final Future<void> clear;
+    clear =
+        _schedule(() async {
+          await _remove({..._markers.keys, ..._images.keys}.toList());
+          await _retryRetiredImages();
+        }).whenComplete(() {
+          if (identical(_clearFuture, clear)) _clearFuture = null;
+        });
     _clearFuture = clear;
     return clear;
   }

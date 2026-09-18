@@ -11,12 +11,14 @@ void main() {
     String memberId,
     double latitude, {
     RiderFreshness freshness = RiderFreshness.live,
+    double? headingDeg,
   }) => RiderMarkerState(
     memberId: memberId,
     displayName: 'Rider $memberId',
     avatarPath: null,
     latitude: latitude,
     longitude: 77,
+    headingDeg: headingDeg,
     recordedAt: DateTime.utc(2026, 9, 18, 12),
     freshness: freshness,
   );
@@ -320,6 +322,65 @@ void main() {
   );
 
   test(
+    'a newer target corrects a superseded native animation update',
+    () async {
+      var now = DateTime.utc(2026, 9, 18, 12);
+      final timers = _FakeTimers();
+      final map = _FakeMap();
+      final overlay = GoogleGroupOverlayController(
+        map: map,
+        render: (state) async =>
+            ByteData.sublistView(Uint8List.fromList([1, 2, 3])),
+        now: () => now,
+        timerFactory: timers.create,
+      );
+      await overlay.apply([marker('other', 12, headingDeg: 0)]);
+      await overlay.apply([marker('other', 13, headingDeg: 90)]);
+
+      now = now.add(const Duration(seconds: 1));
+      final oldUpdateStarted = Completer<void>();
+      final releaseOldUpdate = Completer<void>();
+      map.pauseNextUpdate(oldUpdateStarted, releaseOldUpdate.future);
+      timers.timer.fire();
+      await oldUpdateStarted.future;
+
+      final newer = overlay.apply([marker('other', 12, headingDeg: 90)]);
+      releaseOldUpdate.complete();
+      await newer;
+
+      now = now.add(const Duration(seconds: 1));
+      timers.timer.fire();
+      await Future<void>.delayed(Duration.zero);
+
+      final native = map.activeMarkers.values.single.options;
+      expect(native.position.latitude, 12);
+      expect(native.rotation, 90);
+    },
+  );
+
+  test('a newer heading corrects a superseded native heading update', () async {
+    final map = _FakeMap();
+    final overlay = GoogleGroupOverlayController(
+      map: map,
+      render: (state) async =>
+          ByteData.sublistView(Uint8List.fromList([1, 2, 3])),
+    );
+    await overlay.apply([marker('other', 12, headingDeg: 0)]);
+
+    final oldUpdateStarted = Completer<void>();
+    final releaseOldUpdate = Completer<void>();
+    map.pauseNextUpdate(oldUpdateStarted, releaseOldUpdate.future);
+    final old = overlay.apply([marker('other', 12, headingDeg: 90)]);
+    await oldUpdateStarted.future;
+
+    final newer = overlay.apply([marker('other', 12, headingDeg: 0)]);
+    releaseOldUpdate.complete();
+    await Future.wait([old, newer]);
+
+    expect(map.activeMarkers.values.single.options.rotation, 0);
+  });
+
+  test(
     'clear during an awaited animation update removes exactly once',
     () async {
       var now = DateTime.utc(2026, 9, 18, 12);
@@ -351,6 +412,47 @@ void main() {
       expect(map.removed, hasLength(1));
     },
   );
+
+  test('clear retries retained ownership after native removal fails', () async {
+    final map = _FakeMap();
+    final overlay = GoogleGroupOverlayController(
+      map: map,
+      render: (state) async =>
+          ByteData.sublistView(Uint8List.fromList([1, 2, 3])),
+    );
+    await overlay.apply([marker('other', 12)]);
+    map.removeFailures = 1;
+
+    await expectLater(overlay.clear(), throwsA(isA<StateError>()));
+    expect(map.activeMarkers, hasLength(1));
+    expect(map.activeImages, hasLength(1));
+
+    await overlay.apply([marker('second', 13)]);
+    expect(map.added, hasLength(1));
+
+    await overlay.clear();
+    expect(map.activeMarkers, isEmpty);
+    expect(map.activeImages, isEmpty);
+  });
+
+  test('clear retries a retained image after unregister fails', () async {
+    final map = _FakeMap();
+    final overlay = GoogleGroupOverlayController(
+      map: map,
+      render: (state) async =>
+          ByteData.sublistView(Uint8List.fromList([1, 2, 3])),
+    );
+    await overlay.apply([marker('other', 12)]);
+    map.unregisterFailures = 1;
+
+    await expectLater(overlay.clear(), throwsA(isA<StateError>()));
+    expect(map.activeMarkers, isEmpty);
+    expect(map.activeImages, hasLength(1));
+
+    await overlay.clear();
+    expect(map.activeMarkers, isEmpty);
+    expect(map.activeImages, isEmpty);
+  });
 
   test(
     'never sends current member markers and clear unregisters all images',
@@ -390,6 +492,7 @@ class _FakeMap implements GroupMarkerMap {
   int addFailures;
   int registerFailures;
   int removeFailures = 0;
+  int unregisterFailures = 0;
   final added = <Marker>[];
   final updated = <Marker>[];
   final removed = <Marker>[];
@@ -456,6 +559,10 @@ class _FakeMap implements GroupMarkerMap {
 
   @override
   Future<void> unregisterImage(ImageDescriptor image) async {
+    if (unregisterFailures > 0) {
+      unregisterFailures--;
+      throw StateError('unregister failed');
+    }
     unregistered.add(image);
     activeImages.remove(image);
   }
