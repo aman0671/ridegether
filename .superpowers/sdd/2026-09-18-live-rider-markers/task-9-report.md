@@ -46,7 +46,10 @@
 - RED was verified with a blocked first recovery refresh: two subscribed events
   initially produced one refresh gate. The serialized tail now produces two
   ordered recovery cycles after both gates are released.
-- `flutter test test/navigation/live_navigation_screen_test.dart test/rides/live_session_test.dart` passed: 15 tests.
+- RED was verified by releasing an old blocked recovery after replacing an
+  inactive session with a fresh active lifecycle; stale work disposed the new
+  channel. Enqueue-generation guards now make stale recovery a no-op.
+- `flutter test test/navigation/live_navigation_screen_test.dart test/rides/live_session_test.dart` passed: 16 tests.
 - `flutter analyze` passed with no issues.
-- Full `flutter test` passed: 136 tests.
+- Full `flutter test` passed: 137 tests.
 - `git diff --check` passed.

@@ -333,7 +333,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         if (!initialSubscription.isCompleted) {
           initialSubscription.complete();
         } else if (_groupReady) {
-          unawaited(_queueRecoveryAfterSubscribe());
+          unawaited(_queueRecoveryAfterSubscribe(generation));
         }
       } else if (!initialSubscription.isCompleted &&
           (state == RideChannelConnectionState.error ||
@@ -373,44 +373,43 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     );
   }
 
-  Future<void> _queueRecoveryAfterSubscribe() {
+  Future<void> _queueRecoveryAfterSubscribe(int generation) {
     final previous = _recoveryTail ?? Future<void>.value();
     late final Future<void> recovery;
-    recovery = _runRecoveryAfter(previous).whenComplete(() {
+    recovery = _runRecoveryAfter(previous, generation).whenComplete(() {
       if (identical(_recoveryTail, recovery)) _recoveryTail = null;
     });
     _recoveryTail = recovery;
     return recovery;
   }
 
-  Future<void> _runRecoveryAfter(Future<void> previous) async {
+  Future<void> _runRecoveryAfter(Future<void> previous, int generation) async {
     try {
       await previous;
     } catch (error) {
       debugPrint('Previous live rider recovery failed: $error');
     }
-    if (_disposed || !_groupIsConfigured) return;
+    if (_disposed || generation != _groupGeneration || !_groupIsConfigured) {
+      return;
+    }
     try {
-      await _recoverAfterSubscribe();
+      await _recoverAfterSubscribe(generation);
     } catch (error) {
       _setGroupError('Live rider updates are unavailable.');
       debugPrint('Live rider recovery failed: $error');
     }
   }
 
-  Future<void> _recoverAfterSubscribe() async {
+  Future<void> _recoverAfterSubscribe(int generation) async {
     final publisher = _publisher;
-    final generation = _groupGeneration;
     if (publisher == null || !_groupReady || _disposed || !_groupIsConfigured) {
       return;
     }
     publisher.pause();
     try {
       await widget.sessionController?.refresh();
-      if (!mounted ||
-          _disposed ||
-          generation != _groupGeneration ||
-          !_groupIsConfigured) {
+      if (generation != _groupGeneration) return;
+      if (!mounted || _disposed || !_groupIsConfigured) {
         await _stopGroupLifecycle();
         return;
       }

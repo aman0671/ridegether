@@ -682,6 +682,118 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('stale recovery cannot tear down a fresh lifecycle', (
+    tester,
+  ) async {
+    final response = <String, dynamic>{
+      'ride': {...ride_fixtures.rideJson, 'status': 'active'},
+      'activeRoute': ride_fixtures.canonicalRouteJson,
+      'members': [ride_fixtures.memberJson],
+      'locations': const [],
+      'myMemberId': 'member-1',
+    };
+    final oldClient = _QueuedRefreshClient(response);
+    final oldApi = RideApi(oldClient);
+    final oldSession = RideSessionController(oldApi);
+    await oldSession.join('ABCD-1234', 'Leader');
+    final newClient = _QueuedRefreshClient(response);
+    final newApi = RideApi(newClient);
+    final newSession = RideSessionController(newApi);
+    await newSession.join('ABCD-1234', 'Leader');
+    final currentSession = ValueNotifier(oldSession);
+    final channels = <_ControllableChannel>[];
+    final events = <String>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AnimatedBuilder(
+          animation: Listenable.merge([currentSession, oldSession, newSession]),
+          builder: (context, _) {
+            final session = currentSession.value;
+            return LiveNavigationScreen(
+              route: _route,
+              sessionController: session,
+              rideApi: session == oldSession ? oldApi : newApi,
+              channelFactory: ({required rideId, required memberId}) {
+                final channel = _ControllableChannel();
+                channels.add(channel);
+                return channel;
+              },
+              publisherFactory: ({
+                required rideId,
+                required memberId,
+                required channel,
+                required snapshots,
+              }) => _RecordingPublisher(events, channel),
+              groupControllerFactory:
+                  ({
+                    required myMemberId,
+                    required members,
+                    required snapshots,
+                    required remoteStates,
+                    required connectionStates,
+                  }) => _RecordingGroupController(
+                    myMemberId: myMemberId,
+                    members: members,
+                    snapshots: snapshots,
+                    remoteStates: remoteStates,
+                    connectionStates: connectionStates,
+                    events: events,
+                  ),
+              navigationService: _ActiveNavigationService(),
+              permissionService: LocationPermissionService(
+                _GrantedPermissions(),
+              ),
+              navigationHostBuilder: (mapId, onViewCreated) {
+                onViewCreated(GoogleNavigationViewController(7));
+                return const SizedBox();
+              },
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    channels[0].emit(RideChannelConnectionState.subscribed);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 2));
+    channels[0].emit(RideChannelConnectionState.subscribed);
+    await tester.pump();
+    expect(oldClient.refreshes, hasLength(1));
+
+    final leave = oldSession.leaveRide();
+    await tester.pump();
+    await leave;
+    for (var attempt = 0; attempt < 5; attempt++) {
+      await tester.pump();
+    }
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    });
+    currentSession.value = newSession;
+    for (var attempt = 0; attempt < 5 && channels.length < 2; attempt++) {
+      await tester.pump();
+    }
+    expect(channels, hasLength(2));
+    channels[1].emit(RideChannelConnectionState.subscribed);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 2));
+    expect(channels[1].events, isNot(contains('channel.dispose')));
+    final eventsBeforeRelease = List<String>.of(events);
+
+    oldClient.refreshes.single.complete(response);
+    for (var attempt = 0; attempt < 5; attempt++) {
+      await tester.pump();
+    }
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    });
+    expect(channels[1].events, isNot(contains('channel.dispose')));
+    expect(events, eventsBeforeRelease);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
   testWidgets('waiting rides do not start live sharing', (tester) async {
     final session = RideSessionController(
       RideApi(
