@@ -1,12 +1,18 @@
 # Android live build progress
 
 Last verified: 2026-09-19
-Branch: `feat/android-live-navigation`  
-Scope: Android live APK with Stage 2 turn-by-turn navigation. iOS is deferred.
+Branch: `feat/live-rider-markers`
+Scope: Android live APK with Stage 2 turn-by-turn navigation, live other-rider
+markers, profile photos, and private Realtime. iOS and safety actions are
+deferred.
 
 ## Completed
 
-- Applied only the additive production migration `live_rider_markers` as
+- Applied the tracked additive migration
+  `ridegether_v2/supabase/migrations/20260918000000_live_rider_markers.sql`.
+  Its byte-identical deployment copy,
+  `ridegether_v2/supabase/deploy/live_rider_markers.sql`, was applied to
+  production, where Supabase recorded migration-history ID
   `20260918185852_live_rider_markers`; the reconstructed baseline was not
   applied. Read-back confirms `ride_members.avatar_path`, the non-public
   `ride-avatars` bucket, five Storage policies, and the two `realtime.messages`
@@ -76,4 +82,5 @@ the typo `app.ridgether.mobile`.
 
 The release build currently uses the debug signing key so it can be installed for internal testing. A Play Store release needs a private upload keystore and its SHA-1 added to the Android Google API key restriction.
 
-Stage 3 group markers and safety actions remain deferred. The app does not show a nonfunctional SOS control.
+Safety actions remain deferred. The app does not show a nonfunctional SOS
+control.
