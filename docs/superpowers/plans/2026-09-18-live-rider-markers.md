@@ -385,10 +385,11 @@ git commit -m "feat: authorize private rider sharing"
 - Produces: `RideChannelConnectionState { connecting, subscribed, disconnected, error }`.
 - Produces: `LiveStatePublisher.start(Stream<NavigationProgressSample>)`, `pause()`, `resume()`, and `stop()`.
 - Produces: `RideApi.publishLocation(String rideId, LiveRiderState state)`.
+- Enforces: private-channel authorization is re-evaluated by disposing and recreating the subscription at least every five minutes; disposal cancels that clock.
 
 - [ ] **Step 1: Write transport parsing tests behind a small adapter**
 
-Define `RealtimeRideChannel` and a lower-level `RealtimeChannelAdapter` with `subscribe`, `broadcasts`, `send`, and `dispose`, then test that `SupabaseRealtimeRideChannel` uses topic `ride:ride-1:live`, event `position`, `private: true`, rejects malformed payloads, and never emits its own member ID.
+Define `RealtimeRideChannel` and a lower-level `RealtimeChannelAdapter` with `subscribe`, `broadcasts`, `send`, and `dispose`, then test that `SupabaseRealtimeRideChannel` uses topic `ride:ride-1:live`, event `position`, `private: true`, rejects malformed payloads, and never emits its own member ID. Inject a fake periodic timer and prove that firing the five-minute authorization clock disposes the old adapter, creates and subscribes a new private adapter, never overlaps subscriptions, and stops reconnecting after `dispose()`.
 
 ```dart
 enum RideChannelConnectionState { connecting, subscribed, disconnected, error }
@@ -430,7 +431,7 @@ _client.channel(
 ).onBroadcast(event: 'position', callback: _handlePayload).subscribe(_handleStatus);
 ```
 
-Send with `sendBroadcastMessage(event: 'position', payload: state.toJson())`. Convert subscribe error/timeout/closed states into connection-state events without throwing into navigation.
+Send with `sendBroadcastMessage(event: 'position', payload: state.toJson())`. Convert subscribe error/timeout/closed states into connection-state events without throwing into navigation. Start a periodic authorization timer on successful `connect()` with an interval no longer than five minutes. On each tick, dispose the current adapter and create a fresh private subscription so Supabase evaluates `realtime.messages` RLS again. Serialize reconnects so only one adapter is active, and cancel the timer before disposal.
 
 - [ ] **Step 5: Add the snapshot API request and independent publisher loops**
 
@@ -662,7 +663,7 @@ git commit -m "feat: add optional rider profile photos"
 
 - [ ] **Step 1: Write lifecycle widget/controller tests**
 
-Verify no channel/publisher starts while a ride is waiting. On an active ride, verify authoritative refresh occurs before publisher start, the map-created callback attaches the overlay, only remote marker states are applied, a realtime failure shows a compact message while navigation remains visible, and leave/end/dispose stops publisher, disposes channel/controller, and clears markers.
+Verify no channel/publisher starts while a ride is waiting. On an active ride, verify authoritative refresh occurs before publisher start, the map-created callback attaches the overlay, only remote marker states are applied, a realtime failure shows a compact message while navigation remains visible, and leave/end/dispose immediately stops publisher, disposes the channel (including its authorization-refresh timer), disposes the controller, and clears markers. Combine this with the Task 5 fake-clock reconnect test to prove removed or ended ride access is re-evaluated within five minutes even if no local lifecycle event fires.
 
 - [ ] **Step 2: Run focused tests and confirm missing wiring fails**
 
