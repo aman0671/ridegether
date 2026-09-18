@@ -5,6 +5,8 @@ import '../../auth/auth_bootstrap.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/api/api_failure.dart';
+import '../../group_riding/application/live_state_publisher.dart';
+import '../../group_riding/domain/live_rider_state.dart';
 import '../domain/canonical_route.dart';
 import '../domain/ride.dart';
 import '../domain/ride_member.dart';
@@ -63,7 +65,7 @@ class SupabaseRideApiClient implements RideApiClient {
   }
 }
 
-class RideApi {
+class RideApi implements LiveStateSnapshotPublisher {
   RideApi(this._client);
   final RideApiClient _client;
 
@@ -231,5 +233,10 @@ class RideApi {
 
   Future<void> leaveRide(String rideId) async {
     await _invoke({'action': 'leave', 'rideId': rideId});
+  }
+
+  @override
+  Future<void> publishLocation(String rideId, LiveRiderState state) async {
+    await _invoke({'action': 'location', 'rideId': rideId, ...state.toJson()});
   }
 }

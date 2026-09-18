@@ -1,0 +1,261 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ridegether_v2/features/group_riding/data/realtime_ride_channel.dart';
+import 'package:ridegether_v2/features/group_riding/domain/live_rider_state.dart';
+
+void main() {
+  final now = DateTime.utc(2026, 9, 18, 12);
+  final remoteState = LiveRiderState(
+    memberId: 'member-2',
+    latitude: 12.9716,
+    longitude: 77.5946,
+    routeProgressM: 321.5,
+    navigationState: 'onRoute',
+    routeVersion: 1,
+    recordedAt: DateTime.utc(2026, 9, 18, 11, 59, 55),
+  );
+
+  test(
+    'connects to the private position topic and emits only valid remote states',
+    () async {
+      final timers = FakePeriodicTimers();
+      final adapters = FakeAdapters();
+      final channel = SupabaseRealtimeRideChannel(
+        rideId: 'ride-1',
+        memberId: 'member-1',
+        adapterFactory: adapters.create,
+        timerFactory: timers.create,
+        now: () => now,
+      );
+      final received = <LiveRiderState>[];
+      final subscription = channel.states.listen(received.add);
+
+      await channel.connect();
+      adapters.adapters.single.emit(remoteState.toJson());
+      adapters.adapters.single.emit({
+        ...remoteState.toJson(),
+        'memberId': 'member-1',
+      });
+      adapters.adapters.single.emit({...remoteState.toJson(), 'latitude': 91});
+      await Future<void>.delayed(Duration.zero);
+
+      expect(adapters.requests, [
+        const AdapterRequest(
+          topic: 'ride:ride-1:live',
+          isPrivate: true,
+          ack: true,
+          self: false,
+        ),
+      ]);
+      expect(adapters.adapters.single.subscribed, isTrue);
+      expect(timers.timers.single.interval, const Duration(minutes: 5));
+      expect(received, [remoteState]);
+
+      await subscription.cancel();
+      await channel.dispose();
+    },
+  );
+
+  test('authorization renewal disposes before creating a fresh serialized subscription', () async {
+    final timers = FakePeriodicTimers();
+    final adapters = FakeAdapters(delayFirstDispose: true);
+    final channel = SupabaseRealtimeRideChannel(
+      rideId: 'ride-1',
+      memberId: 'member-1',
+      adapterFactory: adapters.create,
+      timerFactory: timers.create,
+      now: () => now,
+    );
+
+    await channel.connect();
+    timers.timers.single.fire();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(adapters.adapters, hasLength(1));
+    expect(adapters.adapters.single.disposeCalls, 1);
+    expect(adapters.maxActiveSubscriptions, 1);
+
+    adapters.adapters.single.finishDispose();
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(adapters.adapters, hasLength(2));
+    expect(adapters.adapters.first.disposed, isTrue);
+    expect(adapters.adapters.last.subscribed, isTrue);
+    expect(adapters.maxActiveSubscriptions, 1);
+    expect(
+      adapters.requests.last,
+      const AdapterRequest(
+        topic: 'ride:ride-1:live',
+        isPrivate: true,
+        ack: true,
+        self: false,
+      ),
+    );
+
+    await channel.dispose();
+  });
+
+  test(
+    'disposing cancels authorization renewal and ignores late status events',
+    () async {
+      final timers = FakePeriodicTimers();
+      final adapters = FakeAdapters();
+      final channel = SupabaseRealtimeRideChannel(
+        rideId: 'ride-1',
+        memberId: 'member-1',
+        adapterFactory: adapters.create,
+        timerFactory: timers.create,
+        now: () => now,
+      );
+      final states = <RideChannelConnectionState>[];
+      final subscription = channel.connectionStates.listen(states.add);
+
+      await channel.connect();
+      await channel.dispose();
+      timers.timers.single.fire();
+      adapters.adapters.single.status(RealtimeAdapterStatus.error);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(timers.timers.single.isActive, isFalse);
+      expect(adapters.adapters, hasLength(1));
+      expect(states, contains(RideChannelConnectionState.subscribed));
+      expect(states, isNot(contains(RideChannelConnectionState.error)));
+
+      await subscription.cancel();
+    },
+  );
+}
+
+class AdapterRequest {
+  const AdapterRequest({
+    required this.topic,
+    required this.isPrivate,
+    required this.ack,
+    required this.self,
+  });
+
+  final String topic;
+  final bool isPrivate;
+  final bool ack;
+  final bool self;
+
+  @override
+  bool operator ==(Object other) =>
+      other is AdapterRequest &&
+      topic == other.topic &&
+      isPrivate == other.isPrivate &&
+      ack == other.ack &&
+      self == other.self;
+
+  @override
+  int get hashCode => Object.hash(topic, isPrivate, ack, self);
+}
+
+class FakeAdapters {
+  FakeAdapters({this.delayFirstDispose = false});
+
+  final bool delayFirstDispose;
+  final adapters = <FakeAdapter>[];
+  final requests = <AdapterRequest>[];
+  int maxActiveSubscriptions = 0;
+
+  RealtimeChannelAdapter create({
+    required String topic,
+    required bool isPrivate,
+    required bool ack,
+    required bool self,
+  }) {
+    requests.add(
+      AdapterRequest(topic: topic, isPrivate: isPrivate, ack: ack, self: self),
+    );
+    final adapter = FakeAdapter(
+      delayDispose: delayFirstDispose && adapters.isEmpty,
+      onSubscribed: () {
+        final active = adapters
+            .where((adapter) => adapter.subscribed && !adapter.disposed)
+            .length;
+        if (active > maxActiveSubscriptions) maxActiveSubscriptions = active;
+      },
+    );
+    adapters.add(adapter);
+    return adapter;
+  }
+}
+
+class FakeAdapter implements RealtimeChannelAdapter {
+  FakeAdapter({required this.delayDispose, required this.onSubscribed});
+
+  final bool delayDispose;
+  final void Function() onSubscribed;
+  final _broadcasts = StreamController<Map<String, dynamic>>.broadcast();
+  final _disposeCompleter = Completer<void>();
+  void Function(RealtimeAdapterStatus status)? _statusListener;
+  bool subscribed = false;
+  bool disposed = false;
+  int disposeCalls = 0;
+
+  @override
+  Stream<Map<String, dynamic>> get broadcasts => _broadcasts.stream;
+
+  void emit(Map<String, dynamic> payload) => _broadcasts.add(payload);
+
+  void status(RealtimeAdapterStatus status) => _statusListener?.call(status);
+
+  void finishDispose() {
+    if (!_disposeCompleter.isCompleted) _disposeCompleter.complete();
+  }
+
+  @override
+  Future<void> subscribe(
+    void Function(RealtimeAdapterStatus status) onStatus,
+  ) async {
+    _statusListener = onStatus;
+    subscribed = true;
+    onSubscribed();
+    onStatus(RealtimeAdapterStatus.subscribed);
+  }
+
+  @override
+  Future<void> send(Map<String, dynamic> payload) async {}
+
+  @override
+  Future<void> dispose() async {
+    disposeCalls++;
+    if (delayDispose) await _disposeCompleter.future;
+    disposed = true;
+    await _broadcasts.close();
+  }
+}
+
+class FakePeriodicTimers {
+  final timers = <FakeTimer>[];
+
+  Timer create(Duration interval, void Function(Timer timer) callback) {
+    final timer = FakeTimer(interval, callback);
+    timers.add(timer);
+    return timer;
+  }
+}
+
+class FakeTimer implements Timer {
+  FakeTimer(this.interval, this._callback);
+
+  final Duration interval;
+  final void Function(Timer timer) _callback;
+  bool _active = true;
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  int get tick => 0;
+
+  @override
+  void cancel() => _active = false;
+
+  void fire() {
+    if (_active) _callback(this);
+  }
+}
