@@ -1,10 +1,32 @@
 # Android live build progress
 
-Last verified: 2026-09-17  
+Last verified: 2026-09-19
 Branch: `feat/android-live-navigation`  
 Scope: Android live APK with Stage 2 turn-by-turn navigation. iOS is deferred.
 
 ## Completed
+
+- Applied only the additive production migration `live_rider_markers` as
+  `20260918185852_live_rider_markers`; the reconstructed baseline was not
+  applied. Read-back confirms `ride_members.avatar_path`, the non-public
+  `ride-avatars` bucket, five Storage policies, and the two `realtime.messages`
+  policies.
+- Repository review confirms the only Realtime channel is
+  `ride:<rideId>:live`, created with `private: true`; no client uses public
+  Realtime topics. The Supabase connector used for this release has no callable
+  operation for the dashboard's Realtime **Allow public access** setting, so
+  the setting could not be checked or changed programmatically. Before any
+  device rollout, an authorized dashboard operator must open RideGether >
+  Realtime Settings and turn **Allow public access** off, then verify private
+  channel joins against the deployed `realtime.messages` RLS policies.
+- Deployed `ride-api-v2` version 4 with JWT verification (function id
+  `14d8172e-9d97-4d5f-a521-684b5e3cc62c`).
+- Authenticated production smoke passed: the repository script passed 18
+  checks, and a focused clean-up smoke passed seven checks for active-member
+  `state`, `set_avatar`, `location`, non-member `not_a_member`, and ride end.
+- Final source checks passed: `flutter analyze` reported no issues,
+  `flutter test` passed 137 tests, and `deno test
+  supabase/functions/ride-api-v2 --allow-env --allow-net` passed 46 tests.
 
 - Reconciled the app with the existing Supabase project without replacing the legacy `ride-api`.
 - Applied the additive `android_live_navigation_v2` migration and deployed active Edge Function `ride-api-v2` version 3 with JWT verification.
@@ -19,6 +41,19 @@ Scope: Android live APK with Stage 2 turn-by-turn navigation. iOS is deferred.
 
 ## Release APKs
 
+The build-16 release completed on 2026-09-19 using
+`scripts/build-android.ps1`. `pubspec.yaml` is `1.0.0+16`; the arm64 split APK
+reports package `app.ridegether.mobile`, `versionName=1.0.0`, and
+`versionCode=2016` (Flutter adds the arm64 ABI split prefix). The required
+Navigation SDK R8 rule for
+`com.google.android.libraries.navigation.internal.alt.ax` remains present.
+
+- `ridegether_v2/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk` —
+  38,677,930 bytes; SHA-256
+  `0F8C2DCB64B85B796AAC802B536246673B9C29ECBB3B326831C3497068F5786A`
+- `app-armeabi-v7a-release.apk` — 33,189,110 bytes
+- `app-x86_64-release.apk` — 40,698,758 bytes
+
 The locally signed release build number 7 completed on 2026-09-17. Each artifact contains package `app.ridegether.mobile`, populated Maps metadata, and signing SHA-1 `BB:D2:B1:9F:47:32:FE:26:BB:54:DA:42:83:BD:E8:B1:C3:CD:F6:2F`. Live APKs are built through `scripts/build-android.ps1`, which validates and embeds the git-ignored live configuration.
 
 - `app-arm64-v8a-release.apk` — current physical Android phones
@@ -26,7 +61,16 @@ The locally signed release build number 7 completed on 2026-09-17. Each artifact
 - `app-x86_64-release.apk` — x86_64 emulators
 - `SHA256SUMS.txt` — artifact integrity hashes
 
-No phone or Android emulator is currently connected, so installation, map rendering, Navigation SDK terms, GPS guidance, voice prompts, background guidance, and an actual off-route drive still require device verification. Confirm the Google Android key restriction uses the exact package `app.ridegether.mobile`; the earlier supplied summary contained the typo `app.ridgether.mobile`.
+No phone or Android emulator is currently connected, so the two-device physical
+acceptance remains outstanding. On two authorized devices, including the Galaxy
+Tab S9 FE+ for guidance, verify both waiting-room members; only the other rider
+appearing on each active map within five seconds; photo and initials markers;
+movement without duplicates; delayed/stale states under network loss; snapshot
+recovery after reconnect; marker removal on leave/end; and unaffected
+turn-by-turn guidance. Record device models, Android versions, and observed
+latency after that run. Confirm the Google Android key restriction uses the
+exact package `app.ridegether.mobile`; the earlier supplied summary contained
+the typo `app.ridgether.mobile`.
 
 ## Release limitation
 
