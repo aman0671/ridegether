@@ -17,7 +17,7 @@ create schema if not exists private;
 revoke all on schema private from public, anon;
 grant usage on schema private to authenticated, service_role;
 
-create or replace function private.can_read_ride_avatar(owner_id uuid)
+create or replace function private.can_read_ride_avatar(owner_id text)
 returns boolean
 language sql
 stable
@@ -25,7 +25,7 @@ security definer
 set search_path = ''
 as $function$
   select
-    (select auth.uid()) = owner_id
+    (select auth.uid())::text = owner_id
     or exists (
       select 1
       from public.ride_access as viewer_access
@@ -34,13 +34,13 @@ as $function$
       join public.rides as ride
         on ride.id = viewer_access.ride_id
       where viewer_access.user_id = (select auth.uid())
-        and owner_access.user_id = owner_id
+        and owner_access.user_id::text = owner_id
         and ride.status <> 'ended'
     );
 $function$;
 
-revoke all on function private.can_read_ride_avatar(uuid) from public, anon;
-grant execute on function private.can_read_ride_avatar(uuid) to authenticated, service_role;
+revoke all on function private.can_read_ride_avatar(text) from public, anon;
+grant execute on function private.can_read_ride_avatar(text) to authenticated, service_role;
 
 create or replace function private.can_access_live_ride_topic(topic text)
 returns boolean
@@ -70,7 +70,8 @@ for select
 to authenticated
 using (
   bucket_id = 'ride-avatars'
-  and (storage.foldername(name))[1] = (select auth.uid())::text
+  and owner_id = (select auth.uid())::text
+  and name = (select auth.uid())::text || '/avatar.jpg'
 );
 
 drop policy if exists "ride avatar shared select" on storage.objects;
@@ -80,7 +81,8 @@ for select
 to authenticated
 using (
   bucket_id = 'ride-avatars'
-  and private.can_read_ride_avatar(owner)
+  and name = owner_id || '/avatar.jpg'
+  and private.can_read_ride_avatar(owner_id)
 );
 
 drop policy if exists "ride avatar owner insert" on storage.objects;
@@ -90,7 +92,8 @@ for insert
 to authenticated
 with check (
   bucket_id = 'ride-avatars'
-  and (storage.foldername(name))[1] = (select auth.uid())::text
+  and owner_id = (select auth.uid())::text
+  and name = (select auth.uid())::text || '/avatar.jpg'
 );
 
 drop policy if exists "ride avatar owner update" on storage.objects;
@@ -100,11 +103,13 @@ for update
 to authenticated
 using (
   bucket_id = 'ride-avatars'
-  and (storage.foldername(name))[1] = (select auth.uid())::text
+  and owner_id = (select auth.uid())::text
+  and name = (select auth.uid())::text || '/avatar.jpg'
 )
 with check (
   bucket_id = 'ride-avatars'
-  and (storage.foldername(name))[1] = (select auth.uid())::text
+  and owner_id = (select auth.uid())::text
+  and name = (select auth.uid())::text || '/avatar.jpg'
 );
 
 drop policy if exists "ride avatar owner delete" on storage.objects;
@@ -114,7 +119,8 @@ for delete
 to authenticated
 using (
   bucket_id = 'ride-avatars'
-  and (storage.foldername(name))[1] = (select auth.uid())::text
+  and owner_id = (select auth.uid())::text
+  and name = (select auth.uid())::text || '/avatar.jpg'
 );
 
 drop policy if exists "ride member can receive live broadcast" on realtime.messages;

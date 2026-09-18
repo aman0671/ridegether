@@ -1,6 +1,6 @@
 begin;
 
-select plan(7);
+select plan(19);
 
 -- Three authenticated users: an avatar owner, a rider on the same active ride,
 -- and a rider on an unrelated active ride.
@@ -33,25 +33,59 @@ values
   ('00000000-0000-0000-0000-000000000101', '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000202'),
   ('00000000-0000-0000-0000-000000000102', '00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000203');
 
-insert into storage.objects (id, bucket_id, name, owner, owner_id)
-values (
-  '00000000-0000-0000-0000-000000000301',
-  'ride-avatars',
-  '00000000-0000-0000-0000-000000000001/avatar.png',
-  '00000000-0000-0000-0000-000000000001',
-  '00000000-0000-0000-0000-000000000001'
+insert into storage.objects (id, bucket_id, name, owner_id)
+values
+  ('00000000-0000-0000-0000-000000000301', 'ride-avatars', '00000000-0000-0000-0000-000000000001/avatar.jpg', '00000000-0000-0000-0000-000000000001'),
+  ('00000000-0000-0000-0000-000000000302', 'ride-avatars', '00000000-0000-0000-0000-000000000001/sibling.jpg', '00000000-0000-0000-0000-000000000001');
+
+-- The owner may only read and mutate the canonical avatar object.
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000001', true);
+select is(
+  (select count(*) from storage.objects where name = '00000000-0000-0000-0000-000000000001/avatar.jpg'),
+  1::bigint,
+  'the owner can select the canonical avatar'
+);
+select is(
+  (select count(*) from storage.objects where name = '00000000-0000-0000-0000-000000000001/sibling.jpg'),
+  0::bigint,
+  'the owner cannot select a sibling object'
+);
+select lives_ok(
+  $$delete from storage.objects where id = '00000000-0000-0000-0000-000000000301'$$,
+  'the owner can delete the canonical avatar'
+);
+select is(
+  (select count(*) from storage.objects where name = '00000000-0000-0000-0000-000000000001/avatar.jpg'),
+  0::bigint,
+  'the owner delete removes the canonical avatar'
+);
+select lives_ok(
+  $$insert into storage.objects (id, bucket_id, name, owner_id)
+      values ('00000000-0000-0000-0000-000000000301', 'ride-avatars', '00000000-0000-0000-0000-000000000001/avatar.jpg', '00000000-0000-0000-0000-000000000001')$$,
+  'the owner can insert the canonical avatar'
+);
+select lives_ok(
+  $$update storage.objects
+      set name = '00000000-0000-0000-0000-000000000001/avatar.jpg'
+      where id = '00000000-0000-0000-0000-000000000301'$$,
+  'the owner can update the canonical avatar'
 );
 
--- The shared rider can see the owner's avatar through active shared access.
+-- A same-ride rider sees only the canonical avatar and can use the ride topic.
+reset role;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000002', true);
 select is(
-  (select count(*) from storage.objects where bucket_id = 'ride-avatars'),
+  (select count(*) from storage.objects where name = '00000000-0000-0000-0000-000000000001/avatar.jpg'),
   1::bigint,
   'a same-ride rider can select the owner avatar'
 );
-
--- Broadcast authorization is evaluated against the requested Realtime topic.
+select is(
+  (select count(*) from storage.objects where name = '00000000-0000-0000-0000-000000000001/sibling.jpg'),
+  0::bigint,
+  'a same-ride rider cannot select a sibling object'
+);
 select set_config('realtime.topic', 'ride:00000000-0000-0000-0000-000000000101:live', true);
 select lives_ok(
   $$insert into realtime.messages (topic, extension, payload, event, private)
@@ -64,11 +98,12 @@ select is(
   'a same-ride rider can select broadcasts for the shared ride topic'
 );
 
+-- An unrelated rider has neither avatar nor Broadcast access.
 reset role;
 set local role authenticated;
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000003', true);
 select is(
-  (select count(*) from storage.objects where bucket_id = 'ride-avatars'),
+  (select count(*) from storage.objects where name = '00000000-0000-0000-0000-000000000001/avatar.jpg'),
   0::bigint,
   'an unrelated rider cannot select the owner avatar'
 );
@@ -84,6 +119,50 @@ select throws_ok(
   '42501',
   null,
   'an unrelated rider cannot insert a broadcast for another ride topic'
+);
+
+-- Re-evaluate as a new authenticated context after the shared ride ends.
+reset role;
+update public.rides set status = 'ended' where id = '00000000-0000-0000-0000-000000000101';
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000002', true);
+select is(
+  (select count(*) from storage.objects where name = '00000000-0000-0000-0000-000000000001/avatar.jpg'),
+  0::bigint,
+  'a same-ride rider loses avatar access when the ride ends'
+);
+select set_config('realtime.topic', 'ride:00000000-0000-0000-0000-000000000101:live', true);
+select is(
+  (select count(*) from realtime.messages where extension = 'broadcast'),
+  0::bigint,
+  'a same-ride rider loses Broadcast access when the ride ends'
+);
+
+-- Re-evaluate in another fresh context after membership is removed.
+reset role;
+update public.rides set status = 'active' where id = '00000000-0000-0000-0000-000000000101';
+delete from public.ride_access
+where ride_id = '00000000-0000-0000-0000-000000000101'
+  and user_id = '00000000-0000-0000-0000-000000000002';
+set local role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000002', true);
+select is(
+  (select count(*) from storage.objects where name = '00000000-0000-0000-0000-000000000001/avatar.jpg'),
+  0::bigint,
+  'a rider loses avatar access after ride access is removed'
+);
+select set_config('realtime.topic', 'ride:00000000-0000-0000-0000-000000000101:live', true);
+select is(
+  (select count(*) from realtime.messages where extension = 'broadcast'),
+  0::bigint,
+  'a rider loses Broadcast access after ride access is removed'
+);
+select throws_ok(
+  $$insert into realtime.messages (topic, extension, payload, event, private)
+      values ('ride:00000000-0000-0000-0000-000000000101:live', 'broadcast', '{}'::jsonb, 'location', true)$$,
+  '42501',
+  null,
+  'a rider cannot insert a broadcast after ride access is removed'
 );
 
 reset role;
