@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ridegether_v2/features/navigation/domain/navigation_location.dart';
 import 'package:ridegether_v2/features/navigation/infrastructure/google_navigation_service.dart';
 
 void main() {
@@ -28,5 +29,31 @@ void main() {
 
     expect(accepted, isFalse);
     expect(checks, 4);
+  });
+
+  test('maps Google road-snapped coordinates to a UTC location', () {
+    final recordedAt = DateTime(2026, 9, 18, 12, 30);
+
+    final location = googleRoadSnappedNavigationLocation(
+      latitude: 12.9716,
+      longitude: 77.5946,
+      now: () => recordedAt,
+    );
+
+    expect(
+      location,
+      isA<NavigationLocation>()
+          .having((value) => value.latitude, 'latitude', 12.9716)
+          .having((value) => value.longitude, 'longitude', 77.5946)
+          .having((value) => value.accuracyM, 'accuracy', isNull)
+          .having((value) => value.headingDeg, 'heading', isNull)
+          .having((value) => value.speedMps, 'speed', isNull)
+          .having(
+            (value) => value.recordedAt,
+            'recordedAt',
+            recordedAt.toUtc(),
+          ),
+    );
+    expect(location.recordedAt!.isUtc, isTrue);
   });
 }

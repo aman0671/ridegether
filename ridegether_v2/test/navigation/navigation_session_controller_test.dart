@@ -117,6 +117,55 @@ void main() {
   );
 
   test(
+    'emits the first valid road-snapped location with its route progress',
+    () async {
+      final sample = controller.progressSamples.first;
+      final start = controller.start();
+      await settle();
+
+      service.locations.add(
+        const NavigationLocation(
+          latitude: 0,
+          longitude: 0.001,
+          accuracyM: 4.2,
+          headingDeg: 90,
+          speedMps: 8.5,
+        ),
+      );
+
+      final progress = await sample;
+      await start;
+
+      expect(progress.location.latitude, 0);
+      expect(progress.location.longitude, 0.001);
+      expect(progress.location.accuracyM, 4.2);
+      expect(progress.location.headingDeg, 90);
+      expect(progress.location.speedMps, 8.5);
+      expect(progress.routeProgressM, closeTo(111.2, 0.1));
+      expect(progress.routeVersion, 7);
+      expect(progress.navigationState, NavigationStatus.waitingForLocation);
+    },
+  );
+
+  test(
+    'does not emit invalid locations and closes progress samples on dispose',
+    () async {
+      final done = expectLater(controller.progressSamples, emitsDone);
+      final start = controller.start();
+      await settle();
+
+      service.locations.add(
+        const NavigationLocation(latitude: double.nan, longitude: 0),
+      );
+      await settle();
+
+      await controller.dispose();
+      await start;
+      await done;
+    },
+  );
+
+  test(
     'requires three off-route samples before loading a forward rejoin',
     () async {
       final start = controller.start();

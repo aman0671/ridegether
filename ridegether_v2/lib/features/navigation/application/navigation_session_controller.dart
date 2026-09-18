@@ -5,6 +5,7 @@ import 'package:ridegether_v2/features/navigation/application/navigation_service
 import 'package:ridegether_v2/features/navigation/application/rejoin_planner.dart';
 import 'package:ridegether_v2/features/navigation/application/route_geometry.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_location.dart';
+import 'package:ridegether_v2/features/navigation/domain/navigation_progress_sample.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_status.dart';
 import 'package:ridegether_v2/features/rides/domain/canonical_route.dart';
 
@@ -29,6 +30,8 @@ class NavigationSessionController {
 
   final StreamController<NavigationStatus> _statusController =
       StreamController<NavigationStatus>.broadcast();
+  final StreamController<NavigationProgressSample> _progressSamplesController =
+      StreamController<NavigationProgressSample>.broadcast();
 
   StreamSubscription<NavigationLocation>? _locationSubscription;
   StreamSubscription<NavigationStatus>? _serviceStatusSubscription;
@@ -44,6 +47,8 @@ class NavigationSessionController {
 
   NavigationStatus get currentStatus => _currentStatus;
   Stream<NavigationStatus> get statuses => _statusController.stream;
+  Stream<NavigationProgressSample> get progressSamples =>
+      _progressSamplesController.stream;
 
   Future<void> start() => _startOperation ??= _start();
 
@@ -106,6 +111,14 @@ class NavigationSessionController {
     final projection = projectOntoRoute(
       location: location,
       polyline: _canonicalPolyline,
+    );
+    _progressSamplesController.add(
+      NavigationProgressSample(
+        location: location,
+        routeProgressM: projection.progressM,
+        navigationState: _currentStatus,
+        routeVersion: _route.version,
+      ),
     );
 
     if (!_guidanceStarted || _transitionInProgress) {
@@ -227,6 +240,7 @@ class NavigationSessionController {
       /* Startup already reports its error. */
     }
     await _locationSubscription?.cancel();
+    await _progressSamplesController.close();
     await _serviceStatusSubscription?.cancel();
     if (_guidanceStarted) {
       await _navigationService.stopGuidance();

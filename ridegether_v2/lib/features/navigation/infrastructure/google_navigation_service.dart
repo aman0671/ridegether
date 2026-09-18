@@ -24,6 +24,16 @@ Future<bool> waitForAcceptedNavigationTerms({
   return false;
 }
 
+NavigationLocation googleRoadSnappedNavigationLocation({
+  required double latitude,
+  required double longitude,
+  DateTime Function() now = DateTime.now,
+}) => NavigationLocation(
+  latitude: latitude,
+  longitude: longitude,
+  recordedAt: now().toUtc(),
+);
+
 class GoogleNavigationService implements NavigationService {
   static const _diagnosticsChannel = MethodChannel(
     'app.ridegether.mobile/navigation_diagnostics',
@@ -58,10 +68,9 @@ class GoogleNavigationService implements NavigationService {
           if (_disposed) return;
           _hasLocation = true;
           _locations.add(
-            NavigationLocation(
+            googleRoadSnappedNavigationLocation(
               latitude: event.location.latitude,
               longitude: event.location.longitude,
-              recordedAt: DateTime.now(),
             ),
           );
         });
