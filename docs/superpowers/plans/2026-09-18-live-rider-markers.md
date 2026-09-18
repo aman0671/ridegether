@@ -608,7 +608,7 @@ Expected: `pubspec.yaml` and lockfile contain pinned `image_picker` and `image` 
 
 - [ ] **Step 2: Write repository and form tests**
 
-Use adapter fakes to verify camera/gallery selection, JPEG encoding at quality 82 with a maximum 512-pixel side, upload to `${authenticatedUserId}/avatar.jpg` with `upsert: true`, and then `setAvatar`. Add a request-shape test for `{'action':'set_avatar','rideId':'ride-1','avatarPath':'user-1/avatar.jpg'}`. Verify Create and Join still navigate when selection or upload throws, and both forms work with no photo.
+Use adapter fakes to verify camera/gallery selection and Android lost-data recovery. Verify EXIF orientation is baked, metadata is removed, the oriented image is JPEG encoded at quality 82 with a maximum 512-pixel side, uploaded to `${authenticatedUserId}/avatar.jpg` with `upsert: true`, and then passed to `setAvatar`. Add a request-shape test for `{'action':'set_avatar','rideId':'ride-1','avatarPath':'user-1/avatar.jpg'}`. Verify Create and Join still navigate when selection or upload throws, the upload warning remains visible after navigation, both forms work with no photo, and abandoned/failed selections never carry into another form or ride.
 
 - [ ] **Step 3: Run tests and confirm missing UI/repository fail**
 
@@ -618,7 +618,7 @@ Expected: FAIL because photo selection and repository wiring are absent.
 
 - [ ] **Step 4: Implement private avatar upload/download**
 
-Keep the selected `XFile` only in memory until membership succeeds. Decode with package `image`, resize so the longer side is at most 512 pixels, encode JPEG at quality 82, enforce the 2 MiB bucket limit, and upload to `ride-avatars/<userId>/avatar.jpg` with JPEG content type and upsert. Then call `RideApi.setAvatar(rideId, path)`. Cache downloaded bytes by avatar path for the active session. Return `null` on authorized download failure so renderer uses initials.
+Keep the selected `XFile` only in memory until membership succeeds. Recover Android picker lost data when a form opens. Decode with package `image`, bake orientation, remove EXIF and other metadata, resize so the oriented longer side is at most 512 pixels, encode JPEG at quality 82, enforce the 2 MiB bucket limit, and upload to `ride-avatars/<userId>/avatar.jpg` with JPEG content type and upsert. Then call `RideApi.setAvatar(rideId, path)`. Always clear the pending selection after an upload attempt. Cache downloaded bytes by avatar path only for the active ride session, replace that cache entry after upload, and expose session-cache clearing for leave/end/dispose. Return `null` on authorized download failure so renderer uses initials.
 
 ```dart
 Future<void> setAvatar(String rideId, String avatarPath) async {
@@ -632,7 +632,7 @@ Future<void> setAvatar(String rideId, String avatarPath) async {
 
 - [ ] **Step 5: Wire Create and Join without blocking success**
 
-Add `AvatarPickerField` beneath display name. After `createRide`/`join` returns and the session has a ride/member, attempt upload in a guarded `try`; show a brief inline message on failure and continue to route choice, waiting room, or live navigation.
+Add `AvatarPickerField` beneath display name. Clear abandoned pending selections when entering or disposing a form. After `createRide`/`join` returns and the session has a ride/member, begin a fresh avatar-cache session and attempt upload in a guarded `try`; show a brief root-level message that remains visible after navigation on failure, then continue immediately to route choice, waiting room, or live navigation.
 
 - [ ] **Step 6: Run tests and commit**
 
@@ -663,7 +663,7 @@ git commit -m "feat: add optional rider profile photos"
 
 - [ ] **Step 1: Write lifecycle widget/controller tests**
 
-Verify no channel/publisher starts while a ride is waiting. On an active ride, verify authoritative refresh occurs before publisher start, the map-created callback attaches the overlay, only remote marker states are applied, a realtime failure shows a compact message while navigation remains visible, and leave/end/dispose immediately disposes the publisher (including its error stream), disposes the channel (including its authorization-refresh timer), disposes the controller, and clears markers. Combine this with the Task 5 fake-clock reconnect test to prove removed or ended ride access is re-evaluated within five minutes even if no local lifecycle event fires.
+Verify no channel/publisher starts while a ride is waiting. On an active ride, verify authoritative refresh occurs before publisher start, the map-created callback attaches the overlay, only remote marker states are applied, a realtime failure shows a compact message while navigation remains visible, and leave/end/dispose immediately disposes the publisher (including its error stream), disposes the channel (including its authorization-refresh timer), disposes the controller, clears markers, and clears the avatar repository's active-session byte cache. Combine this with the Task 5 fake-clock reconnect test to prove removed or ended ride access is re-evaluated within five minutes even if no local lifecycle event fires.
 
 - [ ] **Step 2: Run focused tests and confirm missing wiring fails**
 
@@ -694,7 +694,7 @@ Future<void> _recoverAfterSubscribe() async {
 
 - [ ] **Step 5: Implement shutdown and non-blocking status UI**
 
-Await or guard every disposable in this order: dispose publisher, dispose channel, dispose group controller, clear overlay, dispose navigation controller. Keep Google guidance running for realtime/avatar/marker failures and show only a small connection banner above map controls.
+Await or guard every disposable in this order: dispose publisher, dispose channel, dispose group controller, clear overlay, clear the avatar session cache, dispose navigation controller. Keep Google guidance running for realtime/avatar/marker failures and show only a small connection banner above map controls.
 
 - [ ] **Step 6: Run focused and full Flutter checks**
 
