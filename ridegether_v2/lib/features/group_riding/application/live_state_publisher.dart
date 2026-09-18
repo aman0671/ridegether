@@ -50,11 +50,13 @@ class LiveStatePublisher {
   LiveRiderState? _latest;
   bool _running = false;
   bool _paused = false;
+  bool _disposed = false;
+  Future<void>? _disposeFuture;
 
   Stream<Object> get errors => _errors.stream;
 
   void start(Stream<NavigationProgressSample> progressSamples) {
-    if (_running) return;
+    if (_disposed || _running) return;
     _running = true;
     _paused = false;
     _progressSubscription = progressSamples.listen(
@@ -65,13 +67,13 @@ class LiveStatePublisher {
   }
 
   void pause() {
-    if (!_running || _paused) return;
+    if (_disposed || !_running || _paused) return;
     _paused = true;
     _cancelTimers();
   }
 
   void resume() {
-    if (!_running || !_paused) return;
+    if (_disposed || !_running || !_paused) return;
     _paused = false;
     _startTimers();
   }
@@ -86,9 +88,21 @@ class LiveStatePublisher {
     _latest = null;
   }
 
+  Future<void> dispose() {
+    final pending = _disposeFuture;
+    if (pending != null) return pending;
+    _disposed = true;
+    return _disposeFuture = _disposeResources();
+  }
+
+  Future<void> _disposeResources() async {
+    await stop();
+    await _errors.close();
+  }
+
   void _acceptSample(NavigationProgressSample sample) {
     final recordedAt = sample.location.recordedAt;
-    if (!_running || recordedAt == null) return;
+    if (_disposed || !_running || recordedAt == null) return;
     final state = LiveRiderState(
       memberId: memberId,
       latitude: sample.location.latitude,
@@ -143,6 +157,6 @@ class LiveStatePublisher {
   }
 
   void _reportError(Object error) {
-    if (!_errors.isClosed) _errors.add(error);
+    if (!_disposed && !_errors.isClosed) _errors.add(error);
   }
 }

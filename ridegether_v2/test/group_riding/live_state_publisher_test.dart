@@ -178,6 +178,39 @@ void main() {
     expect(snapshots.states, isEmpty);
     await progress.close();
   });
+
+  test('dispose closes errors and prevents all later work', () async {
+    final progress = StreamController<NavigationProgressSample>();
+    final timers = FakePeriodicTimers();
+    final channel = FakeRideChannel(failFirst: true);
+    final snapshots = FakeSnapshotPublisher();
+    final publisher = LiveStatePublisher(
+      rideId: 'ride-1',
+      memberId: 'member-1',
+      channel: channel,
+      snapshots: snapshots,
+      timerFactory: timers.create,
+      now: () => now,
+    );
+    final errorsDone = expectLater(publisher.errors, emitsDone);
+
+    publisher.start(progress.stream);
+    progress.add(sample(1));
+    await Future<void>.delayed(Duration.zero);
+    await publisher.dispose();
+    await publisher.dispose();
+    publisher.resume();
+    publisher.start(progress.stream);
+    progress.add(sample(2));
+    timers.fireAll();
+    await Future<void>.delayed(Duration.zero);
+
+    await errorsDone;
+    expect(timers.timers.every((timer) => !timer.isActive), isTrue);
+    expect(channel.sent, isEmpty);
+    expect(snapshots.states, isEmpty);
+    await progress.close();
+  });
 }
 
 NavigationProgressSample sample(double latitude) => NavigationProgressSample(
