@@ -35,6 +35,21 @@ const memberJson = {
   'displayName': 'Leader',
   'role': 'leader',
   'joinedAt': '2026-09-13T10:00:00.000Z',
+  'avatarPath': 'leader-1/avatar.jpg',
+};
+
+const locationJson = {
+  'rideId': 'ride-1',
+  'memberId': 'member-2',
+  'latitude': 12.9716,
+  'longitude': 77.5946,
+  'recordedAt': '2026-09-13T10:01:00.000Z',
+  'speedMps': 11.5,
+  'headingDeg': 90.0,
+  'accuracyM': 4.0,
+  'routeProgressM': 321.5,
+  'navigationState': 'onRoute',
+  'routeVersion': 1,
 };
 
 const canonicalRouteJson = {
@@ -117,6 +132,7 @@ void main() {
       'ride': rideJson,
       'activeRoute': null,
       'members': [memberJson],
+      'locations': [locationJson],
       'myMemberId': 'member-1',
     });
     final api = RideApi(client);
@@ -125,6 +141,28 @@ void main() {
 
     expect(client.lastBody, {'action': 'state', 'rideId': 'ride-1'});
     expect(state.activeRoute, isNull);
+    expect(state.members.single.avatarPath, 'leader-1/avatar.jpg');
+    expect(state.locations.single.memberId, 'member-2');
+    expect(state.locations.single.routeProgressM, 321.5);
+    expect(state.locations.single.navigationState, 'onRoute');
+    expect(state.locations.single.routeVersion, 1);
+  });
+
+  test('getState defaults absent optional member and location fields', () async {
+    final client = FakeRideApiClient({
+      'ride': rideJson,
+      'activeRoute': null,
+      'members': [
+        {...memberJson}..remove('avatarPath'),
+      ],
+      'myMemberId': 'member-1',
+    });
+    final api = RideApi(client);
+
+    final state = await api.getState('ride-1');
+
+    expect(state.members.single.avatarPath, isNull);
+    expect(state.locations, isEmpty);
   });
 
   test('searchPlaces parses suggestions', () async {

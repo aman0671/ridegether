@@ -5,6 +5,7 @@ import '../data/ride_api.dart';
 import '../domain/canonical_route.dart';
 import '../domain/ride.dart';
 import '../domain/ride_member.dart';
+import '../domain/ride_location_snapshot.dart';
 import '../domain/route_candidate.dart';
 
 enum RideSessionStatus { idle, loading, waitingRoom, activeRide, ended, error }
@@ -15,6 +16,7 @@ class RideSessionState {
     this.ride,
     this.activeRoute,
     this.members = const [],
+    this.locations = const [],
     this.myMemberId,
     this.errorMessage,
   });
@@ -28,6 +30,7 @@ class RideSessionState {
   final Ride? ride;
   final CanonicalRoute? activeRoute;
   final List<RideMember> members;
+  final List<RideLocationSnapshot> locations;
   final String? myMemberId;
   final String? errorMessage;
 
@@ -41,6 +44,7 @@ class RideSessionState {
     ride: state.ride,
     activeRoute: state.activeRoute,
     members: state.members,
+    locations: state.locations,
     myMemberId: state.myMemberId,
   );
 
@@ -60,6 +64,7 @@ class RideSessionState {
     ride: ride,
     activeRoute: activeRoute,
     members: members,
+    locations: locations,
     myMemberId: myMemberId,
     errorMessage: errorMessage,
   );
@@ -73,6 +78,7 @@ class RideSessionState {
     ride: nextRide,
     activeRoute: activeRoute,
     members: members,
+    locations: locations,
     myMemberId: myMemberId,
   );
 
@@ -81,6 +87,7 @@ class RideSessionState {
     ride: ride,
     activeRoute: route,
     members: members,
+    locations: locations,
     myMemberId: myMemberId,
   );
 }

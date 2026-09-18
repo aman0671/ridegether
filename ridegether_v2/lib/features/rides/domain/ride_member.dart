@@ -6,6 +6,7 @@ class RideMember {
     required this.displayName,
     required this.role,
     required this.joinedAt,
+    this.avatarPath,
   });
 
   final String id;
@@ -14,6 +15,7 @@ class RideMember {
   final String displayName;
   final String role;
   final DateTime joinedAt;
+  final String? avatarPath;
 
   factory RideMember.fromJson(Map<String, dynamic> json) => RideMember(
         id: json['id'] as String,
@@ -22,6 +24,7 @@ class RideMember {
         displayName: json['displayName'] as String,
         role: json['role'] as String,
         joinedAt: DateTime.parse(json['joinedAt'] as String),
+        avatarPath: json['avatarPath'] as String?,
       );
 
   bool get isLeader => role == 'leader';

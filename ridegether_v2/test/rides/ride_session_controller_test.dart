@@ -35,6 +35,18 @@ const memberJson = {
   'displayName': 'Leader',
   'role': 'leader',
   'joinedAt': '2026-09-13T10:00:00.000Z',
+  'avatarPath': 'leader-1/avatar.jpg',
+};
+
+const locationJson = {
+  'rideId': 'ride-1',
+  'memberId': 'member-2',
+  'latitude': 12.9716,
+  'longitude': 77.5946,
+  'recordedAt': '2026-09-13T10:01:00.000Z',
+  'routeProgressM': 321.5,
+  'navigationState': 'onRoute',
+  'routeVersion': 1,
 };
 
 const canonicalRouteJson = {
@@ -61,6 +73,7 @@ void main() {
         'ride': rideJson,
         'activeRoute': canonicalRouteJson,
         'members': [memberJson],
+        'locations': [locationJson],
         'myMemberId': 'member-1',
       },
     ]);
@@ -71,6 +84,8 @@ void main() {
     expect(controller.state.status, RideSessionStatus.waitingRoom);
     expect(controller.state.ride?.id, 'ride-1');
     expect(controller.state.activeRoute?.version, 1);
+    expect(controller.state.members.single.avatarPath, 'leader-1/avatar.jpg');
+    expect(controller.state.locations.single.memberId, 'member-2');
   });
 
   test('a backend failure moves to error with a friendly message', () async {

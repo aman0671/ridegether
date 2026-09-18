@@ -8,12 +8,14 @@ import '../../../core/api/api_failure.dart';
 import '../domain/canonical_route.dart';
 import '../domain/ride.dart';
 import '../domain/ride_member.dart';
+import '../domain/ride_location_snapshot.dart';
 import '../domain/route_candidate.dart';
 
 typedef RideState = ({
   Ride ride,
   CanonicalRoute? activeRoute,
   List<RideMember> members,
+  List<RideLocationSnapshot> locations,
   String myMemberId,
 });
 
@@ -100,6 +102,9 @@ class RideApi {
         : CanonicalRoute.fromJson(data['activeRoute'] as Map<String, dynamic>),
     members: (data['members'] as List)
         .map((e) => RideMember.fromJson(e as Map<String, dynamic>))
+        .toList(),
+    locations: (data['locations'] as List? ?? const [])
+        .map((e) => RideLocationSnapshot.fromJson(e as Map<String, dynamic>))
         .toList(),
     myMemberId: data['myMemberId'] as String,
   );
