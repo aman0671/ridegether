@@ -6,6 +6,7 @@ import 'package:google_navigation_flutter/google_navigation_flutter.dart';
 import 'package:ridegether_v2/features/navigation/application/location_permission_service.dart';
 import 'package:ridegether_v2/features/navigation/application/navigation_service.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_location.dart';
+import 'package:ridegether_v2/features/navigation/domain/navigation_progress_sample.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_status.dart';
 import 'package:ridegether_v2/features/navigation/presentation/live_navigation_screen.dart';
 import 'package:ridegether_v2/features/rides/domain/canonical_route.dart';
@@ -15,7 +16,10 @@ import 'package:ridegether_v2/features/group_riding/application/live_state_publi
 import 'package:ridegether_v2/features/group_riding/application/group_ride_controller.dart';
 import 'package:ridegether_v2/features/group_riding/data/realtime_ride_channel.dart';
 import 'package:ridegether_v2/features/group_riding/domain/live_rider_state.dart';
+import 'package:ridegether_v2/features/group_riding/domain/rider_marker_state.dart';
 import 'package:ridegether_v2/features/group_riding/presentation/google_group_overlay_controller.dart';
+import 'package:ridegether_v2/features/rides/domain/ride_location_snapshot.dart';
+import 'package:ridegether_v2/features/rides/domain/ride_member.dart';
 
 import '../rides/ride_session_controller_test.dart' as ride_fixtures;
 
@@ -96,6 +100,9 @@ class _DiagnosticNavigationService extends _TermsRequiredNavigationService {
 }
 
 class _ControllableChannel implements RealtimeRideChannel {
+  _ControllableChannel({this.lifecycleEvents});
+
+  final List<String>? lifecycleEvents;
   final statesController = StreamController<LiveRiderState>.broadcast();
   final connectionController =
       StreamController<RideChannelConnectionState>.broadcast();
@@ -109,11 +116,14 @@ class _ControllableChannel implements RealtimeRideChannel {
       connectionController.stream;
 
   @override
-  Future<void> connect() async => events.add('channel.connect');
+  Future<void> connect() async {
+    events.add('channel.connect');
+    lifecycleEvents?.add('channel.connect');
+  }
 
   void emit(RideChannelConnectionState state) {
     events.add('channel.$state');
-    connectionController.add(state);
+    if (!connectionController.isClosed) connectionController.add(state);
   }
 
   @override
@@ -122,14 +132,121 @@ class _ControllableChannel implements RealtimeRideChannel {
   @override
   Future<void> dispose() async {
     events.add('channel.dispose');
-    await statesController.close();
-    await connectionController.close();
+    lifecycleEvents?.add('channel.dispose');
+    unawaited(statesController.close());
+    unawaited(connectionController.close());
   }
 }
 
 class _NoopSnapshots implements LiveStateSnapshotPublisher {
   @override
   Future<void> publishLocation(String rideId, LiveRiderState state) async {}
+}
+
+class _RecordingPublisher extends LiveStatePublisher {
+  // The recording seam intentionally fixes a deterministic timer factory.
+  // ignore: use_super_parameters
+  _RecordingPublisher(this.events, RealtimeRideChannel channel)
+    : super(
+        rideId: 'ride-1',
+        memberId: 'member-1',
+        channel: channel,
+        snapshots: _NoopSnapshots(),
+        timerFactory: _oneShotTimer,
+      );
+
+  final List<String> events;
+  final startedProgressSamples = <Stream<NavigationProgressSample>>[];
+
+  @override
+  void start(Stream<NavigationProgressSample> progressSamples) {
+    events.add('publisher.start');
+    startedProgressSamples.add(progressSamples);
+    super.start(progressSamples);
+  }
+
+  @override
+  Future<void> stop() async {
+    events.add('publisher.stop');
+    await super.stop();
+  }
+
+  @override
+  void pause() {
+    events.add('publisher.pause');
+    super.pause();
+  }
+
+  @override
+  void resume() {
+    events.add('publisher.resume');
+    super.resume();
+  }
+
+  @override
+  Future<void> dispose() async {
+    events.add('publisher.dispose');
+    await super.stop();
+  }
+}
+
+class _RecordingGroupController extends GroupRideController {
+  _RecordingGroupController({
+    required super.myMemberId,
+    required super.members,
+    required super.snapshots,
+    required super.remoteStates,
+    required super.connectionStates,
+    required this.events,
+  }) : super(timerFactory: _oneShotTimer);
+
+  final List<String> events;
+
+  @override
+  void replaceAuthoritativeState({
+    required List<RideMember> members,
+    required List<RideLocationSnapshot> snapshots,
+  }) {
+    events.add('group.replace');
+    super.replaceAuthoritativeState(members: members, snapshots: snapshots);
+  }
+
+  @override
+  Future<void> dispose() async {
+    events.add('group.dispose');
+  }
+}
+
+class _RecordingOverlay extends GoogleGroupOverlayController {
+  _RecordingOverlay({
+    required super.map,
+    required super.render,
+    required super.myMemberId,
+    required this.events,
+    this.appliedStates,
+  });
+
+  final List<String> events;
+  final List<List<RiderMarkerState>>? appliedStates;
+
+  @override
+  Future<void> apply(List<RiderMarkerState> states) {
+    events.add('overlay.apply:${states.length}');
+    appliedStates?.add(states);
+    return super.apply(states);
+  }
+
+  @override
+  Future<void> clear() async {
+    events.add('overlay.clear');
+    await super.clear();
+  }
+}
+
+Timer _oneShotTimer(Duration duration, void Function(Timer timer) callback) {
+  late final Timer timer;
+  timer = Timer(const Duration(milliseconds: 1), () => callback(timer));
+  return timer;
 }
 
 class _ActiveNavigationService implements NavigationService {
@@ -177,6 +294,26 @@ class _ActiveNavigationService implements NavigationService {
   }
 }
 
+class _BlockingLeaveClient implements RideApiClient {
+  _BlockingLeaveClient(this.stateResponse);
+
+  final Map<String, dynamic> stateResponse;
+  final leaveResponse = Completer<Map<String, dynamic>>();
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) {
+    switch (body['action']) {
+      case 'join':
+      case 'state':
+        return Future<Map<String, dynamic>>.value(stateResponse);
+      case 'leave':
+        return leaveResponse.future;
+      default:
+        return Future<Map<String, dynamic>>.value(const {'ok': true});
+    }
+  }
+}
+
 const _route = CanonicalRoute(
   version: 1,
   routeToken: 'route-token',
@@ -190,6 +327,117 @@ const _route = CanonicalRoute(
 );
 
 void main() {
+  testWidgets('loading transition tears down group resources in order', (
+    tester,
+  ) async {
+    final client = _BlockingLeaveClient({
+      'ride': {...ride_fixtures.rideJson, 'status': 'active'},
+      'activeRoute': ride_fixtures.canonicalRouteJson,
+      'members': [ride_fixtures.memberJson],
+      'locations': const [],
+      'myMemberId': 'member-1',
+    });
+    final api = RideApi(client);
+    final session = RideSessionController(api);
+    await session.join('ABCD-1234', 'Leader');
+    final events = <String>[];
+    final channels = <_ControllableChannel>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ListenableBuilder(
+          listenable: session,
+          builder: (context, _) => LiveNavigationScreen(
+            route: _route,
+            sessionController: session,
+            rideApi: api,
+            channelFactory: ({required rideId, required memberId}) {
+              final channel = _ControllableChannel(lifecycleEvents: events);
+              channels.add(channel);
+              return channel;
+            },
+            publisherFactory: ({
+              required rideId,
+              required memberId,
+              required channel,
+              required snapshots,
+            }) => _RecordingPublisher(events, channel),
+            groupControllerFactory:
+                ({
+                  required myMemberId,
+                  required members,
+                  required snapshots,
+                  required remoteStates,
+                  required connectionStates,
+                }) => _RecordingGroupController(
+                  myMemberId: myMemberId,
+                  members: members,
+                  snapshots: snapshots,
+                  remoteStates: remoteStates,
+                  connectionStates: connectionStates,
+                  events: events,
+                ),
+            overlayFactory:
+                ({required map, required render, required myMemberId}) =>
+                    _RecordingOverlay(
+                      map: map,
+                      render: render,
+                      myMemberId: myMemberId,
+                      events: events,
+                    ),
+            navigationService: _ActiveNavigationService(),
+            permissionService: LocationPermissionService(_GrantedPermissions()),
+            navigationHostBuilder: (mapId, onViewCreated) {
+              onViewCreated(GoogleNavigationViewController(2));
+              return const SizedBox();
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    channels.single.emit(RideChannelConnectionState.subscribed);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 2));
+    expect(events, contains('publisher.start'));
+
+    final leave = session.leaveRide();
+    await tester.pump();
+    expect(session.state.status, RideSessionStatus.loading);
+    client.leaveResponse.complete(const {'ok': true});
+    await leave;
+    await tester.runAsync(() async {
+      for (
+        var attempt = 0;
+        attempt < 100 && !events.contains('overlay.clear');
+        attempt++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    await tester.pump();
+
+    final publisherDispose = events.indexOf('publisher.dispose');
+    final groupDispose = events.indexOf('group.dispose');
+    final channelDispose = events.indexOf('channel.dispose');
+    final overlayClear = events.indexOf('overlay.clear');
+    expect(publisherDispose, greaterThanOrEqualTo(0));
+    expect(channelDispose, greaterThanOrEqualTo(0));
+    expect(groupDispose, greaterThanOrEqualTo(0));
+    expect(publisherDispose, lessThan(groupDispose));
+    expect(channelDispose, greaterThan(publisherDispose));
+    expect(groupDispose, greaterThan(channelDispose));
+    expect(overlayClear, greaterThan(groupDispose));
+
+    final starts = events.where((event) => event == 'publisher.start').length;
+    channels.single.emit(RideChannelConnectionState.subscribed);
+    await tester.pump();
+    await tester.pump();
+    expect(session.state.status, RideSessionStatus.ended);
+    expect(events.where((event) => event == 'publisher.start').length, starts);
+    expect(events, isNot(contains('publisher.resume')));
+  });
+
   testWidgets(
     'active startup waits for subscribed before refreshing and publishing',
     (tester) async {
@@ -323,6 +571,89 @@ void main() {
     },
   );
 
+  testWidgets('later subscriptions serialize pause refresh replace resume', (
+    tester,
+  ) async {
+    Map<String, dynamic> activeResponse() => {
+      'ride': {...ride_fixtures.rideJson, 'status': 'active'},
+      'activeRoute': ride_fixtures.canonicalRouteJson,
+      'members': [ride_fixtures.memberJson],
+      'locations': const [],
+      'myMemberId': 'member-1',
+    };
+    final client = ride_fixtures.FakeRideApiClient([
+      activeResponse(),
+      activeResponse(),
+      activeResponse(),
+      activeResponse(),
+    ]);
+    final api = RideApi(client);
+    final session = RideSessionController(api);
+    await session.join('ABCD-1234', 'Leader');
+    final channel = _ControllableChannel();
+    final events = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LiveNavigationScreen(
+          route: _route,
+          sessionController: session,
+          rideApi: api,
+          channelFactory: ({required rideId, required memberId}) => channel,
+          publisherFactory: ({
+            required rideId,
+            required memberId,
+            required channel,
+            required snapshots,
+          }) => _RecordingPublisher(events, channel),
+          groupControllerFactory:
+              ({
+                required myMemberId,
+                required members,
+                required snapshots,
+                required remoteStates,
+                required connectionStates,
+              }) => _RecordingGroupController(
+                myMemberId: myMemberId,
+                members: members,
+                snapshots: snapshots,
+                remoteStates: remoteStates,
+                connectionStates: connectionStates,
+                events: events,
+              ),
+          navigationService: _ActiveNavigationService(),
+          permissionService: LocationPermissionService(_GrantedPermissions()),
+          navigationHostBuilder: (mapId, onViewCreated) {
+            onViewCreated(GoogleNavigationViewController(6));
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    channel.emit(RideChannelConnectionState.subscribed);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 2));
+    events.clear();
+    channel.emit(RideChannelConnectionState.subscribed);
+    channel.emit(RideChannelConnectionState.subscribed);
+    await tester.pump();
+    await tester.pump();
+    expect(
+      events,
+      containsAllInOrder([
+        'publisher.pause',
+        'group.replace',
+        'publisher.resume',
+        'publisher.pause',
+        'group.replace',
+        'publisher.resume',
+      ]),
+    );
+    await tester.pump(const Duration(milliseconds: 2));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
   testWidgets('waiting rides do not start live sharing', (tester) async {
     final session = RideSessionController(
       RideApi(
@@ -361,6 +692,271 @@ void main() {
 
     expect(find.text('Review navigation terms'), findsOneWidget);
     expect(channelCalls, 0);
+  });
+
+  testWidgets(
+    'channel failure leaves navigation mounted with a compact banner',
+    (tester) async {
+      final response = {
+        'ride': {...ride_fixtures.rideJson, 'status': 'active'},
+        'activeRoute': ride_fixtures.canonicalRouteJson,
+        'members': [ride_fixtures.memberJson],
+        'locations': const [],
+        'myMemberId': 'member-1',
+      };
+      final client = ride_fixtures.FakeRideApiClient([response, response]);
+      final api = RideApi(client);
+      final session = RideSessionController(api);
+      await session.join('ABCD-1234', 'Leader');
+      final channel = _ControllableChannel();
+      final events = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LiveNavigationScreen(
+            route: _route,
+            sessionController: session,
+            rideApi: api,
+            channelFactory: ({required rideId, required memberId}) => channel,
+            publisherFactory: ({
+              required rideId,
+              required memberId,
+              required channel,
+              required snapshots,
+            }) => _RecordingPublisher(events, channel),
+            groupControllerFactory:
+                ({
+                  required myMemberId,
+                  required members,
+                  required snapshots,
+                  required remoteStates,
+                  required connectionStates,
+                }) => _RecordingGroupController(
+                  myMemberId: myMemberId,
+                  members: members,
+                  snapshots: snapshots,
+                  remoteStates: remoteStates,
+                  connectionStates: connectionStates,
+                  events: events,
+                ),
+            navigationService: _ActiveNavigationService(),
+            permissionService: LocationPermissionService(_GrantedPermissions()),
+            navigationHostBuilder: (mapId, onViewCreated) {
+              onViewCreated(GoogleNavigationViewController(3));
+              return const SizedBox(key: ValueKey('navigation-map'));
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      channel.emit(RideChannelConnectionState.error);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 2));
+
+      expect(find.text('Live rider updates are unavailable.'), findsOneWidget);
+      expect(find.byKey(const ValueKey('navigation-map')), findsOneWidget);
+    },
+  );
+
+  testWidgets('map overlay receives approved remote riders only', (
+    tester,
+  ) async {
+    final remoteMember = {
+      ...ride_fixtures.memberJson,
+      'id': 'member-2',
+      'userId': 'user-2',
+      'displayName': 'Rider 2',
+      'role': 'member',
+      'avatarPath': null,
+    };
+    final response = {
+      'ride': {...ride_fixtures.rideJson, 'status': 'active'},
+      'activeRoute': ride_fixtures.canonicalRouteJson,
+      'members': [ride_fixtures.memberJson, remoteMember],
+      'locations': const [],
+      'myMemberId': 'member-1',
+    };
+    final client = ride_fixtures.FakeRideApiClient([response, response]);
+    final api = RideApi(client);
+    final session = RideSessionController(api);
+    await session.join('ABCD-1234', 'Leader');
+    final channel = _ControllableChannel();
+    final applied = <List<RiderMarkerState>>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LiveNavigationScreen(
+          route: _route,
+          sessionController: session,
+          rideApi: api,
+          channelFactory: ({required rideId, required memberId}) => channel,
+          navigationService: _ActiveNavigationService(),
+          permissionService: LocationPermissionService(_GrantedPermissions()),
+          publisherFactory: ({
+            required rideId,
+            required memberId,
+            required channel,
+            required snapshots,
+          }) => _RecordingPublisher(<String>[], channel),
+          groupControllerFactory:
+              ({
+                required myMemberId,
+                required members,
+                required snapshots,
+                required remoteStates,
+                required connectionStates,
+              }) => _RecordingGroupController(
+                myMemberId: myMemberId,
+                members: members,
+                snapshots: snapshots,
+                remoteStates: remoteStates,
+                connectionStates: connectionStates,
+                events: <String>[],
+              ),
+          overlayFactory:
+              ({required map, required render, required myMemberId}) =>
+                  _RecordingOverlay(
+                    map: map,
+                    render: render,
+                    myMemberId: myMemberId,
+                    events: <String>[],
+                    appliedStates: applied,
+                  ),
+          navigationHostBuilder: (mapId, onViewCreated) {
+            onViewCreated(GoogleNavigationViewController(4));
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    channel.emit(RideChannelConnectionState.subscribed);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 2));
+    final now = DateTime.now().toUtc();
+    channel.statesController.add(
+      LiveRiderState(
+        memberId: 'member-2',
+        latitude: 12.97,
+        longitude: 77.59,
+        routeProgressM: 2,
+        navigationState: 'onRoute',
+        routeVersion: 1,
+        recordedAt: now,
+      ),
+    );
+    channel.statesController.add(
+      LiveRiderState(
+        memberId: 'member-1',
+        latitude: 12.97,
+        longitude: 77.59,
+        routeProgressM: 2,
+        navigationState: 'onRoute',
+        routeVersion: 1,
+        recordedAt: now,
+      ),
+    );
+    channel.statesController.add(
+      LiveRiderState(
+        memberId: 'unknown',
+        latitude: 12.97,
+        longitude: 77.59,
+        routeProgressM: 2,
+        navigationState: 'onRoute',
+        routeVersion: 1,
+        recordedAt: now,
+      ),
+    );
+    await tester.pump();
+    expect(
+      applied.expand((states) => states).map((state) => state.memberId),
+      contains('member-2'),
+    );
+    expect(
+      applied.expand((states) => states).map((state) => state.memberId),
+      isNot(contains('member-1')),
+    );
+    expect(
+      applied.expand((states) => states).map((state) => state.memberId),
+      isNot(contains('unknown')),
+    );
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('didUpdate replaces authoritative members and snapshots', (
+    tester,
+  ) async {
+    final members = ValueNotifier<List<RideMember>>([
+      RideMember.fromJson(ride_fixtures.memberJson),
+    ]);
+    final events = <String>[];
+    final channel = _ControllableChannel();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ValueListenableBuilder<List<RideMember>>(
+          valueListenable: members,
+          builder: (context, currentMembers, _) => LiveNavigationScreen(
+            route: _route,
+            rideId: 'ride-1',
+            currentMemberId: 'member-1',
+            members: currentMembers,
+            channelFactory: ({required rideId, required memberId}) => channel,
+            publisherFactory: ({
+              required rideId,
+              required memberId,
+              required channel,
+              required snapshots,
+            }) => _RecordingPublisher(events, channel),
+            groupControllerFactory:
+                ({
+                  required myMemberId,
+                  required members,
+                  required snapshots,
+                  required remoteStates,
+                  required connectionStates,
+                }) => _RecordingGroupController(
+                  myMemberId: myMemberId,
+                  members: members,
+                  snapshots: snapshots,
+                  remoteStates: remoteStates,
+                  connectionStates: connectionStates,
+                  events: events,
+                ),
+            navigationService: _ActiveNavigationService(),
+            permissionService: LocationPermissionService(_GrantedPermissions()),
+            navigationHostBuilder: (mapId, onViewCreated) {
+              onViewCreated(GoogleNavigationViewController(5));
+              return const SizedBox();
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    channel.emit(RideChannelConnectionState.subscribed);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 2));
+    final replaceCount = events
+        .where((event) => event == 'group.replace')
+        .length;
+    members.value = [
+      RideMember.fromJson(ride_fixtures.memberJson),
+      RideMember.fromJson({
+        ...ride_fixtures.memberJson,
+        'id': 'member-2',
+        'userId': 'user-2',
+        'displayName': 'Rider 2',
+        'role': 'member',
+      }),
+    ];
+    await tester.pump();
+    expect(
+      events.where((event) => event == 'group.replace').length,
+      greaterThan(replaceCount),
+    );
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
   });
 
   testWidgets('terms failure offers a clear action to reopen the dialog', (

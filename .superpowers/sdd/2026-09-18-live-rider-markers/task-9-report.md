@@ -30,15 +30,19 @@
 
 ## TDD and verification
 
-- Added a widget regression test proving waiting rides never invoke the channel
-  factory, plus an active-session state contract test.
+- Added deterministic widget lifecycle coverage for active-to-loading teardown,
+  ended-state suppression, asynchronous initial subscription, serialized later
+  subscriptions, waiting rides, compact channel errors, remote-only map
+  markers, and authoritative `didUpdate` replacement. The tests use
+  controllable channel events and recording publisher, group, and overlay
+  factories.
 - RED was verified by temporarily removing the active status gate: the waiting
   test invoked the channel factory and failed with `StateError`. Restoring the
   gate produced GREEN.
 - RED was also verified by removing the initial subscribed gate: the active
   test observed an early state refresh before subscription. Restoring the gate
   produced GREEN.
-- `flutter test test/navigation/live_navigation_screen_test.dart test/rides/live_session_test.dart` passed.
+- `flutter test test/navigation/live_navigation_screen_test.dart test/rides/live_session_test.dart` passed: 15 tests.
 - `flutter analyze` passed with no issues.
-- Full `flutter test` passed: 132 tests.
+- Full `flutter test` passed: 136 tests.
 - `git diff --check` passed.

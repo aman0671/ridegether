@@ -9,21 +9,14 @@ abstract interface class LiveStateSnapshotPublisher {
 }
 
 class LiveStatePublisher {
-  factory LiveStatePublisher({
+  LiveStatePublisher({
     required String rideId,
     required String memberId,
     required RealtimeRideChannel channel,
     required LiveStateSnapshotPublisher snapshots,
     PeriodicTimerFactory timerFactory = Timer.periodic,
     DateTime Function()? now,
-  }) => LiveStatePublisher._(
-    rideId,
-    memberId,
-    channel,
-    snapshots,
-    timerFactory,
-    now,
-  );
+  }) : this._(rideId, memberId, channel, snapshots, timerFactory, now);
 
   LiveStatePublisher._(
     this.rideId,

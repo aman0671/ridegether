@@ -531,8 +531,6 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
           } catch (error) {
             debugPrint('Live rider publisher dispose failed: $error');
           }
-          await connections?.cancel();
-          await groupMessages?.cancel();
           try {
             await channel?.dispose();
           } catch (error) {
@@ -543,7 +541,9 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
           } catch (error) {
             debugPrint('Live rider controller dispose failed: $error');
           }
-          await markers?.cancel();
+          unawaited(connections?.cancel());
+          unawaited(groupMessages?.cancel());
+          unawaited(markers?.cancel());
           try {
             await overlay?.clear();
           } catch (error) {

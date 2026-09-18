@@ -218,8 +218,11 @@ class SupabaseRealtimeRideChannel implements RealtimeRideChannel {
     final adapter = _adapter;
     _adapter = null;
     if (adapter != null) await adapter.dispose();
-    await _states.close();
-    await _connectionStates.close();
+    // Closing a broadcast controller waits for every listener to cancel. The
+    // screen disposes its channel before its group controller, so awaiting
+    // these closes here would deadlock that ordered teardown.
+    unawaited(_states.close());
+    unawaited(_connectionStates.close());
   }
 }
 
