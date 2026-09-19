@@ -57,6 +57,10 @@ typedef NavigationHostBuilder = Widget Function(
   ValueChanged<GoogleNavigationViewController> onViewCreated,
 );
 
+typedef LiveAuthStateStreamFactory = Stream<AuthState> Function();
+
+typedef LiveAvatarSessionCacheClearer = void Function();
+
 class LiveNavigationScreen extends StatefulWidget {
   const LiveNavigationScreen({
     super.key,
@@ -74,6 +78,8 @@ class LiveNavigationScreen extends StatefulWidget {
     this.rideApi,
     this.supabaseClient,
     this.avatarRepository,
+    this.authStateStreamFactory,
+    this.avatarSessionCacheClearer,
     this.channelFactory,
     this.publisherFactory,
     this.groupControllerFactory,
@@ -94,6 +100,8 @@ class LiveNavigationScreen extends StatefulWidget {
   final RideApi? rideApi;
   final SupabaseClient? supabaseClient;
   final RiderAvatarRepository? avatarRepository;
+  final LiveAuthStateStreamFactory? authStateStreamFactory;
+  final LiveAvatarSessionCacheClearer? avatarSessionCacheClearer;
   final LiveChannelFactory? channelFactory;
   final LivePublisherFactory? publisherFactory;
   final LiveGroupControllerFactory? groupControllerFactory;
@@ -129,10 +137,23 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   bool _restarting = false;
   bool _groupReady = false;
   bool _disposed = false;
+  bool _signedOut = false;
+  bool _authRecoveryPending = false;
+  int _authGeneration = 0;
+  StreamSubscription<AuthState>? _authSubscription;
 
   @override
   void initState() {
     super.initState();
+    final authStates =
+        widget.authStateStreamFactory?.call() ??
+        widget.supabaseClient?.auth.onAuthStateChange;
+    _authSubscription = authStates?.listen(
+      _handleAuthState,
+      onError: (Object error, StackTrace stackTrace) {
+        debugPrint('Live rider auth stream failed: $error');
+      },
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         unawaited(_start());
@@ -195,11 +216,53 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   }
 
   bool get _groupIsConfigured {
+    if (_signedOut || _authRecoveryPending) return false;
     final session = widget.sessionController;
     if (session != null) {
       return session.state.status == RideSessionStatus.activeRide;
     }
     return widget.rideId != null && widget.currentMemberId != null;
+  }
+
+  void _handleAuthState(AuthState state) {
+    if (_disposed) return;
+    if (state.event == AuthChangeEvent.signedOut) {
+      _signedOut = true;
+      _authRecoveryPending = false;
+      _authGeneration++;
+      unawaited(_stopGroupLifecycle());
+      return;
+    }
+    if (state.event == AuthChangeEvent.signedIn && _signedOut) {
+      final generation = ++_authGeneration;
+      _authRecoveryPending = true;
+      unawaited(_restartAfterSignIn(generation));
+    }
+  }
+
+  Future<void> _restartAfterSignIn(int generation) async {
+    await _stopGroupLifecycle();
+    final session = widget.sessionController;
+    if (session == null || _disposed || generation != _authGeneration) return;
+    try {
+      await session.refresh();
+    } catch (error) {
+      debugPrint('Live rider sign-in refresh failed: $error');
+      return;
+    }
+    if (_disposed || generation != _authGeneration) return;
+    final state = session.state;
+    final authorized =
+        state.status == RideSessionStatus.activeRide &&
+        state.ride != null &&
+        state.myMemberId != null;
+    if (!authorized) {
+      _authRecoveryPending = false;
+      return;
+    }
+    _signedOut = false;
+    _authRecoveryPending = false;
+    await _startGroupLifecycle();
   }
 
   ({
@@ -512,6 +575,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   }
 
   Future<void> _disposeResourcesInternal() async {
+    await _authSubscription?.cancel();
+    _authSubscription = null;
     await _stopGroupLifecycle();
     await _subscription?.cancel();
     try {
@@ -522,12 +587,12 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   }
 
   Future<void> _stopGroupLifecycle() {
-    final pending = _groupTeardownFuture;
-    if (pending != null) return pending;
     _groupGeneration++;
     _groupReady = false;
     _groupStartFuture = null;
     _recoveryTail = null;
+    final pending = _groupTeardownFuture;
+    if (pending != null) return pending;
     final publisher = _publisher;
     final channel = _channel;
     final groupController = _groupController;
@@ -571,7 +636,12 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
           } catch (error) {
             debugPrint('Live rider overlay clear failed: $error');
           }
-          widget.avatarRepository?.clearSessionCache();
+          final clearAvatarSessionCache = widget.avatarSessionCacheClearer;
+          if (clearAvatarSessionCache != null) {
+            clearAvatarSessionCache();
+          } else {
+            widget.avatarRepository?.clearSessionCache();
+          }
         }().whenComplete(() {
           if (identical(_groupTeardownFuture, teardown)) {
             _groupTeardownFuture = null;

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_navigation_flutter/google_navigation_flutter.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:ridegether_v2/features/navigation/application/location_permission_service.dart';
 import 'package:ridegether_v2/features/navigation/application/navigation_service.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_location.dart';
@@ -249,6 +250,16 @@ Timer _oneShotTimer(Duration duration, void Function(Timer timer) callback) {
   return timer;
 }
 
+Future<void> _pumpUntil(WidgetTester tester, bool Function() condition) async {
+  await tester.runAsync(() async {
+    for (var attempt = 0; attempt < 100 && !condition(); attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+  });
+  await tester.pump();
+  expect(condition(), isTrue);
+}
+
 class _ActiveNavigationService implements NavigationService {
   final locations = StreamController<NavigationLocation>.broadcast();
   final statuses = StreamController<NavigationStatus>.broadcast();
@@ -352,6 +363,239 @@ const _route = CanonicalRoute(
 );
 
 void main() {
+  testWidgets(
+    'signed out tears down in order and blocks rebuilds and late recovery',
+    (tester) async {
+      final response = <String, dynamic>{
+        'ride': {...ride_fixtures.rideJson, 'status': 'active'},
+        'activeRoute': ride_fixtures.canonicalRouteJson,
+        'members': [ride_fixtures.memberJson],
+        'locations': const [],
+        'myMemberId': 'member-1',
+      };
+      final client = _QueuedRefreshClient(response);
+      final api = RideApi(client);
+      final session = RideSessionController(api);
+      await session.join('ABCD-1234', 'Leader');
+      final auth = StreamController<AuthState>.broadcast();
+      final events = <String>[];
+      final channels = <_ControllableChannel>[];
+      final rebuild = ValueNotifier(0);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ListenableBuilder(
+            listenable: rebuild,
+            builder: (context, _) => LiveNavigationScreen(
+              route: _route,
+              sessionController: session,
+              rideApi: api,
+              authStateStreamFactory: () => auth.stream,
+              avatarSessionCacheClearer: () => events.add('cache.clear'),
+              channelFactory: ({required rideId, required memberId}) {
+                final channel = _ControllableChannel(lifecycleEvents: events);
+                channels.add(channel);
+                return channel;
+              },
+              publisherFactory: ({
+                required rideId,
+                required memberId,
+                required channel,
+                required snapshots,
+              }) => _RecordingPublisher(events, channel),
+              groupControllerFactory:
+                  ({
+                    required myMemberId,
+                    required members,
+                    required snapshots,
+                    required remoteStates,
+                    required connectionStates,
+                  }) => _RecordingGroupController(
+                    myMemberId: myMemberId,
+                    members: members,
+                    snapshots: snapshots,
+                    remoteStates: remoteStates,
+                    connectionStates: connectionStates,
+                    events: events,
+                  ),
+              overlayFactory:
+                  ({required map, required render, required myMemberId}) =>
+                      _RecordingOverlay(
+                        map: map,
+                        render: render,
+                        myMemberId: myMemberId,
+                        events: events,
+                      ),
+              navigationService: _ActiveNavigationService(),
+              permissionService: LocationPermissionService(
+                _GrantedPermissions(),
+              ),
+              navigationHostBuilder: (mapId, onViewCreated) {
+                onViewCreated(GoogleNavigationViewController(20));
+                return const SizedBox(key: ValueKey('navigation-map'));
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await _pumpUntil(tester, () => channels.length == 1);
+      channels.single.emit(RideChannelConnectionState.subscribed);
+      await _pumpUntil(tester, () => events.contains('publisher.start'));
+      channels.single.emit(RideChannelConnectionState.subscribed);
+      await _pumpUntil(tester, () => client.refreshes.length == 1);
+
+      auth.add(const AuthState(AuthChangeEvent.signedOut, null));
+      await _pumpUntil(tester, () => events.contains('cache.clear'));
+
+      expect(
+        events,
+        containsAllInOrder([
+          'publisher.dispose',
+          'channel.dispose',
+          'group.dispose',
+          'overlay.clear',
+          'cache.clear',
+        ]),
+      );
+      expect(events, isNot(contains('publisher.resume')));
+      expect(find.byKey(const ValueKey('navigation-map')), findsOneWidget);
+      final starts = events.where((event) => event == 'publisher.start').length;
+
+      rebuild.value++;
+      await tester.pump();
+      expect(channels, hasLength(1));
+      expect(
+        events.where((event) => event == 'publisher.start'),
+        hasLength(starts),
+      );
+
+      client.refreshes.single.complete(response);
+      for (var attempt = 0; attempt < 10; attempt++) {
+        await tester.pump(const Duration(milliseconds: 1));
+      }
+      rebuild.value++;
+      await tester.pump();
+      expect(
+        events.where((event) => event == 'publisher.start').length,
+        starts,
+      );
+      expect(channels, hasLength(1));
+      expect(events, isNot(contains('publisher.resume')));
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      await auth.close();
+    },
+  );
+
+  testWidgets(
+    'signed in after revocation stays stopped when refresh rejects membership',
+    (tester) async {
+      final response = <String, dynamic>{
+        'ride': {...ride_fixtures.rideJson, 'status': 'active'},
+        'activeRoute': ride_fixtures.canonicalRouteJson,
+        'members': [ride_fixtures.memberJson],
+        'locations': const [],
+        'myMemberId': 'member-1',
+      };
+      final client = ride_fixtures.FakeRideApiClient([
+        response,
+        response,
+        {'error': 'not_a_member'},
+      ]);
+      final api = RideApi(client);
+      final session = RideSessionController(api);
+      await session.join('ABCD-1234', 'Leader');
+      final auth = StreamController<AuthState>.broadcast();
+      final channels = <_ControllableChannel>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ListenableBuilder(
+            listenable: session,
+            builder: (context, _) => LiveNavigationScreen(
+              route: _route,
+              sessionController: session,
+              rideApi: api,
+              authStateStreamFactory: () => auth.stream,
+              channelFactory: ({required rideId, required memberId}) {
+                final channel = _ControllableChannel();
+                channels.add(channel);
+                return channel;
+              },
+              navigationService: _ActiveNavigationService(),
+              permissionService: LocationPermissionService(
+                _GrantedPermissions(),
+              ),
+              navigationHostBuilder: (mapId, onViewCreated) {
+                onViewCreated(GoogleNavigationViewController(21));
+                return const SizedBox(key: ValueKey('navigation-map'));
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await _pumpUntil(tester, () => channels.length == 1);
+      channels.single.emit(RideChannelConnectionState.subscribed);
+      await _pumpUntil(
+        tester,
+        () =>
+            client.bodies.where((body) => body['action'] == 'state').length ==
+            1,
+      );
+
+      auth.add(const AuthState(AuthChangeEvent.signedOut, null));
+      await _pumpUntil(
+        tester,
+        () => channels.single.events.contains('channel.dispose'),
+      );
+      auth.add(const AuthState(AuthChangeEvent.signedIn, null));
+      await _pumpUntil(
+        tester,
+        () => session.state.status == RideSessionStatus.ended,
+      );
+
+      expect(session.state.status, RideSessionStatus.ended);
+      expect(
+        client.bodies.where((body) => body['action'] == 'state'),
+        hasLength(2),
+      );
+      expect(channels, hasLength(1));
+      expect(find.byKey(const ValueKey('navigation-map')), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      await auth.close();
+    },
+  );
+
+  testWidgets(
+    'auth listener is cancelled when the navigation screen is disposed',
+    (tester) async {
+      final auth = StreamController<AuthState>.broadcast();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LiveNavigationScreen(
+            route: _route,
+            authStateStreamFactory: () => auth.stream,
+            navigationService: _TermsRequiredNavigationService(),
+            permissionService: LocationPermissionService(_GrantedPermissions()),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(auth.hasListener, isTrue);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      expect(auth.hasListener, isFalse);
+      auth.add(const AuthState(AuthChangeEvent.signedOut, null));
+      auth.add(const AuthState(AuthChangeEvent.signedIn, null));
+      await tester.pump();
+      await auth.close();
+    },
+  );
+
   testWidgets('loading transition tears down group resources in order', (
     tester,
   ) async {

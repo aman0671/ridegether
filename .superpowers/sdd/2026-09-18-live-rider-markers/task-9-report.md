@@ -17,6 +17,14 @@
   navigation remains visible.
 - Teardown is guarded against async races and runs publisher, channel, group
   controller, overlay, avatar-session cache, and navigation cleanup in order.
+- `LiveNavigationScreen` observes Supabase auth changes through a fakeable
+  stream seam. A `signedOut` event immediately blocks sharing restarts,
+  invalidates queued recovery work, and tears down publisher, channel, group,
+  overlay, and avatar cache while navigation remains mounted.
+- A later `signedIn` event keeps sharing blocked until an authoritative session
+  refresh confirms both an active ride and current membership. Revoked
+  membership and refresh failures remain stopped.
+- Widget disposal cancels the auth listener, and late auth events are ignored.
 - Active sharing now stops as soon as the session enters loading, waiting,
   error, or ended state. It can restart after a later active transition.
 - Startup waits for the channel's asynchronous `subscribed` event. Every later
@@ -49,7 +57,14 @@
 - RED was verified by releasing an old blocked recovery after replacing an
   inactive session with a fresh active lifecycle; stale work disposed the new
   channel. Enqueue-generation guards now make stale recovery a no-op.
-- `flutter test test/navigation/live_navigation_screen_test.dart test/rides/live_session_test.dart` passed: 16 tests.
+- RED was verified for logout handling by temporarily removing the auth
+  sharing gate. A parent rebuild then created a second realtime channel after
+  logout (expected one, observed two). Restoring the gate made the controlled
+  logout test GREEN.
+- Added logout-specific widget coverage for ordered teardown, mounted
+  navigation, rebuild suppression, stale recovery suppression, authoritative
+  sign-in revocation, and auth-listener cancellation.
+- `flutter test test/navigation/live_navigation_screen_test.dart` passed: 13 tests.
 - `flutter analyze` passed with no issues.
-- Full `flutter test` passed: 137 tests.
+- Full `flutter test` passed: 140 tests.
 - `git diff --check` passed.
