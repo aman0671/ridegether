@@ -70,16 +70,21 @@ The locally signed release build number 7 completed on 2026-09-17. Each artifact
 
 Use the SHA-256 recorded above to verify the arm64 test artifact.
 
-No phone or Android emulator is currently connected, so the two-device physical
-acceptance remains outstanding. On two authorized devices, including the Galaxy
-Tab S9 FE+ for guidance, verify both waiting-room members; only the other rider
-appearing on each active map within five seconds; photo and initials markers;
-movement without duplicates; delayed/stale states under network loss; snapshot
-recovery after reconnect; marker removal on leave/end; and unaffected
-turn-by-turn guidance. Record device models, Android versions, and observed
-latency after that run. Confirm the Google Android key restriction uses the
-exact package `app.ridegether.mobile`; the earlier supplied summary contained
-the typo `app.ridgether.mobile`.
+An initial physical two-device smoke passed on 2026-09-19 using the same arm64
+build on a Samsung Galaxy Tab S9 FE+ (`SM-X610`, Android 15/API 35) and a Xiaomi
+`23122PCD1I` (Android 15/API 35). The phone created the ride, the tablet joined,
+and the user confirmed the live ride worked correctly on both devices. ADB logs
+showed successful Navigation SDK, map, sensor, foreground-notification, audio,
+and TTS startup with no fatal exception on either device. The phone logged a
+caught `ViewNotFoundException` while clearing an overlay after its map view was
+already removed; cleanup continued and the user observed no failure.
+
+Complete the remaining resilience acceptance before wider rollout: verify photo
+and initials markers; movement without duplicates; delayed/stale states under
+network loss; snapshot recovery after reconnect; and marker removal on
+leave/end. Confirm the Google Android key restriction uses the exact package
+`app.ridegether.mobile`; the earlier supplied summary contained the typo
+`app.ridgether.mobile`.
 
 ## Release limitation
 
