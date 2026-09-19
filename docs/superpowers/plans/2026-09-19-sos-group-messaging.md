@@ -1,6 +1,6 @@
-# SOS, Break, and Quick Messages Implementation Plan
+# SOS and Group Messages Implementation Plan
 
-**Goal:** Let any rider send an SOS, request a break, or send a short preset message during an active ride, with immediate group delivery, durable recovery after reconnect, clear acknowledgement, and safe controls that do not interfere with Google navigation.
+**Goal:** Let any rider send an SOS or a group message during an active ride. The single message composer provides break-related presets, other quick presets, and a short custom message, with immediate group delivery and durable recovery after reconnect.
 
 **Architecture:** `ride_events` is the authoritative store. Every action is authenticated and persisted by `ride-api-v2`; a Postgres trigger then broadcasts the created or updated event to the existing private `ride:<rideId>:live` topic. The Flutter client merges realtime events with the events returned by the five-second authoritative state refresh, so missed broadcasts recover without creating duplicates. Location broadcasts remain ephemeral and continue on the same private channel under a separate event name.
 
@@ -9,13 +9,15 @@
 - Android first; keep the domain/backend portable for iOS later.
 - SOS is a group alert, not an emergency-services call.
 - SOS is always visible and requires a two-second press-and-hold.
-- Break is a request with a reason and optional expected duration.
-- Messages are preset phrases in the first release; free-text entry is deferred.
+- Break and message are one feature and use one `Message` button, composer,
+  event type, recent-activity list, and notification channel.
+- The composer contains break-related presets, general quick-message presets,
+  and a custom message field limited to 120 characters.
 - Reduce the normal remote-rider marker from its current 96 x 122 bitmap to a
   72 x 92 bitmap (72 px avatar plus a 20 px name area), then confirm legibility
   on both the phone and tablet.
 - All active riders can create events and acknowledge events from another rider.
-- The event sender or ride leader can resolve an SOS or Break request.
+- The event sender or ride leader can resolve an SOS.
 - Navigation continues unchanged; no event automatically reroutes the group.
 
 ## User experience
@@ -25,8 +27,7 @@
 Keep the current rider count, join code, navigation audio control, and leave/end action. Add:
 
 - a visible red `SOS` button;
-- an `Actions` button that opens a large, glove-friendly bottom sheet;
-- `Break` and `Message` actions in that sheet;
+- a `Message` button that opens a large, glove-friendly composer;
 - `Code` in the same sheet on narrow phone layouts if the footer becomes crowded.
 
 The SOS button opens a confirmation surface with a two-second hold control. Releasing early cancels. Successful submission gives haptic confirmation and leaves an on-screen `SOS sent` state with a `Cancel SOS` action.
@@ -41,30 +42,34 @@ Every other rider sees a persistent red banner containing the sender, event time
 
 An acknowledged SOS remains visible until resolved. If the sender has no recent location, show `Location unavailable` rather than hiding the SOS. Navigation audio mute does not silence SOS alerts; Android notification/silent-mode settings remain authoritative.
 
-### Break requests
+### Unified group messages
 
-The Break sheet offers large reason chips:
-
-- General stop
-- Fuel
-- Restroom
-- Food/water
-- Mechanical issue
-
-It also offers `5 min`, `10 min`, `15 min`, or `Not sure`. Sending creates an amber group banner. Another rider can acknowledge it, and the sender or leader can resolve/cancel it. A Break request never pauses guidance or changes the canonical route automatically.
-
-### Quick messages
-
-The first release uses presets to minimize typing while riding:
+One Message sheet offers large presets to minimize typing while riding:
 
 - Slow down
 - I am stopping
-- Need fuel
-- Need a break
+- Break — 5 minutes
+- Break — 10 minutes
+- Fuel stop
+- Restroom stop
+- Food/water stop
+- Mechanical issue
 - All good
 - Call me when safe
 
-Messages produce a short banner and appear in a compact recent-activity sheet. They do not require resolution. Store only a validated message code in the event payload; Flutter supplies the display text. Custom text can be added later with length limits, moderation, and a stopped-only interaction.
+Below the presets, `Custom message` accepts at most 120 Unicode characters,
+shows a remaining-character count, strips control characters, and disables Send
+for blank input. The keyboard and send action must not cover the navigation exit
+controls. The UI reminds the rider to type only while stopped or let a passenger
+use the phone.
+
+Every message produces a short banner and appears in a compact recent-activity
+sheet. Break-related presets use amber styling and remain visible longer than an
+ordinary message, but they are still messages: they do not require a separate
+acknowledge/resolve lifecycle and never pause guidance or change the route.
+
+The payload contains either a validated preset code or validated custom text,
+never both. Custom text is visible only to active members of that ride.
 
 ## Event model
 
@@ -75,7 +80,7 @@ RideEvent
   id
   rideId
   memberId
-  type: sos | breakRequest | quickMessage
+  type: sos | groupMessage
   status: open | acknowledged | resolved
   payload
   latitude/longitude/accuracyM (nullable event-time snapshot)
@@ -88,22 +93,26 @@ RideEvent
 Payloads are strictly typed:
 
 - SOS: severity `urgent` for the first release.
-- Break: reason code and optional duration in minutes.
-- Quick message: one allowed message code.
+- Group message: either one allowed preset code or trimmed custom text of 1–120
+  Unicode characters, plus a presentation category of `normal` or `break`.
 
-Reject unknown types, unknown codes, non-finite coordinates, future timestamps, oversized payloads, and events for waiting/ended rides. Use a client-generated UUID as the event ID so retries are idempotent. Allow only one unresolved SOS per member and one unresolved Break request per member.
+Reject unknown types, unknown codes, messages containing control characters,
+non-finite coordinates, future timestamps, oversized payloads, and events for
+waiting/ended rides. Use a client-generated UUID as the event ID so retries are
+idempotent. Allow only one unresolved SOS per member.
 
 ## Database migration
 
 Create one additive migration and a production-safe deploy copy.
 
 - Retain the existing `ride_events` table and its existing type values.
-- Map product `quickMessage` to the existing database type `talk` and `breakRequest` to `break` for compatibility.
+- Map product `groupMessage` to the existing database type `talk`. Preserve the
+  old `break` value for compatibility, but do not create new `break` rows.
 - Add `updated_at`, `acknowledged_at`, `acknowledged_by_member_id`, `resolved_by_member_id`, `latitude`, `longitude`, `accuracy_m`, and `route_version` where absent.
 - Keep `route_progress_m` from the route migration.
 - Add foreign keys for acknowledgement/resolution member IDs.
 - Add an index on `(ride_id, status, created_at desc)`.
-- Add partial unique indexes preventing multiple unresolved SOS and Break rows for one member.
+- Add a partial unique index preventing multiple unresolved SOS rows for one member.
 - Add a trigger that publishes INSERT/UPDATE data with `realtime.send(..., 'ride_event', 'ride:' || ride_id || ':live', true)`.
 - Broadcast only the event record and validated payload. Do not include auth tokens, profile images, or unrelated location history.
 - Keep writes behind the Edge Function; do not add direct client INSERT/UPDATE policies to `ride_events`.
@@ -127,7 +136,7 @@ resolve_event
 3. validate the event UUID, type, and typed payload;
 4. validate an optional current navigation sample or use the member's latest stored location;
 5. insert idempotently and return the authoritative event;
-6. enforce a short cooldown for Break and quick-message spam while never suppressing a valid first SOS.
+6. enforce a short cooldown for group-message spam while never suppressing a valid first SOS.
 
 `acknowledge_event` must require another active member, update only an open event, and return the authoritative row. `resolve_event` must allow only the event sender or ride leader. Repeating either action returns the current row rather than failing.
 
@@ -135,9 +144,9 @@ Fix the current event mapper while adding these actions: the schema currently ha
 
 Return recent events in the normal `state` response:
 
-- all unresolved SOS and Break events;
-- resolved SOS/Break events from a short recent window;
-- the latest 20 quick messages;
+- all unresolved SOS events;
+- resolved SOS events from a short recent window;
+- the latest 50 group messages;
 - deterministic order by `created_at` then `id`.
 
 ## Realtime transport
@@ -158,8 +167,8 @@ Database-triggered broadcast is preferred over a second client send because pers
 Add `RideEventController` to own:
 
 - merging state-response events and realtime updates;
-- open SOS and Break state;
-- recent quick-message history;
+- open SOS state;
+- recent group-message history;
 - create/acknowledge/resolve loading states;
 - event deduplication and ordering;
 - short-lived foreground banners;
@@ -180,18 +189,98 @@ short name remains readable at normal navigation zoom on both target devices.
 Foreground behavior:
 
 - SOS: persistent in-app banner, vibration, and alert tone.
-- Break: amber banner, vibration, and brief tone.
-- Quick message: short banner and light haptic feedback.
+- Break-category message: amber banner, vibration, and brief tone.
+- Other group message: short banner and light haptic feedback.
 
 Background or locked-device behavior:
 
 - add `POST_NOTIFICATIONS` and request it in context when the rider starts or joins an active ride;
 - create a high-importance `Ride emergencies` channel for SOS;
-- create a default-importance `Ride updates` channel for Break and quick messages;
+- create a default-importance `Ride updates` channel for all group messages;
 - open the active ride when the notification is tapped;
 - do not use a full-screen intent and do not bypass the user's silent/Do Not Disturb settings.
 
 Local notifications work while the active navigation process and realtime connection remain alive. Reliable delivery after the process is killed requires push delivery (FCM/APNs). Treat that as a release gate for describing SOS as available when the app is closed; until then, label it as an active-ride group alert.
+
+## Seven-rider operating-cost model
+
+Pricing checked on 2026-09-19. This baseline assumes one active ride lasting one
+hour, seven connected riders, a 2.5-second position broadcast, a 12-second
+location snapshot, a five-second state refresh, and one normal Navigation SDK
+destination request per rider.
+
+### Supabase usage per group ride-hour
+
+- Position sends: `7 × 3,600 / 2.5 = 10,080` broadcasts.
+- Supabase counts one sent message plus one per receiver. With six receivers,
+  each position broadcast counts as seven messages: `70,560` Realtime messages.
+- Location snapshots: `7 × 3,600 / 12 = 2,100` Edge Function calls.
+- State refreshes: `7 × 3,600 / 5 = 5,040` Edge Function calls.
+- Total Edge Function invocations: approximately `7,140` per ride-hour, plus a
+  small number of create/join/start/message calls.
+- Peak Realtime connections: seven.
+
+Current Supabase quotas and overage rates:
+
+| Plan | Included Realtime | Included Edge calls | Approx. included 7-rider ride-hours |
+|---|---:|---:|---:|
+| Free | 2 million/month | 500,000/month | 28 hours, limited by Realtime |
+| Pro | 5 million/month | 2 million/month | 70 hours, limited by Realtime |
+
+Pro starts at USD 25/month for one Micro project after its compute credit.
+Realtime overage is sold in one-million-message packages at USD 2.50, so each
+package covers about 14 additional seven-rider ride-hours. Edge overage is USD 2
+per one-million-invocation package and is not the first constraint at this size.
+
+Example monthly backend totals, before tax:
+
+| One-hour rides/month | Realtime messages | Edge invocations | Expected Supabase cost |
+|---:|---:|---:|---:|
+| 10 | 705,600 | 71,400 | USD 0 on Free |
+| 25 | 1,764,000 | 178,500 | USD 0 on Free |
+| 70 | 4,939,200 | 499,800 | USD 25 on Pro |
+| 100 | 7,056,000 | 714,000 | About USD 32.50 on Pro |
+
+Free projects that consistently exceed quota can be restricted rather than
+silently charging overage, so production should move to Pro before the Free
+Realtime allowance is routinely approached.
+
+### Google Maps Platform
+
+Google bills Navigation SDK when `setDestinations` is called, per destination,
+not per hour. A normal seven-rider ride therefore creates seven Navigation
+Request events. For an India-eligible billing account, the current free cap is
+7,000 Navigation Requests/month, followed by USD 8 per 1,000. That is roughly
+1,000 seven-rider ride starts inside the monthly free cap and USD 0.056 per
+seven-rider ride above it. A navigation restart or an off-route rejoin can call
+`setDestinations` again and adds another billable request.
+
+Creating one ride normally adds one Routes Compute Routes request and two Place
+Details requests. The India free caps (70,000 Routes Essentials and 35,000 Place
+Details Pro events) are much higher than the expected early usage. Completed
+Autocomplete sessions use the no-charge Autocomplete Session Usage SKU; an
+abandoned search can create chargeable Autocomplete requests.
+
+Official pricing references:
+
+- https://supabase.com/docs/guides/platform/manage-your-usage/realtime-messages
+- https://supabase.com/docs/guides/platform/billing-on-supabase
+- https://supabase.com/pricing
+- https://developers.google.com/maps/billing-and-pricing/pricing-india
+- https://developers.google.com/maps/billing-and-pricing/sku-details
+- https://developers.google.com/maps/documentation/places/web-service/session-pricing
+
+### Cost controls to implement or measure
+
+- Change the five-second full-state poll to reconnect-driven refresh plus a
+  slower safety poll after event recovery is proven. Moving it to 30 seconds
+  reduces Edge calls from about 7,140 to 2,940 per ride-hour.
+- Measure whether a five-second adaptive position interval remains visually
+  smooth with existing marker interpolation. It would halve Realtime usage to
+  about 35,280 messages per seven-rider ride-hour.
+- Record Navigation SDK destination-request counts so unexpected restarts or
+  repeated rejoin cycles cannot create silent Google billing growth.
+- Add monthly quota alerts in Supabase and Google Cloud before public testing.
 
 ## Implementation tasks
 
@@ -225,7 +314,7 @@ Local notifications work while the active navigation process and realtime connec
 
 - Add `RideEventController` and focused unit tests.
 - Add the always-visible SOS action and two-second hold component.
-- Add the Break and Message bottom sheets.
+- Add one Message sheet containing presets and the 120-character custom field.
 - Add banners, recent activity, loading/error states, and accessible semantics.
 
 ### Task 6: SOS marker state
@@ -249,7 +338,8 @@ Local notifications work while the active navigation process and realtime connec
 - Install the same build on the Galaxy tablet and Android phone.
 - Exercise both directions: phone SOS to tablet and tablet SOS to phone.
 - Verify hold cancellation, one unresolved SOS, acknowledge, resolve, reconnect recovery, and stale/missing location handling.
-- Verify every Break reason/duration and every message preset.
+- Verify every preset, a custom message, the 120-character boundary, blank
+  rejection, control-character rejection, and rate limiting.
 - Compare the 72 x 92 rider marker on the phone and tablet at normal navigation
   zoom; confirm the photo/initials and short name are readable without covering
   the route.
@@ -267,8 +357,9 @@ Local notifications work while the active navigation process and realtime connec
 5. The remote rider marker remains visibly flagged until resolution.
 6. Normal rider markers render at 72 x 92, remain readable, and cover less of
    the route on both target devices; SOS styling does not enlarge them.
-7. Any active rider can send and cancel a Break request with reason and duration.
-8. Preset messages arrive once, appear in recent activity, and do not require resolution.
+7. Any active rider can send a break-related preset, a general preset, or a
+   custom message of up to 120 characters from one Message composer.
+8. Group messages arrive once, appear in recent activity, and do not require resolution.
 9. Missed realtime messages recover through state refresh without duplication.
 10. Alerts never stop or restart Google navigation and do not change the canonical route.
 11. Leave, end, logout, or loss of membership removes event UI and channel access.
@@ -277,9 +368,9 @@ Local notifications work while the active navigation process and realtime connec
 
 ## Deferred work
 
-- Custom free-text chat.
 - Voice chat or voice-message recording.
-- Automatic route changes or group diversion after SOS/Break.
+- Message attachments, reactions, and conversation threads.
+- Automatic route changes or group diversion after an SOS or break-related message.
 - Automatic calls to emergency services.
 - Emergency contact calling before phone numbers and consent are designed.
 - Guaranteed closed-app delivery until FCM/APNs device registration and push sending are implemented.
