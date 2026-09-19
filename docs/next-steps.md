@@ -1,34 +1,30 @@
 # RideGether V2 — Next steps
 
-The live Supabase backend, Android Stage 2 navigation implementation, and locally signed release APKs are complete. See [android-live-progress.md](android-live-progress.md) for verification evidence.
+The live Supabase backend, Android navigation, route selection, and live remote-rider markers are running on the Galaxy tablet and Android phone. See [android-live-progress.md](android-live-progress.md) for build and verification evidence.
 
-## 1. Verify the Android key restriction
+## 1. Add SOS, Break, and quick messages
 
-In Google Cloud, confirm the Android key uses the exact package `app.ridegether.mobile` and debug SHA-1 `BB:D2:B1:9F:47:32:FE:26:BB:54:DA:42:83:BD:E8:B1:C3:CD:F6:2F`. The earlier setup summary contained `app.ridgether.mobile`, which would reject this APK.
+Implement the vertical slices in [the SOS, Break, and quick messages plan](superpowers/plans/2026-09-19-sos-break-messaging.md). This work uses durable `ride_events` plus the existing private realtime ride channel, adds acknowledgement/resolution flows, and reduces the normal remote-rider marker from 96 x 122 to 72 x 92.
 
-The Android key remains only in the git-ignored `android/app/secrets.properties`. The backend key remains only in the Supabase secret `GOOGLE_WEB_SERVICES_API_KEY`.
+The first message release uses large preset actions while riding. Custom text, voice chat, automatic emergency-service calling, and automatic group rerouting remain deferred.
 
-## 2. Install on a physical Android phone
+## 2. Complete private-realtime production configuration
 
-Most current phones use the ARM64 build. With USB debugging enabled:
+In Supabase Dashboard → Realtime Settings, turn **Allow public access** off. The app already uses a private topic and membership-based policies, but this project setting is still a production gate.
 
-```powershell
-adb install -r .\build\app\outputs\flutter-apk\app-arm64-v8a-release.apk
-```
+## 3. Run resilience and alert testing
 
-When the native terms dialog appears, tap **Got It**. The corrected Android key now authorizes the plugin to initialize navigation. Validate map rendering, GPS guidance, voice prompts, background guidance, and off-route rejoin on a phone.
-
-## 3. Run the two-phone ride test
-
-- Create a ride on the leader phone and join from a second phone.
-- Select a generated route and start the ride.
-- Confirm the waiting rider moves automatically into navigation with the same canonical route.
-- Drive off-route far enough for three consecutive samples over 60 m, then confirm forward rejoin.
-- Confirm rider leave and leader end both close navigation cleanly.
+- Verify delayed/stale marker state and recovery after temporary network loss.
+- Verify leave/end/logout removes remote markers and stops sharing.
+- Verify SOS in both directions, acknowledgement, resolution, missing/stale location, and duplicate suppression.
+- Verify Break reasons/durations and every quick-message preset.
+- Verify foreground, locked-screen, permission-denied, and reconnect alert behavior.
+- Confirm the 72 x 92 marker remains legible without covering the route on both devices.
 
 ## 4. Later work
 
 - Replace debug signing with a private upload keystore before Play Store publication, and add its SHA-1 to the Android key restriction.
-- Stage 3: realtime group markers, presence, and working safety/SOS actions.
+- Add route-progress left-behind alerts and Regroup behavior.
 - Stage 4: route changes, deep links, store hardening, and release automation.
+- Add FCM/APNs before claiming SOS delivery when the app process is closed.
 - iOS: build and test on macOS after the Android flow is accepted.
