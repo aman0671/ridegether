@@ -31,7 +31,7 @@ deferred.
   checks, and a focused clean-up smoke passed seven checks for active-member
   `state`, `set_avatar`, `location`, non-member `not_a_member`, and ride end.
 - Final source checks passed: `flutter analyze` reported no issues,
-  `flutter test` passed 140 tests, and `deno test
+  `flutter test` passed 141 tests, and `deno test
   supabase/functions/ride-api-v2 --allow-env --allow-net` passed 46 tests.
 
 - Reconciled the app with the existing Supabase project without replacing the legacy `ride-api`.
@@ -47,20 +47,21 @@ deferred.
 
 ## Release APKs
 
-The build-16 release completed on 2026-09-19 using
-`scripts/build-android.ps1`. `pubspec.yaml` is `1.0.0+16`; the arm64 split APK
+The build-17 release completed on 2026-09-19 using
+`scripts/build-android.ps1`. `pubspec.yaml` is `1.0.0+17`; the arm64 split APK
 reports package `app.ridegether.mobile`, `versionName=1.0.0`, and
-`versionCode=2016` (Flutter adds the arm64 ABI split prefix). The required
+`versionCode=2017` (Flutter adds the arm64 ABI split prefix). The required
 Navigation SDK R8 rule for
 `com.google.android.libraries.navigation.internal.alt.ax` remains present.
-This APK was rebuilt from source commit `0a4f786` after adding immediate live
-sharing teardown on logout.
+This APK was built from source commit `41a0c85` and adds dynamic route-count
+wording, an all-rider join-code dialog, a Navigation SDK audio mute toggle, and
+smaller remote-rider markers.
 
 - `ridegether_v2/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk` —
-  38,677,930 bytes; SHA-256
-  `EE9F78AD282B867C315B3EABDF968819588A06247C498C0C165F7B24F7205243`
-- `app-armeabi-v7a-release.apk` — 33,189,110 bytes
-- `app-x86_64-release.apk` — 40,698,758 bytes
+  38,678,298 bytes; SHA-256
+  `AD5C9BF14196955AAB44BA1BD8368AD127FB855F64E074E9B0E89C5EF9164190`
+- `app-armeabi-v7a-release.apk` — 33,189,482 bytes
+- `app-x86_64-release.apk` — 40,699,126 bytes
 
 The locally signed release build number 7 completed on 2026-09-17. Each artifact contains package `app.ridegether.mobile`, populated Maps metadata, and signing SHA-1 `BB:D2:B1:9F:47:32:FE:26:BB:54:DA:42:83:BD:E8:B1:C3:CD:F6:2F`. Live APKs are built through `scripts/build-android.ps1`, which validates and embeds the git-ignored live configuration.
 
@@ -71,13 +72,15 @@ The locally signed release build number 7 completed on 2026-09-17. Each artifact
 Use the SHA-256 recorded above to verify the arm64 test artifact.
 
 An initial physical two-device smoke passed on 2026-09-19 using the same arm64
-build on a Samsung Galaxy Tab S9 FE+ (`SM-X610`, Android 15/API 35) and a Xiaomi
-`23122PCD1I` (Android 15/API 35). The phone created the ride, the tablet joined,
-and the user confirmed the live ride worked correctly on both devices. ADB logs
-showed successful Navigation SDK, map, sensor, foreground-notification, audio,
-and TTS startup with no fatal exception on either device. The phone logged a
-caught `ViewNotFoundException` while clearing an overlay after its map view was
-already removed; cleanup continued and the user observed no failure.
+build 16 on a Samsung Galaxy Tab S9 FE+ (`SM-X610`, Android 15/API 35) and a
+Xiaomi `23122PCD1I` (Android 15/API 35). The phone created the ride, the tablet
+joined, and the user confirmed the live ride worked correctly on both devices.
+ADB logs showed successful Navigation SDK, map, sensor,
+foreground-notification, audio, and TTS startup with no fatal exception on
+either device. The phone logged a caught `ViewNotFoundException` while clearing
+an overlay after its map view was already removed; cleanup continued and the
+user observed no failure. Build 17 has passed automated verification but has
+not yet been installed on a physical device.
 
 Complete the remaining resilience acceptance before wider rollout: verify photo
 and initials markers; movement without duplicates; delayed/stale states under
