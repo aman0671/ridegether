@@ -31,7 +31,7 @@ deferred.
   checks, and a focused clean-up smoke passed seven checks for active-member
   `state`, `set_avatar`, `location`, non-member `not_a_member`, and ride end.
 - Final source checks passed: `flutter analyze` reported no issues,
-  `flutter test` passed 137 tests, and `deno test
+  `flutter test` passed 140 tests, and `deno test
   supabase/functions/ride-api-v2 --allow-env --allow-net` passed 46 tests.
 
 - Reconciled the app with the existing Supabase project without replacing the legacy `ride-api`.
@@ -53,10 +53,12 @@ reports package `app.ridegether.mobile`, `versionName=1.0.0`, and
 `versionCode=2016` (Flutter adds the arm64 ABI split prefix). The required
 Navigation SDK R8 rule for
 `com.google.android.libraries.navigation.internal.alt.ax` remains present.
+This APK was rebuilt from source commit `0a4f786` after adding immediate live
+sharing teardown on logout.
 
 - `ridegether_v2/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk` —
   38,677,930 bytes; SHA-256
-  `0F8C2DCB64B85B796AAC802B536246673B9C29ECBB3B326831C3497068F5786A`
+  `EE9F78AD282B867C315B3EABDF968819588A06247C498C0C165F7B24F7205243`
 - `app-armeabi-v7a-release.apk` — 33,189,110 bytes
 - `app-x86_64-release.apk` — 40,698,758 bytes
 
@@ -65,7 +67,8 @@ The locally signed release build number 7 completed on 2026-09-17. Each artifact
 - `app-arm64-v8a-release.apk` — current physical Android phones
 - `app-armeabi-v7a-release.apk` — older 32-bit ARM phones
 - `app-x86_64-release.apk` — x86_64 emulators
-- `SHA256SUMS.txt` — artifact integrity hashes
+
+Use the SHA-256 recorded above to verify the arm64 test artifact.
 
 No phone or Android emulator is currently connected, so the two-device physical
 acceptance remains outstanding. On two authorized devices, including the Galaxy
