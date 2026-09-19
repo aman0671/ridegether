@@ -398,8 +398,9 @@ class _CandidateRouteMapState extends State<_CandidateRouteMap> {
                   vertical: 6,
                 ),
                 child: Text(
-                  '${widget.candidates.length} routes loaded '
-                  '• $_routePointCount points',
+                  widget.candidates.length == 1
+                      ? '1 route available'
+                      : '${widget.candidates.length} routes available',
                 ),
               ),
             ),

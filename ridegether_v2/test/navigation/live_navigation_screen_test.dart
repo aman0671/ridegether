@@ -260,9 +260,11 @@ Future<void> _pumpUntil(WidgetTester tester, bool Function() condition) async {
   expect(condition(), isTrue);
 }
 
-class _ActiveNavigationService implements NavigationService {
+class _ActiveNavigationService
+    implements NavigationService, NavigationAudioController {
   final locations = StreamController<NavigationLocation>.broadcast();
   final statuses = StreamController<NavigationStatus>.broadcast();
+  final mutedValues = <bool>[];
 
   @override
   Stream<NavigationLocation> get snappedLocations => locations.stream;
@@ -297,6 +299,9 @@ class _ActiveNavigationService implements NavigationService {
 
   @override
   Future<void> stopGuidance() async {}
+
+  @override
+  Future<void> setAudioMuted(bool muted) async => mutedValues.add(muted);
 
   @override
   Future<void> dispose() async {
@@ -363,6 +368,45 @@ const _route = CanonicalRoute(
 );
 
 void main() {
+  testWidgets('shows the join code and toggles spoken guidance', (
+    tester,
+  ) async {
+    final navigation = _ActiveNavigationService();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LiveNavigationScreen(
+          route: _route,
+          joinCode: 'ABCD-1234',
+          navigationService: navigation,
+          permissionService: LocationPermissionService(_GrantedPermissions()),
+          navigationHostBuilder: (_, _) => const SizedBox(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('showJoinCodeButton')));
+    await tester.pumpAndSettle();
+    expect(find.text('Join code'), findsOneWidget);
+    expect(find.text('ABCD-1234'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('navigationAudioButton')));
+    await tester.pumpAndSettle();
+    expect(navigation.mutedValues, [true]);
+    expect(find.byIcon(Icons.volume_off), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('navigationAudioButton')));
+    await tester.pumpAndSettle();
+    expect(navigation.mutedValues, [true, false]);
+    expect(find.byIcon(Icons.volume_up), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
   testWidgets(
     'signed out tears down in order and blocks rebuilds and late recovery',
     (tester) async {

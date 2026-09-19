@@ -220,6 +220,17 @@ class NavigationSessionController {
 
   void markArrived() => _setStatus(NavigationStatus.arrived);
 
+  Future<void> setAudioMuted(bool muted) async {
+    if (_disposed) throw StateError('Navigation has already stopped.');
+    final audio = _navigationService is NavigationAudioController
+        ? _navigationService as NavigationAudioController
+        : null;
+    if (audio == null) {
+      throw UnsupportedError('Navigation audio controls are unavailable.');
+    }
+    await audio.setAudioMuted(muted);
+  }
+
   void _setStatus(NavigationStatus status) {
     if (_disposed || _currentStatus == status) return;
     _currentStatus = status;

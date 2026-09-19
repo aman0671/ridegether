@@ -154,6 +154,7 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
                 key: ValueKey(route.version),
                 route: route,
                 mapId: widget.mapId,
+                joinCode: state.ride?.code,
                 riderCount: state.members.length,
                 sessionController: widget.sessionController,
                 rideApi: widget.rideApi,

@@ -22,8 +22,8 @@ String riderInitials(String displayName) {
 
 /// Renders an avatar entirely on-device so remote avatar failures do not block map markers.
 class RiderMarkerRenderer {
-  static const _size = 144.0;
-  static const _labelHeight = 34.0;
+  static const _size = 96.0;
+  static const _labelHeight = 26.0;
   static const _palette = <Color>[
     Color(0xff0b57d0),
     Color(0xff9c27b0),
@@ -59,7 +59,7 @@ class RiderMarkerRenderer {
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
     final center = const Offset(_size / 2, _size / 2);
-    final circle = Rect.fromCircle(center: center, radius: _size / 2 - 6);
+    final circle = Rect.fromCircle(center: center, radius: _size / 2 - 4);
     final color = _palette[_stableHash(state.memberId) % _palette.length];
     canvas.drawCircle(center, _size / 2, Paint()..color = Colors.white);
     canvas.save();
@@ -77,7 +77,7 @@ class RiderMarkerRenderer {
         canvas,
         riderInitials(state.displayName),
         center,
-        44,
+        30,
         Colors.white,
         FontWeight.w700,
       );
@@ -88,14 +88,14 @@ class RiderMarkerRenderer {
       circle.width / 2,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 5
+        ..strokeWidth = 3.5
         ..color = _freshnessColor(state.freshness),
     );
     _paintCenteredText(
       canvas,
       state.displayName.trim().split(RegExp(r'\s+')).firstOrNull ?? '',
-      Offset(center.dx, _size + 16),
-      20,
+      Offset(center.dx, _size + 12),
+      14,
       Colors.black87,
       FontWeight.w600,
     );

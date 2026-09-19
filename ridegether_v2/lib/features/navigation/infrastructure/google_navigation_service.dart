@@ -34,7 +34,8 @@ NavigationLocation googleRoadSnappedNavigationLocation({
   recordedAt: now().toUtc(),
 );
 
-class GoogleNavigationService implements NavigationService {
+class GoogleNavigationService
+    implements NavigationService, NavigationAudioController {
   static const _diagnosticsChannel = MethodChannel(
     'app.ridegether.mobile/navigation_diagnostics',
   );
@@ -354,6 +355,20 @@ class GoogleNavigationService implements NavigationService {
   @override
   Future<void> stopGuidance() async {
     if (_initialized) await google.GoogleMapsNavigator.stopGuidance();
+  }
+
+  @override
+  Future<void> setAudioMuted(bool muted) async {
+    if (!_initialized || _disposed) {
+      throw StateError('Navigation is not ready for audio controls.');
+    }
+    await google.GoogleMapsNavigator.setAudioGuidance(
+      google.NavigationAudioGuidanceSettings(
+        guidanceType: muted
+            ? google.NavigationAudioGuidanceType.silent
+            : google.NavigationAudioGuidanceType.alertsAndGuidance,
+      ),
+    );
   }
 
   @override

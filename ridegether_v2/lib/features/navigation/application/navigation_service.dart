@@ -19,6 +19,10 @@ abstract interface class NavigationService {
   Future<void> dispose();
 }
 
+abstract interface class NavigationAudioController {
+  Future<void> setAudioMuted(bool muted);
+}
+
 enum NavigationErrorCode {
   termsNotAccepted,
   locationUnavailable,

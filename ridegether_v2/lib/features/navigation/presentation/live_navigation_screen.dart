@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:google_navigation_flutter/google_navigation_flutter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -66,6 +66,7 @@ class LiveNavigationScreen extends StatefulWidget {
     super.key,
     required this.route,
     this.mapId,
+    this.joinCode,
     this.riderCount = 1,
     this.navigationService,
     this.permissionService,
@@ -88,6 +89,7 @@ class LiveNavigationScreen extends StatefulWidget {
   });
   final CanonicalRoute route;
   final String? mapId;
+  final String? joinCode;
   final int riderCount;
   final NavigationService? navigationService;
   final LocationPermissionService? permissionService;
@@ -139,6 +141,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   bool _disposed = false;
   bool _signedOut = false;
   bool _authRecoveryPending = false;
+  bool _navigationAudioMuted = false;
+  bool _updatingNavigationAudio = false;
   int _authGeneration = 0;
   StreamSubscription<AuthState>? _authSubscription;
 
@@ -198,6 +202,13 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     }
     try {
       await controller.start();
+      if (_navigationAudioMuted) {
+        try {
+          await controller.setAudioMuted(true);
+        } catch (error) {
+          debugPrint('Navigation audio restore failed: $error');
+        }
+      }
     } catch (error) {
       if (mounted) {
         setState(() {
@@ -538,6 +549,62 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     setState(() => _groupError = message);
   }
 
+  Future<void> _showJoinCode() async {
+    final code = widget.joinCode?.trim();
+    if (code == null || code.isEmpty || !mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Join code'),
+        content: SelectableText(
+          code,
+          textAlign: TextAlign.center,
+          style: Theme.of(dialogContext).textTheme.headlineMedium,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: code));
+              if (!dialogContext.mounted) return;
+              Navigator.pop(dialogContext);
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Join code copied')),
+                );
+              }
+            },
+            child: const Text('Copy'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _toggleNavigationAudio() async {
+    if (_updatingNavigationAudio) return;
+    final controller = _controller;
+    if (controller == null) return;
+    final muted = !_navigationAudioMuted;
+    setState(() => _updatingNavigationAudio = true);
+    try {
+      await controller.setAudioMuted(muted);
+      if (mounted) setState(() => _navigationAudioMuted = muted);
+    } catch (error) {
+      debugPrint('Navigation audio update failed: $error');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not update navigation audio.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _updatingNavigationAudio = false);
+    }
+  }
+
   @override
   void didUpdateWidget(covariant LiveNavigationScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -798,6 +865,27 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
               child: Row(
                 children: [
                   Expanded(child: Text('Riders: ${widget.riderCount}')),
+                  if (widget.joinCode?.trim().isNotEmpty ?? false)
+                    TextButton.icon(
+                      key: const Key('showJoinCodeButton'),
+                      onPressed: _showJoinCode,
+                      icon: const Icon(Icons.key),
+                      label: const Text('Code'),
+                    ),
+                  IconButton(
+                    key: const Key('navigationAudioButton'),
+                    tooltip: _navigationAudioMuted
+                        ? 'Unmute navigation'
+                        : 'Mute navigation',
+                    onPressed: showMap && !_updatingNavigationAudio
+                        ? _toggleNavigationAudio
+                        : null,
+                    icon: Icon(
+                      _navigationAudioMuted
+                          ? Icons.volume_off
+                          : Icons.volume_up,
+                    ),
+                  ),
                   if (widget.rideActions != null) widget.rideActions!,
                 ],
               ),

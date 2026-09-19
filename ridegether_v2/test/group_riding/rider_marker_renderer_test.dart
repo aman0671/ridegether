@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ridegether_v2/features/group_riding/domain/rider_marker_state.dart';
@@ -38,6 +39,18 @@ void main() {
       png!.buffer.asUint8List(0, 8),
       Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10]),
     );
+    final dimensions = await tester.runAsync(() async {
+      final codec = await ui.instantiateImageCodec(png.buffer.asUint8List());
+      try {
+        final frame = await codec.getNextFrame();
+        final result = (frame.image.width, frame.image.height);
+        frame.image.dispose();
+        return result;
+      } finally {
+        codec.dispose();
+      }
+    });
+    expect(dimensions, (96, 122));
   });
 
   testWidgets('renders distinct live delayed and stale marker PNGs', (
