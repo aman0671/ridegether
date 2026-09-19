@@ -1,97 +1,76 @@
 # Android live build progress
 
 Last verified: 2026-09-19
+
 Branch: `feat/live-rider-markers`
-Scope: Android live APK with Stage 2 turn-by-turn navigation, live other-rider
-markers, profile photos, and private Realtime. iOS and safety actions are
-deferred.
 
-## Completed
+Current test artifact: Android build 18
 
-- Applied the tracked additive migration
-  `ridegether_v2/supabase/migrations/20260918000000_live_rider_markers.sql`.
-  Its byte-identical deployment copy,
-  `ridegether_v2/supabase/deploy/live_rider_markers.sql`, was applied to
-  production, where Supabase recorded migration-history ID
-  `20260918185852_live_rider_markers`; the reconstructed baseline was not
-  applied. Read-back confirms `ride_members.avatar_path`, the non-public
-  `ride-avatars` bucket, five Storage policies, and the two `realtime.messages`
-  policies.
-- Repository review confirms the only Realtime channel is
-  `ride:<rideId>:live`, created with `private: true`; no client uses public
-  Realtime topics. The Supabase connector used for this release has no callable
-  operation for the dashboard's Realtime **Allow public access** setting, so
-  the setting could not be checked or changed programmatically. Before any
-  device rollout, an authorized dashboard operator must open RideGether >
-  Realtime Settings and turn **Allow public access** off, then verify private
-  channel joins against the deployed `realtime.messages` RLS policies.
-- Deployed `ride-api-v2` version 4 with JWT verification (function id
+## Current functionality
+
+- Live Supabase create/join/start/end ride flow with private ride channels.
+- Google Places autocomplete, current-location origin, server-side Routes API,
+  map-first alternative-route selection, and embedded turn-by-turn navigation.
+- Other-rider markers with profile photos or initials. The current rider does
+  not receive a duplicate custom marker.
+- Rider marker bitmaps remain 96 x 122 pixels for detail and are registered at
+  2x, producing a 48 x 61 logical-pixel map footprint. SOS emphasis stays
+  inside the same footprint.
+- An always-visible SOS control uses a real two-second press-and-hold. Active
+  SOS events show the sender, available location, acknowledge/resolve actions,
+  map focus, and red emphasis on that rider's marker.
+- One Message action provides break and general presets plus custom messages up
+  to 120 characters. Foreground riders receive an in-app banner, haptic cue,
+  and an alert sound for SOS.
+- Events persist in `ride_events`, arrive through the existing private
+  Realtime channel, and are restored from authoritative ride-state polling.
+
+## Live backend
+
+- Applied the additive `ride_events_v2` production migration from
+  `ridegether_v2/supabase/migrations/20260919000000_ride_events.sql`. It
+  preserves and backfills the existing legacy event rows.
+- Deployed active `ride-api-v2` version 6 with JWT verification (function id
   `14d8172e-9d97-4d5f-a521-684b5e3cc62c`).
-- Authenticated production smoke passed: the repository script passed 18
-  checks, and a focused clean-up smoke passed seven checks for active-member
-  `state`, `set_avatar`, `location`, non-member `not_a_member`, and ride end.
-- Final source checks passed: `flutter analyze` reported no issues,
-  `flutter test` passed 141 tests, and `deno test
-  supabase/functions/ride-api-v2 --allow-env --allow-net` passed 46 tests.
+- The API enforces active membership, SOS idempotency, one unresolved SOS per
+  member, message validation/rate limiting, and acknowledge/resolve permissions.
+- The backend Google key remains only in the Supabase secret
+  `GOOGLE_WEB_SERVICES_API_KEY`.
+- The dashboard-only Supabase Realtime **Allow public access** setting still
+  needs an authorized operator to confirm it is off before production rollout.
 
-- Reconciled the app with the existing Supabase project without replacing the legacy `ride-api`.
-- Applied the additive `android_live_navigation_v2` migration and deployed active Edge Function `ride-api-v2` version 3 with JWT verification.
-- Kept the backend Google key exclusively in the Supabase secret `GOOGLE_WEB_SERVICES_API_KEY`.
-- Verified live Places autocomplete, place details, Routes candidates, canonical route selection, ride start, late join, membership authorization, ride end, and cleanup.
-- Added anonymous-auth bootstrap, recoverable network errors, waiting-room polling, and remote transition into an active ride.
-- Added embedded Google Navigation, location permission handling, first-location startup, canonical route guidance, off-route detection, forward rejoin, and arrival handling.
-- Added a Current location origin, coordinate-based server routing, and a map-first route picker that draws every alternative, selects routes directly from their map lines, and highlights the selected route with origin/destination markers.
-- Navigation uses the supported Flutter plugin initialization path with the corrected Android API-key authorization.
-- Added leader end-ride and rider leave-ride behavior; an ended or revoked session exits navigation.
-- Verified 52 Flutter tests, clean `flutter analyze`, and 34 Deno tests.
+## Verification
 
-## Release APKs
+- `flutter analyze`: no issues.
+- `flutter test`: 147 tests passed.
+- `deno test supabase/functions/ride-api-v2/ride_api_contract_test.ts`: 41 tests
+  passed.
+- `git diff --check`: clean.
+- Build 16 passed a two-device smoke test on a Samsung Galaxy Tab S9 FE+
+  (`SM-X610`, Android 15/API 35) and Xiaomi `23122PCD1I` (Android 15/API 35).
+- Build 18 has automated verification and still needs the SOS, Message, map
+  focus, and smaller-marker flows checked on both physical devices.
 
-The build-17 release completed on 2026-09-19 using
-`scripts/build-android.ps1`. `pubspec.yaml` is `1.0.0+17`; the arm64 split APK
-reports package `app.ridegether.mobile`, `versionName=1.0.0`, and
-`versionCode=2017` (Flutter adds the arm64 ABI split prefix). The required
-Navigation SDK R8 rule for
-`com.google.android.libraries.navigation.internal.alt.ax` remains present.
-This APK was built from source commit `41a0c85` and adds dynamic route-count
-wording, an all-rider join-code dialog, a Navigation SDK audio mute toggle, and
-smaller remote-rider markers.
+## Build 18 APK
 
-- `ridegether_v2/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk` —
-  38,678,298 bytes; SHA-256
-  `AD5C9BF14196955AAB44BA1BD8368AD127FB855F64E074E9B0E89C5EF9164190`
-- `app-armeabi-v7a-release.apk` — 33,189,482 bytes
-- `app-x86_64-release.apk` — 40,699,126 bytes
+`ridegether_v2/pubspec.yaml` is `1.0.0+18`. The universal release APK reports
+package `app.ridegether.mobile`, version name `1.0.0`, and version code `18`.
 
-The locally signed release build number 7 completed on 2026-09-17. Each artifact contains package `app.ridegether.mobile`, populated Maps metadata, and signing SHA-1 `BB:D2:B1:9F:47:32:FE:26:BB:54:DA:42:83:BD:E8:B1:C3:CD:F6:2F`. Live APKs are built through `scripts/build-android.ps1`, which validates and embeds the git-ignored live configuration.
+- `ridegether_v2/build/app/outputs/flutter-apk/app-release.apk`
+- Size: 93,653,240 bytes
+- SHA-256: `EA0D6FBD453CD6B15FD5A100663E9164F642DD2A8736150ACA6E7BC08FD763EB`
 
-- `app-arm64-v8a-release.apk` — current physical Android phones
-- `app-armeabi-v7a-release.apk` — older 32-bit ARM phones
-- `app-x86_64-release.apk` — x86_64 emulators
+No Android device was attached when this artifact was produced, so it has not
+yet been installed.
 
-Use the SHA-256 recorded above to verify the arm64 test artifact.
+## Release limitations
 
-An initial physical two-device smoke passed on 2026-09-19 using the same arm64
-build 16 on a Samsung Galaxy Tab S9 FE+ (`SM-X610`, Android 15/API 35) and a
-Xiaomi `23122PCD1I` (Android 15/API 35). The phone created the ride, the tablet
-joined, and the user confirmed the live ride worked correctly on both devices.
-ADB logs showed successful Navigation SDK, map, sensor,
-foreground-notification, audio, and TTS startup with no fatal exception on
-either device. The phone logged a caught `ViewNotFoundException` while clearing
-an overlay after its map view was already removed; cleanup continued and the
-user observed no failure. Build 17 has passed automated verification but has
-not yet been installed on a physical device.
-
-Complete the remaining resilience acceptance before wider rollout: verify photo
-and initials markers; movement without duplicates; delayed/stale states under
-network loss; snapshot recovery after reconnect; and marker removal on
-leave/end. Confirm the Google Android key restriction uses the exact package
-`app.ridegether.mobile`; the earlier supplied summary contained the typo
-`app.ridgether.mobile`.
-
-## Release limitation
-
-The release build currently uses the debug signing key so it can be installed for internal testing. A Play Store release needs a private upload keystore and its SHA-1 added to the Android Google API key restriction.
-
-Safety actions remain deferred. The app does not show a nonfunctional SOS
-control.
+- The current release build uses the debug signing key for internal testing. A
+  Play release needs a private upload keystore and its certificate fingerprints
+  registered with the restricted Google Android API key.
+- SOS alerts currently cover foreground riders with an active app process.
+  Reliable delivery when the app is killed or the device is locked requires a
+  push-notification service, notification channels, and device validation.
+- Complete the two-device resilience checks for network loss/reconnect,
+  stale-state recovery, marker removal, leave/end, and long ride sessions before
+  wider rollout.

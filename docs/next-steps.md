@@ -7,9 +7,10 @@ remote-rider markers are running on the Galaxy tablet and Android phone. See
 Work proceeds in the following order. Cost optimization is outside this delivery
 sequence and remains documented only in [operating-costs.md](operating-costs.md).
 
-## Step 1 — Add SOS and Message/Break
+## Step 1 — Add SOS and Message/Break (implemented; device validation pending)
 
-Implement [the SOS and group messages plan](superpowers/plans/2026-09-19-sos-group-messaging.md).
+The first implementation of [the SOS and group messages plan](superpowers/plans/2026-09-19-sos-group-messaging.md)
+is complete in build 18.
 
 - Add an always-visible SOS action with a two-second press-and-hold.
 - Deliver SOS to every active rider with sender, latest available location,
@@ -18,17 +19,20 @@ Implement [the SOS and group messages plan](superpowers/plans/2026-09-19-sos-gro
   limited to 120 characters.
 - Persist events in `ride_events` and broadcast changes on the existing private
   ride channel so reconnecting riders recover missed events.
-- Add foreground banners, Android alert channels, notification permission, and
-  locked-screen notifications while the active navigation process is alive.
+- Foreground banners, vibration, and alert sound are implemented for riders who
+  have the active ride open. Reliable killed-app and locked-device delivery
+  still requires push notifications before Play Store release.
 - In Supabase Realtime Settings, turn **Allow public access** off before calling
   the private event channel production-ready.
 - Validate the complete flow in both directions on the phone and tablet.
 
-## Step 2 — Make rider images smaller
+## Step 2 — Make rider images smaller (implemented; device validation pending)
 
-Implement [the smaller rider markers plan](superpowers/plans/2026-09-19-smaller-rider-markers.md).
+[The smaller rider markers plan](superpowers/plans/2026-09-19-smaller-rider-markers.md)
+is implemented in build 18.
 
-- Reduce remote-rider bitmaps from 96 x 122 to 72 x 92.
+- Register the 96 x 122 high-resolution rider bitmap at 2x so it displays at
+  48 x 61 logical pixels, close to Google Maps' compact marker footprint.
 - Scale photos, initials, names, borders, freshness styling, and SOS styling
   together.
 - Keep SOS inside the same footprint instead of enlarging the marker.

@@ -164,6 +164,7 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
                 members: state.members,
                 currentMemberId: state.myMemberId,
                 snapshots: state.locations,
+                events: state.events,
                 rideActions: TextButton(
                   onPressed: state.status == RideSessionStatus.loading
                       ? null

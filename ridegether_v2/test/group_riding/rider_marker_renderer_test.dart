@@ -6,16 +6,19 @@ import 'package:ridegether_v2/features/group_riding/domain/rider_marker_state.da
 import 'package:ridegether_v2/features/group_riding/presentation/rider_marker_renderer.dart';
 
 void main() {
-  RiderMarkerState marker({RiderFreshness freshness = RiderFreshness.live}) =>
-      RiderMarkerState(
-        memberId: 'member-1',
-        displayName: 'Aman Kumar',
-        avatarPath: null,
-        latitude: 12,
-        longitude: 77,
-        recordedAt: DateTime.utc(2026, 9, 18, 12),
-        freshness: freshness,
-      );
+  RiderMarkerState marker({
+    RiderFreshness freshness = RiderFreshness.live,
+    bool isSos = false,
+  }) => RiderMarkerState(
+    memberId: 'member-1',
+    displayName: 'Aman Kumar',
+    avatarPath: null,
+    latitude: 12,
+    longitude: 77,
+    recordedAt: DateTime.utc(2026, 9, 18, 12),
+    freshness: freshness,
+    isSos: isSos,
+  );
 
   test('derives grapheme-safe initials from a display name', () {
     expect(riderInitials('Aman Kumar'), 'AK');
@@ -72,6 +75,38 @@ void main() {
     expect(delayed, isNot(orderedEquals(live)));
     expect(stale, isNot(orderedEquals(live)));
     expect(stale, isNot(orderedEquals(delayed)));
+  });
+
+  testWidgets('renders SOS emphasis inside the existing bitmap footprint', (
+    tester,
+  ) async {
+    final renderer = RiderMarkerRenderer();
+
+    final images = await tester.runAsync(() async {
+      return [
+        await renderer.render(marker(), null),
+        await renderer.render(marker(isSos: true), null),
+      ];
+    });
+
+    expect(
+      images![1].buffer.asUint8List(),
+      isNot(orderedEquals(images[0].buffer.asUint8List())),
+    );
+    final dimensions = await tester.runAsync(() async {
+      final codec = await ui.instantiateImageCodec(
+        images[1].buffer.asUint8List(),
+      );
+      try {
+        final frame = await codec.getNextFrame();
+        final result = (frame.image.width, frame.image.height);
+        frame.image.dispose();
+        return result;
+      } finally {
+        codec.dispose();
+      }
+    });
+    expect(dimensions, (96, 122));
   });
 
   testWidgets('renders a valid locally decoded photo into a PNG marker', (

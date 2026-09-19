@@ -12,7 +12,10 @@ abstract interface class GroupMarkerMap {
   Future<List<Marker>> addMarkers(List<MarkerOptions> options);
   Future<List<Marker>> updateMarkers(List<Marker> markers);
   Future<void> removeMarkers(List<Marker> markers);
-  Future<ImageDescriptor> registerImage(ByteData image);
+  Future<ImageDescriptor> registerImage(
+    ByteData image, {
+    required double imagePixelRatio,
+  });
   Future<void> unregisterImage(ImageDescriptor image);
 }
 
@@ -34,8 +37,10 @@ class GoogleNavigationGroupMarkerMap implements GroupMarkerMap {
       _controller.removeMarkers(markers);
 
   @override
-  Future<ImageDescriptor> registerImage(ByteData image) =>
-      registerBitmapImage(bitmap: image);
+  Future<ImageDescriptor> registerImage(
+    ByteData image, {
+    required double imagePixelRatio,
+  }) => registerBitmapImage(bitmap: image, imagePixelRatio: imagePixelRatio);
 
   @override
   Future<void> unregisterImage(ImageDescriptor image) =>
@@ -55,6 +60,10 @@ class GoogleGroupOverlayController {
 
   static const _animationDuration = Duration(milliseconds: 750);
   static const _animationTick = Duration(milliseconds: 100);
+  // The renderer creates a 2x bitmap. Registering the density keeps the
+  // on-map marker near Google Maps' compact location-sharing footprint while
+  // retaining sharp photos and initials on high-density screens.
+  static const _markerImagePixelRatio = 2.0;
 
   final GroupMarkerMap map;
   final Future<ByteData> Function(RiderMarkerState state) render;
@@ -132,7 +141,10 @@ class GoogleGroupOverlayController {
   Future<void> _add(int revision, RiderMarkerState state) async {
     final bitmap = await render(state);
     if (!_isCurrent(revision)) return;
-    final image = await map.registerImage(bitmap);
+    final image = await map.registerImage(
+      bitmap,
+      imagePixelRatio: _markerImagePixelRatio,
+    );
     if (!_isCurrent(revision)) {
       await map.unregisterImage(image);
       return;
@@ -186,7 +198,10 @@ class GoogleGroupOverlayController {
   ) async {
     final bitmap = await render(state);
     if (!_isCurrent(revision)) return;
-    final image = await map.registerImage(bitmap);
+    final image = await map.registerImage(
+      bitmap,
+      imagePixelRatio: _markerImagePixelRatio,
+    );
     if (!_isCurrent(revision)) {
       await map.unregisterImage(image);
       return;
@@ -256,7 +271,8 @@ class GoogleGroupOverlayController {
       previous == null ||
       previous.displayName != next.displayName ||
       previous.avatarPath != next.avatarPath ||
-      previous.freshness != next.freshness;
+      previous.freshness != next.freshness ||
+      previous.isSos != next.isSos;
 
   Future<void> _startAnimation(
     int revision,

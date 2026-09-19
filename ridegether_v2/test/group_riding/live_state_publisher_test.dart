@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ridegether_v2/features/group_riding/application/live_state_publisher.dart';
 import 'package:ridegether_v2/features/group_riding/data/realtime_ride_channel.dart';
 import 'package:ridegether_v2/features/group_riding/domain/live_rider_state.dart';
+import 'package:ridegether_v2/features/ride_events/domain/ride_event.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_location.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_progress_sample.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_status.dart';
@@ -236,6 +237,9 @@ class FakeRideChannel implements RealtimeRideChannel {
 
   @override
   Stream<LiveRiderState> get states => const Stream.empty();
+
+  @override
+  Stream<RideEvent> get events => const Stream.empty();
 
   @override
   Future<void> connect() async {}

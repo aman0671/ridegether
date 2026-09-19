@@ -10,6 +10,7 @@ class RiderMarkerState {
     required this.recordedAt,
     required this.freshness,
     this.headingDeg,
+    this.isSos = false,
   });
 
   final String memberId;
@@ -20,6 +21,19 @@ class RiderMarkerState {
   final double? headingDeg;
   final DateTime recordedAt;
   final RiderFreshness freshness;
+  final bool isSos;
+
+  RiderMarkerState copyWith({bool? isSos}) => RiderMarkerState(
+    memberId: memberId,
+    displayName: displayName,
+    avatarPath: avatarPath,
+    latitude: latitude,
+    longitude: longitude,
+    headingDeg: headingDeg,
+    recordedAt: recordedAt,
+    freshness: freshness,
+    isSos: isSos ?? this.isSos,
+  );
 
   @override
   bool operator ==(Object other) =>
@@ -31,7 +45,8 @@ class RiderMarkerState {
       longitude == other.longitude &&
       headingDeg == other.headingDeg &&
       recordedAt.toUtc() == other.recordedAt.toUtc() &&
-      freshness == other.freshness;
+      freshness == other.freshness &&
+      isSos == other.isSos;
 
   @override
   int get hashCode => Object.hash(
@@ -43,5 +58,6 @@ class RiderMarkerState {
     headingDeg,
     recordedAt.toUtc(),
     freshness,
+    isSos,
   );
 }

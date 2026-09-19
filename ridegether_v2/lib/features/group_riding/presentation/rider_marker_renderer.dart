@@ -88,9 +88,27 @@ class RiderMarkerRenderer {
       circle.width / 2,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 3.5
-        ..color = _freshnessColor(state.freshness),
+        ..strokeWidth = state.isSos ? 6 : 3.5
+        ..color = state.isSos
+            ? const Color(0xffd93025)
+            : _freshnessColor(state.freshness),
     );
+    if (state.isSos) {
+      const badgeCenter = Offset(_size - 14, 14);
+      canvas.drawCircle(
+        badgeCenter,
+        13,
+        Paint()..color = const Color(0xffd93025),
+      );
+      _paintCenteredText(
+        canvas,
+        '!',
+        badgeCenter,
+        17,
+        Colors.white,
+        FontWeight.w800,
+      );
+    }
     _paintCenteredText(
       canvas,
       state.displayName.trim().split(RegExp(r'\s+')).firstOrNull ?? '',

@@ -19,6 +19,7 @@ import 'package:ridegether_v2/features/group_riding/data/realtime_ride_channel.d
 import 'package:ridegether_v2/features/group_riding/domain/live_rider_state.dart';
 import 'package:ridegether_v2/features/group_riding/domain/rider_marker_state.dart';
 import 'package:ridegether_v2/features/group_riding/presentation/google_group_overlay_controller.dart';
+import 'package:ridegether_v2/features/ride_events/domain/ride_event.dart';
 import 'package:ridegether_v2/features/rides/domain/ride_location_snapshot.dart';
 import 'package:ridegether_v2/features/rides/domain/ride_member.dart';
 
@@ -107,10 +108,14 @@ class _ControllableChannel implements RealtimeRideChannel {
   final statesController = StreamController<LiveRiderState>.broadcast();
   final connectionController =
       StreamController<RideChannelConnectionState>.broadcast();
-  final events = <String>[];
+  final actions = <String>[];
+  final eventController = StreamController<RideEvent>.broadcast();
 
   @override
   Stream<LiveRiderState> get states => statesController.stream;
+
+  @override
+  Stream<RideEvent> get events => eventController.stream;
 
   @override
   Stream<RideChannelConnectionState> get connectionStates =>
@@ -118,24 +123,25 @@ class _ControllableChannel implements RealtimeRideChannel {
 
   @override
   Future<void> connect() async {
-    events.add('channel.connect');
+    actions.add('channel.connect');
     lifecycleEvents?.add('channel.connect');
   }
 
   void emit(RideChannelConnectionState state) {
-    events.add('channel.$state');
+    actions.add('channel.$state');
     if (!connectionController.isClosed) connectionController.add(state);
   }
 
   @override
-  Future<void> send(LiveRiderState state) async => events.add('channel.send');
+  Future<void> send(LiveRiderState state) async => actions.add('channel.send');
 
   @override
   Future<void> dispose() async {
-    events.add('channel.dispose');
+    actions.add('channel.dispose');
     lifecycleEvents?.add('channel.dispose');
     unawaited(statesController.close());
     unawaited(connectionController.close());
+    unawaited(eventController.close());
   }
 }
 
@@ -355,6 +361,41 @@ class _QueuedRefreshClient implements RideApiClient {
   }
 }
 
+class _EventClient implements RideApiClient {
+  final calls = <Map<String, dynamic>>[];
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
+    calls.add(body);
+    if (body['action'] == 'create_event') {
+      final isSos = body['type'] == 'sos';
+      final payload = Map<String, dynamic>.from(body['payload'] as Map);
+      final preset = payload['presetCode'];
+      return {
+        'event': {
+          'id': body['eventId'],
+          'rideId': body['rideId'],
+          'memberId': 'member-1',
+          'type': isSos ? 'sos' : 'talk',
+          'status': 'open',
+          'payload': isSos
+              ? {'severity': 'urgent'}
+              : {
+                  ...payload,
+                  if (preset == 'break_5') ...{
+                    'text': 'Break — 5 minutes',
+                    'category': 'break',
+                  },
+                },
+          'createdAt': '2026-09-19T10:00:00Z',
+          'updatedAt': '2026-09-19T10:00:00Z',
+        },
+      };
+    }
+    return const {'ok': true};
+  }
+}
+
 const _route = CanonicalRoute(
   version: 1,
   routeToken: 'route-token',
@@ -402,6 +443,78 @@ void main() {
     await tester.pumpAndSettle();
     expect(navigation.mutedValues, [true, false]);
     expect(find.byIcon(Icons.volume_up), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('SOS requires a two-second hold and then remains visible', (
+    tester,
+  ) async {
+    final client = _EventClient();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LiveNavigationScreen(
+          route: _route,
+          rideId: 'ride-1',
+          rideApi: RideApi(client),
+          currentMemberId: 'member-1',
+          navigationService: _ActiveNavigationService(),
+          permissionService: LocationPermissionService(_GrantedPermissions()),
+          navigationHostBuilder: (_, _) => const SizedBox(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('sosButton')));
+    await tester.pumpAndSettle();
+    final hold = find.byKey(const Key('holdSosButton'));
+    expect(hold, findsOneWidget);
+    final gesture = await tester.startGesture(tester.getCenter(hold));
+    await tester.pump(const Duration(seconds: 2));
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(
+      client.calls.where((call) => call['action'] == 'create_event'),
+      hasLength(1),
+    );
+    expect(find.byKey(const Key('activeSosBanner')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('Message sheet sends a break preset through the unified action', (
+    tester,
+  ) async {
+    final client = _EventClient();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LiveNavigationScreen(
+          route: _route,
+          rideId: 'ride-1',
+          rideApi: RideApi(client),
+          navigationService: _ActiveNavigationService(),
+          permissionService: LocationPermissionService(_GrantedPermissions()),
+          navigationHostBuilder: (_, _) => const SizedBox(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('messageButton')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('messagePreset_break_5')));
+    await tester.pumpAndSettle();
+
+    final call = client.calls.singleWhere(
+      (candidate) => candidate['action'] == 'create_event',
+    );
+    expect(call['type'], 'groupMessage');
+    expect((call['payload'] as Map)['presetCode'], 'break_5');
+    expect(find.byKey(const Key('groupMessageBanner')), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
@@ -593,7 +706,7 @@ void main() {
       auth.add(const AuthState(AuthChangeEvent.signedOut, null));
       await _pumpUntil(
         tester,
-        () => channels.single.events.contains('channel.dispose'),
+        () => channels.single.actions.contains('channel.dispose'),
       );
       auth.add(const AuthState(AuthChangeEvent.signedIn, null));
       await _pumpUntil(
@@ -849,7 +962,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(channel.events, isNot(contains('channel.send')));
+      expect(channel.actions, isNot(contains('channel.send')));
       expect(client.bodies.where((body) => body['action'] == 'state'), isEmpty);
 
       channel.emit(RideChannelConnectionState.subscribed);
@@ -857,7 +970,7 @@ void main() {
       await tester.pump();
       navigation.emitLocation();
       await tester.pump(const Duration(milliseconds: 10));
-      expect(channel.events, contains('channel.send'));
+      expect(channel.actions, contains('channel.send'));
       expect(overlayCalls, 1);
       expect(
         client.bodies.where((body) => body['action'] == 'state'),
@@ -1066,7 +1179,7 @@ void main() {
     channels[1].emit(RideChannelConnectionState.subscribed);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 2));
-    expect(channels[1].events, isNot(contains('channel.dispose')));
+    expect(channels[1].actions, isNot(contains('channel.dispose')));
     final eventsBeforeRelease = List<String>.of(events);
 
     oldClient.refreshes.single.complete(response);
@@ -1076,7 +1189,7 @@ void main() {
     await tester.runAsync(() async {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     });
-    expect(channels[1].events, isNot(contains('channel.dispose')));
+    expect(channels[1].actions, isNot(contains('channel.dispose')));
     expect(events, eventsBeforeRelease);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();

@@ -94,7 +94,31 @@ export interface RideEventRecord {
   memberId: string;
   type: string;
   status: string;
+  payload: Record<string, unknown>;
+  latitude: number | null;
+  longitude: number | null;
+  accuracyM: number | null;
+  routeProgressM: number | null;
+  routeVersion: number | null;
   createdAt: string;
+  updatedAt: string;
+  acknowledgedAt: string | null;
+  acknowledgedByMemberId: string | null;
+  resolvedAt: string | null;
+  resolvedByMemberId: string | null;
+}
+
+export interface CreateRideEventInput {
+  id: string;
+  rideId: string;
+  memberId: string;
+  type: "sos" | "talk";
+  payload: Record<string, unknown>;
+  latitude: number | null;
+  longitude: number | null;
+  accuracyM: number | null;
+  routeProgressM: number | null;
+  routeVersion: number | null;
 }
 
 export class RideApiError extends Error {
@@ -166,6 +190,13 @@ export interface RideApiDeps {
     avatarPath: string | null,
   ): Promise<RideMemberRecord>;
   listEvents(rideId: string): Promise<RideEventRecord[]>;
+  getEvent(rideId: string, eventId: string): Promise<RideEventRecord | null>;
+  createEvent(input: CreateRideEventInput): Promise<RideEventRecord>;
+  acknowledgeEvent(
+    eventId: string,
+    memberId: string,
+  ): Promise<RideEventRecord>;
+  resolveEvent(eventId: string, memberId: string): Promise<RideEventRecord>;
   getActiveRoute(rideId: string): Promise<RideRouteRecord | null>;
   selectRoute(
     input: Omit<InsertRideRouteInput, "version">,
@@ -186,6 +217,47 @@ function asNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0
     ? value.trim()
     : null;
+}
+
+const eventIdPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const messagePresets = new Map<string, { text: string; category: string }>([
+  ["slow_down", { text: "Slow down", category: "normal" }],
+  ["stopping", { text: "I am stopping", category: "normal" }],
+  ["break_5", { text: "Break — 5 minutes", category: "break" }],
+  ["break_10", { text: "Break — 10 minutes", category: "break" }],
+  ["fuel_stop", { text: "Fuel stop", category: "break" }],
+  ["restroom_stop", { text: "Restroom stop", category: "break" }],
+  ["food_water", { text: "Food/water stop", category: "break" }],
+  ["mechanical_issue", { text: "Mechanical issue", category: "normal" }],
+  ["all_good", { text: "All good", category: "normal" }],
+  ["call_when_safe", { text: "Call me when safe", category: "normal" }],
+]);
+
+function parseEventPayload(
+  type: "sos" | "talk",
+  raw: unknown,
+): Record<string, unknown> {
+  const payload = raw && typeof raw === "object"
+    ? raw as Record<string, unknown>
+    : {};
+  if (type === "sos") return { severity: "urgent" };
+
+  const presetCode = asNonEmptyString(payload.presetCode);
+  const rawText = typeof payload.text === "string" ? payload.text.trim() : "";
+  if ((presetCode ? 1 : 0) + (rawText ? 1 : 0) !== 1) {
+    throw new RideApiError("message_required");
+  }
+  if (presetCode) {
+    const preset = messagePresets.get(presetCode);
+    if (!preset) throw new RideApiError("invalid_message_preset");
+    return { presetCode, text: preset.text, category: preset.category };
+  }
+  if ([...rawText].length > 120 || /[\u0000-\u001f\u007f]/u.test(rawText)) {
+    throw new RideApiError("invalid_message");
+  }
+  return { text: rawText, category: "normal" };
 }
 
 function normalizeRideCode(value: unknown): string | null {
@@ -557,6 +629,141 @@ async function handleSetAvatar(
   return { member: await deps.setMemberAvatar(member.id, avatarPath) };
 }
 
+async function requireActiveRideAndMember(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  rideId: string,
+): Promise<{ ride: RideRecord; member: RideMemberRecord }> {
+  const ride = await deps.getRideById(rideId);
+  if (!ride) throw new RideApiError("ride_not_found");
+  const member = await requireMember(deps, rideId, auth.userId);
+  if (ride.status !== "active") throw new RideApiError("ride_not_active");
+  return { ride, member };
+}
+
+async function handleCreateEvent(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const rideId = asNonEmptyString(body.rideId);
+  const eventId = asNonEmptyString(body.eventId);
+  if (!rideId || !eventId || !eventIdPattern.test(eventId)) {
+    throw new RideApiError("invalid_event_id");
+  }
+  const requestedType = body.type;
+  const type = requestedType === "sos"
+    ? "sos"
+    : requestedType === "groupMessage"
+    ? "talk"
+    : null;
+  if (!type) throw new RideApiError("invalid_event_type");
+  const { member } = await requireActiveRideAndMember(deps, auth, rideId);
+
+  const existing = await deps.getEvent(rideId, eventId);
+  if (existing) {
+    if (existing.memberId !== member.id || existing.type !== type) {
+      throw new RideApiError("event_id_conflict");
+    }
+    return { event: existing };
+  }
+
+  const payload = parseEventPayload(type, body.payload);
+  const latitude = body.latitude == null ? null : Number(body.latitude);
+  const longitude = body.longitude == null ? null : Number(body.longitude);
+  const accuracyM = body.accuracyM == null ? null : Number(body.accuracyM);
+  if (
+    (latitude == null) !== (longitude == null) ||
+    (latitude != null && !validCoordinate(latitude, -90, 90)) ||
+    (longitude != null && !validCoordinate(longitude, -180, 180)) ||
+    (accuracyM != null && (!Number.isFinite(accuracyM) || accuracyM < 0))
+  ) {
+    throw new RideApiError("invalid_event_location");
+  }
+
+  if (type === "sos") {
+    const events = await deps.listEvents(rideId);
+    const duplicate = events.find((event) =>
+      event.memberId === member.id && event.type === "sos" &&
+      event.status !== "resolved"
+    );
+    if (duplicate) return { event: duplicate };
+  } else {
+    const newestMessage = (await deps.listEvents(rideId)).find((event) =>
+      event.memberId === member.id && event.type === "talk"
+    );
+    if (
+      newestMessage &&
+      Date.now() - Date.parse(newestMessage.createdAt) < 2_000
+    ) {
+      throw new RideApiError("event_rate_limited");
+    }
+  }
+
+  return {
+    event: await deps.createEvent({
+      id: eventId,
+      rideId,
+      memberId: member.id,
+      type,
+      payload,
+      latitude,
+      longitude,
+      accuracyM,
+      routeProgressM: body.routeProgressM == null
+        ? null
+        : Number(body.routeProgressM),
+      routeVersion: body.routeVersion == null
+        ? null
+        : Number(body.routeVersion),
+    }),
+  };
+}
+
+async function handleAcknowledgeEvent(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const rideId = asNonEmptyString(body.rideId);
+  const eventId = asNonEmptyString(body.eventId);
+  if (!rideId || !eventId) throw new RideApiError("event_not_found");
+  const { member } = await requireActiveRideAndMember(deps, auth, rideId);
+  const event = await deps.getEvent(rideId, eventId);
+  if (!event || event.type !== "sos") {
+    throw new RideApiError("event_not_found");
+  }
+  if (event.memberId === member.id) {
+    throw new RideApiError("cannot_acknowledge_own_sos");
+  }
+  if (event.status !== "open") return { event };
+  return { event: await deps.acknowledgeEvent(eventId, member.id) };
+}
+
+async function handleResolveEvent(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const rideId = asNonEmptyString(body.rideId);
+  const eventId = asNonEmptyString(body.eventId);
+  if (!rideId || !eventId) throw new RideApiError("event_not_found");
+  const { ride, member } = await requireActiveRideAndMember(
+    deps,
+    auth,
+    rideId,
+  );
+  const event = await deps.getEvent(rideId, eventId);
+  if (!event || event.type !== "sos") {
+    throw new RideApiError("event_not_found");
+  }
+  if (event.memberId !== member.id && ride.leaderUserId !== auth.userId) {
+    throw new RideApiError("event_resolve_forbidden");
+  }
+  if (event.status === "resolved") return { event };
+  return { event: await deps.resolveEvent(eventId, member.id) };
+}
+
 async function handlePlaceSearch(
   deps: RideApiDeps,
   body: Record<string, unknown>,
@@ -609,6 +816,12 @@ export async function handleRideApiAction(
         return await handleLocation(deps, auth, body);
       case "set_avatar":
         return await handleSetAvatar(deps, auth, body);
+      case "create_event":
+        return await handleCreateEvent(deps, auth, body);
+      case "acknowledge_event":
+        return await handleAcknowledgeEvent(deps, auth, body);
+      case "resolve_event":
+        return await handleResolveEvent(deps, auth, body);
       case "place_search":
         return await handlePlaceSearch(deps, body);
       case "place_details":
@@ -711,6 +924,27 @@ export function createSupabaseRideApiDeps(
     travelMode: (row.travel_mode as TravelMode) ?? "DRIVE",
     createdBy: row.created_by as string,
     createdAt: row.created_at as string,
+  });
+
+  const mapEvent = (row: Record<string, unknown>): RideEventRecord => ({
+    id: row.id as string,
+    rideId: row.ride_id as string,
+    memberId: row.member_id as string,
+    type: row.type as string,
+    status: row.status as string,
+    payload: (row.payload as Record<string, unknown> | null) ?? {},
+    latitude: (row.latitude as number | null) ?? null,
+    longitude: (row.longitude as number | null) ?? null,
+    accuracyM: (row.accuracy_m as number | null) ?? null,
+    routeProgressM: (row.route_progress_m as number | null) ?? null,
+    routeVersion: (row.route_version as number | null) ?? null,
+    createdAt: row.created_at as string,
+    updatedAt: (row.updated_at as string | null) ?? row.created_at as string,
+    acknowledgedAt: (row.acknowledged_at as string | null) ?? null,
+    acknowledgedByMemberId: (row.acknowledged_by_member_id as string | null) ??
+      null,
+    resolvedAt: (row.resolved_at as string | null) ?? null,
+    resolvedByMemberId: (row.resolved_by_member_id as string | null) ?? null,
   });
 
   return {
@@ -830,23 +1064,88 @@ export function createSupabaseRideApiDeps(
     },
 
     async listEvents(rideId) {
-      const { data, error } = await supabase.from("ride_events").select().eq(
-        "ride_id",
-        rideId,
+      const [openSosResult, recentResult] = await Promise.all([
+        supabase.from("ride_events").select().eq("ride_id", rideId)
+          .eq("type", "sos").neq("status", "resolved"),
+        supabase.from("ride_events").select().eq("ride_id", rideId)
+          .order("created_at", { ascending: false }).limit(50),
+      ]);
+      if (openSosResult.error) throw openSosResult.error;
+      if (recentResult.error) throw recentResult.error;
+      const byId = new Map<string, RideEventRecord>();
+      for (
+        const row of [
+          ...(openSosResult.data ?? []),
+          ...(recentResult.data ?? []),
+        ]
+      ) {
+        const event = mapEvent(row);
+        byId.set(event.id, event);
+      }
+      return [...byId.values()].sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt)
       );
+    },
+
+    async getEvent(rideId, eventId) {
+      const { data, error } = await supabase.from("ride_events").select()
+        .eq("ride_id", rideId).eq("id", eventId).maybeSingle();
       if (error) throw error;
-      return (data ?? []).map((row: Record<string, unknown>) => ({
-        id: row.id as string,
-        rideId: row.ride_id as string,
-        memberId: row.member_id as string,
-        type: row.type as string,
-        status: row.resolved_at
-          ? "resolved"
-          : row.acknowledged_at
-          ? "acknowledged"
-          : "open",
-        createdAt: row.created_at as string,
-      }));
+      return data ? mapEvent(data) : null;
+    },
+
+    async createEvent(input) {
+      const { data, error } = await supabase.from("ride_events").insert({
+        id: input.id,
+        ride_id: input.rideId,
+        member_id: input.memberId,
+        type: input.type,
+        severity: input.type === "sos" ? "emergency" : "info",
+        message: typeof input.payload.text === "string"
+          ? input.payload.text
+          : null,
+        status: "open",
+        payload: input.payload,
+        latitude: input.latitude,
+        longitude: input.longitude,
+        accuracy_m: input.accuracyM,
+        route_progress_m: input.routeProgressM,
+        route_version: input.routeVersion,
+      }).select().single();
+      if (error?.code === "23505" && input.type === "sos") {
+        const { data: existing, error: existingError } = await supabase
+          .from("ride_events").select().eq("ride_id", input.rideId)
+          .eq("member_id", input.memberId).eq("type", "sos")
+          .neq("status", "resolved").maybeSingle();
+        if (existingError) throw existingError;
+        if (existing) return mapEvent(existing);
+      }
+      if (error) throw error;
+      return mapEvent(data);
+    },
+
+    async acknowledgeEvent(eventId, memberId) {
+      const now = new Date().toISOString();
+      const { data, error } = await supabase.from("ride_events").update({
+        status: "acknowledged",
+        acknowledged_at: now,
+        acknowledged_by_member_id: memberId,
+        updated_at: now,
+      }).eq("id", eventId).eq("status", "open").select().single();
+      if (error) throw error;
+      return mapEvent(data);
+    },
+
+    async resolveEvent(eventId, memberId) {
+      const now = new Date().toISOString();
+      const { data, error } = await supabase.from("ride_events").update({
+        status: "resolved",
+        resolved_at: now,
+        resolved_by_member_id: memberId,
+        updated_at: now,
+      }).eq("id", eventId).neq("status", "resolved").select().single();
+      if (error) throw error;
+      return mapEvent(data);
     },
 
     async getActiveRoute(rideId) {

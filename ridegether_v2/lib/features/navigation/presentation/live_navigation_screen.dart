@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -18,6 +19,7 @@ import '../application/navigation_service.dart';
 import '../application/navigation_session_controller.dart';
 import '../application/location_permission_service.dart';
 import '../domain/navigation_status.dart';
+import '../domain/navigation_progress_sample.dart';
 import '../infrastructure/google_navigation_host.dart';
 import '../infrastructure/google_navigation_service.dart';
 import '../../rides/domain/canonical_route.dart';
@@ -25,6 +27,7 @@ import '../../rides/application/ride_session_controller.dart';
 import '../../rides/data/ride_api.dart';
 import '../../rides/domain/ride_location_snapshot.dart';
 import '../../rides/domain/ride_member.dart';
+import '../../ride_events/domain/ride_event.dart';
 
 typedef LiveChannelFactory = RealtimeRideChannel Function({
   required String rideId,
@@ -76,6 +79,7 @@ class LiveNavigationScreen extends StatefulWidget {
     this.members = const [],
     this.currentMemberId,
     this.snapshots = const [],
+    this.events = const [],
     this.rideApi,
     this.supabaseClient,
     this.avatarRepository,
@@ -99,6 +103,7 @@ class LiveNavigationScreen extends StatefulWidget {
   final List<RideMember> members;
   final String? currentMemberId;
   final List<RideLocationSnapshot> snapshots;
+  final List<RideEvent> events;
   final RideApi? rideApi;
   final SupabaseClient? supabaseClient;
   final RiderAvatarRepository? avatarRepository;
@@ -116,6 +121,7 @@ class LiveNavigationScreen extends StatefulWidget {
 class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   NavigationSessionController? _controller;
   StreamSubscription<NavigationStatus>? _subscription;
+  StreamSubscription<NavigationProgressSample>? _progressSubscription;
   RealtimeRideChannel? _channel;
   LiveStatePublisher? _publisher;
   GroupRideController? _groupController;
@@ -125,6 +131,12 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   StreamSubscription<RideChannelConnectionState>? _connectionSubscription;
   StreamSubscription<List<RiderMarkerState>>? _markerSubscription;
   StreamSubscription<String?>? _groupMessageSubscription;
+  StreamSubscription<RideEvent>? _rideEventSubscription;
+  final _eventsById = <String, RideEvent>{};
+  List<RiderMarkerState> _lastMarkerStates = const [];
+  bool _eventActionPending = false;
+  NavigationProgressSample? _latestProgressSample;
+  String? _dismissedMessageId;
   Completer<NavigationSessionController> _controllerReady = Completer();
   Future<void>? _groupStartFuture;
   Future<void>? _groupTeardownFuture;
@@ -149,6 +161,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   @override
   void initState() {
     super.initState();
+    _mergeRideEvents(widget.events, notify: false);
     final authStates =
         widget.authStateStreamFactory?.call() ??
         widget.supabaseClient?.auth.onAuthStateChange;
@@ -176,6 +189,9 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       debugPrint('Live rider publisher restart failed: $error');
     }
     await _subscription?.cancel();
+    await _progressSubscription?.cancel();
+    _progressSubscription = null;
+    _latestProgressSample = null;
     await _controller?.dispose();
     _controller = null;
     if (!mounted) return;
@@ -196,6 +212,9 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _controllerReady.complete(controller);
     _subscription = controller.statuses.listen((status) {
       if (mounted) setState(() => _status = status);
+    });
+    _progressSubscription = controller.progressSamples.listen((sample) {
+      _latestProgressSample = sample;
     });
     if (_groupReady && _groupIsConfigured) {
       _publisher?.start(controller.progressSamples);
@@ -395,6 +414,9 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _channel = channel;
     _groupController = groupController;
     _publisher = publisher;
+    _rideEventSubscription = channel.events.listen((event) {
+      _mergeRideEvents([event]);
+    });
     _groupMessageSubscription = groupController.connectionMessage.listen(
       _setGroupError,
     );
@@ -444,6 +466,62 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     groupController.replaceAuthoritativeState(
       members: values.members,
       snapshots: values.snapshots,
+    );
+  }
+
+  void _mergeRideEvents(Iterable<RideEvent> events, {bool notify = true}) {
+    var changed = false;
+    var receivedSos = false;
+    var receivedMessage = false;
+    for (final event in events) {
+      final previous = _eventsById[event.id];
+      if (previous == null || event.updatedAt.isAfter(previous.updatedAt)) {
+        _eventsById[event.id] = event;
+        changed = true;
+        if (previous == null && event.memberId != widget.currentMemberId) {
+          receivedSos = receivedSos || (event.isSos && event.isOpen);
+          receivedMessage = receivedMessage || event.isGroupMessage;
+        }
+      }
+    }
+    if (!changed) return;
+    if (notify && receivedSos) {
+      unawaited(HapticFeedback.vibrate());
+      unawaited(SystemSound.play(SystemSoundType.alert));
+    } else if (notify && receivedMessage) {
+      unawaited(HapticFeedback.mediumImpact());
+    }
+    _applyDecoratedMarkers();
+    if (notify && mounted && !_disposed) setState(() {});
+  }
+
+  Set<String> get _openSosMemberIds => _eventsById.values
+      .where((event) => event.isSos && event.isOpen)
+      .map((event) => event.memberId)
+      .toSet();
+
+  List<RideEvent> get _openSosEvents =>
+      _eventsById.values.where((event) => event.isSos && event.isOpen).toList()
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+  void _applyDecoratedMarkers() {
+    final overlay = _overlay;
+    if (overlay == null || _lastMarkerStates.isEmpty) return;
+    final sosMembers = _openSosMemberIds;
+    unawaited(
+      overlay
+          .apply(
+            _lastMarkerStates
+                .map(
+                  (state) => state.copyWith(
+                    isSos: sosMembers.contains(state.memberId),
+                  ),
+                )
+                .toList(),
+          )
+          .catchError((Object error) {
+            _setGroupError('Live rider markers are unavailable.');
+          }),
     );
   }
 
@@ -528,11 +606,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         );
     _overlay = overlay;
     _markerSubscription = groupController.markers.listen((states) {
-      unawaited(
-        overlay.apply(states).catchError((error) {
-          _setGroupError('Live rider markers are unavailable.');
-        }),
-      );
+      _lastMarkerStates = states;
+      _applyDecoratedMarkers();
     });
   }
 
@@ -584,6 +659,161 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     );
   }
 
+  String _newEventId() {
+    final bytes = List<int>.generate(16, (_) => Random.secure().nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    final hex = bytes
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+        '${hex.substring(12, 16)}-${hex.substring(16, 20)}-'
+        '${hex.substring(20)}';
+  }
+
+  String _memberName(String memberId) =>
+      widget.members
+          .where((member) => member.id == memberId)
+          .map((member) => member.displayName)
+          .firstOrNull ??
+      'Rider';
+
+  bool get _isLeader => widget.members.any(
+    (member) => member.id == widget.currentMemberId && member.isLeader,
+  );
+
+  Future<void> _showSosHold() async {
+    if (_eventActionPending ||
+        widget.rideApi == null ||
+        widget.rideId == null) {
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const _SosHoldDialog(),
+    );
+    if (confirmed != true || !mounted) return;
+    await _runEventAction(() async {
+      final progress = _latestProgressSample;
+      final event = await widget.rideApi!.createSos(
+        rideId: widget.rideId!,
+        eventId: _newEventId(),
+        latitude: progress?.location.latitude,
+        longitude: progress?.location.longitude,
+        accuracyM: progress?.location.accuracyM,
+        routeProgressM: progress?.routeProgressM,
+        routeVersion: progress?.routeVersion,
+      );
+      _mergeRideEvents([event]);
+      await widget.sessionController?.refresh();
+      if (mounted) {
+        HapticFeedback.heavyImpact();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('SOS sent to your ride group.')),
+        );
+      }
+    });
+  }
+
+  Future<void> _showMessageComposer() async {
+    if (_eventActionPending ||
+        widget.rideApi == null ||
+        widget.rideId == null) {
+      return;
+    }
+    final selection = await showModalBottomSheet<_MessageSelection>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const _MessageComposerSheet(),
+    );
+    if (selection == null || !mounted) return;
+    await _runEventAction(() async {
+      final event = await widget.rideApi!.createMessage(
+        rideId: widget.rideId!,
+        eventId: _newEventId(),
+        presetCode: selection.presetCode,
+        text: selection.text,
+      );
+      _mergeRideEvents([event]);
+      await widget.sessionController?.refresh();
+      if (mounted) {
+        HapticFeedback.mediumImpact();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Message sent to the group.')),
+        );
+      }
+    });
+  }
+
+  Future<void> _acknowledgeSos(RideEvent event) => _runEventAction(() async {
+    final updated = await widget.rideApi!.acknowledgeEvent(
+      widget.rideId!,
+      event.id,
+    );
+    _mergeRideEvents([updated]);
+    await widget.sessionController?.refresh();
+  });
+
+  Future<void> _resolveSos(RideEvent event) => _runEventAction(() async {
+    final updated = await widget.rideApi!.resolveEvent(
+      widget.rideId!,
+      event.id,
+    );
+    _mergeRideEvents([updated]);
+    await widget.sessionController?.refresh();
+  });
+
+  Future<void> _viewSosRider(RideEvent event) async {
+    final marker = _lastMarkerStates
+        .where((state) => state.memberId == event.memberId)
+        .firstOrNull;
+    final latitude = event.latitude ?? marker?.latitude;
+    final longitude = event.longitude ?? marker?.longitude;
+    final map = _mapController;
+    if (latitude == null || longitude == null || map == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('This rider’s location is unavailable.')),
+      );
+      return;
+    }
+    try {
+      await map.animateCamera(
+        CameraUpdate.newLatLngZoom(
+          LatLng(latitude: latitude, longitude: longitude),
+          16,
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not center the map on this rider.'),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _runEventAction(Future<void> Function() action) async {
+    if (_eventActionPending) return;
+    setState(() => _eventActionPending = true);
+    try {
+      await action();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not send the group update. Please try again.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _eventActionPending = false);
+    }
+  }
+
   Future<void> _toggleNavigationAudio() async {
     if (_updatingNavigationAudio) return;
     final controller = _controller;
@@ -605,9 +835,125 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     }
   }
 
+  RideEvent? get _latestMessage {
+    final messages =
+        _eventsById.values.where((event) => event.isGroupMessage).toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return messages.firstOrNull;
+  }
+
+  Widget _buildSosBanner(RideEvent event) {
+    final ownSos = event.memberId == widget.currentMemberId;
+    final hasLocation =
+        event.latitude != null ||
+        _lastMarkerStates.any((state) => state.memberId == event.memberId);
+    final canAcknowledge = !ownSos && event.status == RideEventStatus.open;
+    final canResolve = ownSos || _isLeader;
+    return Material(
+      key: const Key('activeSosBanner'),
+      color: Theme.of(context).colorScheme.errorContainer,
+      elevation: 4,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.sos, color: Theme.of(context).colorScheme.error),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    ownSos
+                        ? 'Your SOS is active'
+                        : 'SOS from ${_memberName(event.memberId)}',
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                ),
+                Text(
+                  event.status == RideEventStatus.acknowledged
+                      ? 'Acknowledged'
+                      : 'Needs help',
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              hasLocation ? 'Rider location available' : 'Location unavailable',
+            ),
+            if (canAcknowledge || canResolve || !ownSos)
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                children: [
+                  if (!ownSos)
+                    TextButton.icon(
+                      key: const Key('viewSosRiderButton'),
+                      onPressed: () => _viewSosRider(event),
+                      icon: const Icon(Icons.location_searching),
+                      label: const Text('View rider'),
+                    ),
+                  if (canAcknowledge)
+                    TextButton(
+                      key: const Key('acknowledgeSosButton'),
+                      onPressed: _eventActionPending
+                          ? null
+                          : () => _acknowledgeSos(event),
+                      child: const Text('Acknowledge'),
+                    ),
+                  if (canResolve)
+                    FilledButton(
+                      key: const Key('resolveSosButton'),
+                      onPressed: _eventActionPending
+                          ? null
+                          : () => _resolveSos(event),
+                      child: Text(ownSos ? 'Cancel SOS' : 'Resolve'),
+                    ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMessageBanner(RideEvent event) => Material(
+    key: const Key('groupMessageBanner'),
+    color: event.isBreakMessage
+        ? const Color(0xffffe0b2)
+        : Theme.of(context).colorScheme.surfaceContainerHighest,
+    elevation: 3,
+    borderRadius: BorderRadius.circular(12),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Row(
+        children: [
+          Icon(event.isBreakMessage ? Icons.coffee : Icons.chat_bubble),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '${_memberName(event.memberId)}: ${rideEventDisplayText(event)}',
+            ),
+          ),
+          IconButton(
+            tooltip: 'Dismiss message',
+            onPressed: () => setState(() => _dismissedMessageId = event.id),
+            icon: const Icon(Icons.close),
+          ),
+        ],
+      ),
+    ),
+  );
+
   @override
   void didUpdateWidget(covariant LiveNavigationScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.events != widget.events) {
+      _mergeRideEvents(widget.events);
+    }
     if (!_groupIsConfigured) {
       unawaited(_stopGroupLifecycle());
       return;
@@ -646,6 +992,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _authSubscription = null;
     await _stopGroupLifecycle();
     await _subscription?.cancel();
+    await _progressSubscription?.cancel();
     try {
       await _controller?.dispose();
     } catch (error) {
@@ -668,6 +1015,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     final connections = _connectionSubscription;
     final groupMessages = _groupMessageSubscription;
     final markers = _markerSubscription;
+    final rideEvents = _rideEventSubscription;
     _publisher = null;
     _channel = null;
     _groupController = null;
@@ -676,6 +1024,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _connectionSubscription = null;
     _groupMessageSubscription = null;
     _markerSubscription = null;
+    _rideEventSubscription = null;
+    _lastMarkerStates = const [];
     late final Future<void> teardown;
     teardown =
         () async {
@@ -698,6 +1048,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
           unawaited(connections?.cancel());
           unawaited(groupMessages?.cancel());
           unawaited(markers?.cancel());
+          unawaited(rideEvents?.cancel());
           try {
             await overlay?.clear();
           } catch (error) {
@@ -755,6 +1106,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       NavigationStatus.rejoining,
       NavigationStatus.arrived,
     }.contains(_status);
+    final openSos = _openSosEvents.firstOrNull;
+    final latestMessage = _latestMessage;
     return Scaffold(
       body: SafeArea(
         child: Column(
@@ -773,6 +1126,21 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                         )
                   else
                     const Center(child: Icon(Icons.navigation, size: 64)),
+                  if (openSos != null)
+                    Positioned(
+                      top: 12,
+                      left: 12,
+                      right: 12,
+                      child: _buildSosBanner(openSos),
+                    )
+                  else if (latestMessage != null &&
+                      latestMessage.id != _dismissedMessageId)
+                    Positioned(
+                      top: 12,
+                      left: 12,
+                      right: 12,
+                      child: _buildMessageBanner(latestMessage),
+                    ),
                   if (_message != null)
                     Align(
                       alignment: Alignment.bottomCenter,
@@ -862,9 +1230,36 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Row(
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.end,
+                spacing: 4,
+                runSpacing: 4,
                 children: [
-                  Expanded(child: Text('Riders: ${widget.riderCount}')),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Text('Riders: ${widget.riderCount}'),
+                  ),
+                  FilledButton.icon(
+                    key: const Key('sosButton'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Theme.of(context).colorScheme.error,
+                      foregroundColor: Theme.of(context).colorScheme.onError,
+                    ),
+                    onPressed: _eventActionPending || widget.rideApi == null
+                        ? null
+                        : _showSosHold,
+                    icon: const Icon(Icons.sos),
+                    label: const Text('SOS'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const Key('messageButton'),
+                    onPressed: _eventActionPending || widget.rideApi == null
+                        ? null
+                        : _showMessageComposer,
+                    icon: const Icon(Icons.chat_bubble_outline),
+                    label: const Text('Message'),
+                  ),
                   if (widget.joinCode?.trim().isNotEmpty ?? false)
                     TextButton.icon(
                       key: const Key('showJoinCodeButton'),
@@ -901,4 +1296,199 @@ class _MissingSnapshotPublisher implements LiveStateSnapshotPublisher {
   @override
   Future<void> publishLocation(String rideId, LiveRiderState state) =>
       Future<void>.error(StateError('Ride API is not configured.'));
+}
+
+class _SosHoldDialog extends StatefulWidget {
+  const _SosHoldDialog();
+
+  @override
+  State<_SosHoldDialog> createState() => _SosHoldDialogState();
+}
+
+class _SosHoldDialogState extends State<_SosHoldDialog> {
+  static const _holdDuration = Duration(seconds: 2);
+  Timer? _timer;
+  Duration _elapsed = Duration.zero;
+  double _progress = 0;
+
+  void _startHold() {
+    if (_timer != null) return;
+    _elapsed = Duration.zero;
+    HapticFeedback.selectionClick();
+    _timer = Timer.periodic(const Duration(milliseconds: 40), (_) {
+      if (!mounted) return;
+      _elapsed += const Duration(milliseconds: 40);
+      if (_elapsed >= _holdDuration) {
+        _timer?.cancel();
+        _timer = null;
+        HapticFeedback.heavyImpact();
+        Navigator.pop(context, true);
+        return;
+      }
+      setState(() {
+        _progress = _elapsed.inMilliseconds / _holdDuration.inMilliseconds;
+      });
+    });
+  }
+
+  void _cancelHold() {
+    _timer?.cancel();
+    _timer = null;
+    _elapsed = Duration.zero;
+    if (mounted) setState(() => _progress = 0);
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Send SOS to the group?'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Text(
+          'This alerts your active ride group. It does not call emergency services.',
+        ),
+        const SizedBox(height: 20),
+        Semantics(
+          button: true,
+          label: 'Hold for two seconds to send SOS',
+          child: Listener(
+            onPointerDown: (_) => _startHold(),
+            onPointerUp: (_) => _cancelHold(),
+            onPointerCancel: (_) => _cancelHold(),
+            child: Container(
+              key: const Key('holdSosButton'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 18),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.error,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                _progress == 0 ? 'Hold to send SOS' : 'Keep holding…',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.onError,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 18,
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        LinearProgressIndicator(value: _progress),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context, false),
+        child: const Text('Cancel'),
+      ),
+    ],
+  );
+}
+
+class _MessageSelection {
+  const _MessageSelection({this.presetCode, this.text});
+
+  final String? presetCode;
+  final String? text;
+}
+
+class _MessageComposerSheet extends StatefulWidget {
+  const _MessageComposerSheet();
+
+  @override
+  State<_MessageComposerSheet> createState() => _MessageComposerSheetState();
+}
+
+class _MessageComposerSheetState extends State<_MessageComposerSheet> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        0,
+        16,
+        16 + MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Message the group',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Only type while stopped, or let a passenger use the phone.',
+            ),
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final preset in rideMessagePresets)
+                  ActionChip(
+                    key: Key('messagePreset_${preset.code}'),
+                    avatar: preset.isBreak
+                        ? const Icon(Icons.coffee, size: 18)
+                        : null,
+                    label: Text(preset.label),
+                    onPressed: () => Navigator.pop(
+                      context,
+                      _MessageSelection(presetCode: preset.code),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              key: const Key('customMessageField'),
+              controller: _controller,
+              maxLength: 120,
+              maxLines: 3,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: const InputDecoration(
+                labelText: 'Custom message',
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            FilledButton.icon(
+              key: const Key('sendCustomMessageButton'),
+              onPressed: _controller.text.trim().isEmpty
+                  ? null
+                  : () => Navigator.pop(
+                      context,
+                      _MessageSelection(text: _controller.text.trim()),
+                    ),
+              icon: const Icon(Icons.send),
+              label: const Text('Send'),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+extension<T> on Iterable<T> {
+  T? get firstOrNull => isEmpty ? null : first;
 }

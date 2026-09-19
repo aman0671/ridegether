@@ -41,6 +41,7 @@ void main() {
       await overlay.apply([marker('other', 13)]);
 
       expect(map.added, hasLength(1));
+      expect(map.registeredPixelRatios, [2.0]);
       expect(map.updated, hasLength(1));
       expect(map.updated.single.markerId, map.added.single.markerId);
       expect(map.updated.single.options.position.latitude, 12);
@@ -497,6 +498,7 @@ class _FakeMap implements GroupMarkerMap {
   final updated = <Marker>[];
   final removed = <Marker>[];
   final registered = <ImageDescriptor>[];
+  final registeredPixelRatios = <double>[];
   final unregistered = <ImageDescriptor>[];
   final activeMarkers = <String, Marker>{};
   final activeImages = <ImageDescriptor>{};
@@ -532,7 +534,10 @@ class _FakeMap implements GroupMarkerMap {
   }
 
   @override
-  Future<ImageDescriptor> registerImage(ByteData image) async {
+  Future<ImageDescriptor> registerImage(
+    ByteData image, {
+    required double imagePixelRatio,
+  }) async {
     registerStarted?.complete();
     await registerGate;
     if (registerFailures > 0) {
@@ -541,6 +546,7 @@ class _FakeMap implements GroupMarkerMap {
     }
     final descriptor = ImageDescriptor(registeredImageId: 'image-${_nextId++}');
     registered.add(descriptor);
+    registeredPixelRatios.add(imagePixelRatio);
     activeImages.add(descriptor);
     return descriptor;
   }

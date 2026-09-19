@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/api/api_failure.dart';
 import '../../group_riding/application/live_state_publisher.dart';
 import '../../group_riding/domain/live_rider_state.dart';
+import '../../ride_events/domain/ride_event.dart';
 import '../domain/canonical_route.dart';
 import '../domain/ride.dart';
 import '../domain/ride_member.dart';
@@ -18,6 +19,7 @@ typedef RideState = ({
   CanonicalRoute? activeRoute,
   List<RideMember> members,
   List<RideLocationSnapshot> locations,
+  List<RideEvent> events,
   String myMemberId,
 });
 
@@ -107,6 +109,9 @@ class RideApi implements LiveStateSnapshotPublisher {
         .toList(),
     locations: (data['locations'] as List? ?? const [])
         .map((e) => RideLocationSnapshot.fromJson(e as Map<String, dynamic>))
+        .toList(),
+    events: (data['events'] as List? ?? const [])
+        .map((e) => RideEvent.fromJson(e as Map<String, dynamic>))
         .toList(),
     myMemberId: data['myMemberId'] as String,
   );
@@ -241,6 +246,64 @@ class RideApi implements LiveStateSnapshotPublisher {
 
   Future<void> leaveRide(String rideId) async {
     await _invoke({'action': 'leave', 'rideId': rideId});
+  }
+
+  Future<RideEvent> createSos({
+    required String rideId,
+    required String eventId,
+    double? latitude,
+    double? longitude,
+    double? accuracyM,
+    double? routeProgressM,
+    int? routeVersion,
+  }) async {
+    final data = await _invoke({
+      'action': 'create_event',
+      'rideId': rideId,
+      'eventId': eventId,
+      'type': 'sos',
+      'payload': const {'severity': 'urgent'},
+      'latitude': latitude,
+      'longitude': longitude,
+      'accuracyM': accuracyM,
+      'routeProgressM': routeProgressM,
+      'routeVersion': routeVersion,
+    });
+    return RideEvent.fromJson(data['event'] as Map<String, dynamic>);
+  }
+
+  Future<RideEvent> createMessage({
+    required String rideId,
+    required String eventId,
+    String? presetCode,
+    String? text,
+  }) async {
+    final data = await _invoke({
+      'action': 'create_event',
+      'rideId': rideId,
+      'eventId': eventId,
+      'type': 'groupMessage',
+      'payload': {'presetCode': presetCode, 'text': text},
+    });
+    return RideEvent.fromJson(data['event'] as Map<String, dynamic>);
+  }
+
+  Future<RideEvent> acknowledgeEvent(String rideId, String eventId) async {
+    final data = await _invoke({
+      'action': 'acknowledge_event',
+      'rideId': rideId,
+      'eventId': eventId,
+    });
+    return RideEvent.fromJson(data['event'] as Map<String, dynamic>);
+  }
+
+  Future<RideEvent> resolveEvent(String rideId, String eventId) async {
+    final data = await _invoke({
+      'action': 'resolve_event',
+      'rideId': rideId,
+      'eventId': eventId,
+    });
+    return RideEvent.fromJson(data['event'] as Map<String, dynamic>);
   }
 
   @override

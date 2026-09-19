@@ -1,5 +1,6 @@
 import { assertEquals } from "jsr:@std/assert@1";
 import {
+  type CreateRideEventInput,
   type CreateRideInput,
   handleRideApiAction,
   type InsertRideRouteInput,
@@ -43,6 +44,7 @@ class FakeRideApiDeps implements RideApiDeps {
   atomicLeaveCalls = 0;
   locationCalls: LocationCall[] = [];
   avatarCalls: Array<{ memberId: string; avatarPath: string | null }> = [];
+  events: RideEventRecord[] = [];
 
   private newId(prefix: string): string {
     return `${prefix}-${this.nextId++}`;
@@ -160,8 +162,55 @@ class FakeRideApiDeps implements RideApiDeps {
     return Promise.resolve([]);
   }
 
-  listEvents(_rideId: string): Promise<RideEventRecord[]> {
-    return Promise.resolve([]);
+  listEvents(rideId: string): Promise<RideEventRecord[]> {
+    return Promise.resolve(
+      this.events.filter((event) => event.rideId === rideId),
+    );
+  }
+
+  getEvent(rideId: string, eventId: string): Promise<RideEventRecord | null> {
+    return Promise.resolve(
+      this.events.find((event) =>
+        event.rideId === rideId && event.id === eventId
+      ) ?? null,
+    );
+  }
+
+  createEvent(input: CreateRideEventInput): Promise<RideEventRecord> {
+    const now = new Date().toISOString();
+    const event: RideEventRecord = {
+      ...input,
+      status: "open",
+      createdAt: now,
+      updatedAt: now,
+      acknowledgedAt: null,
+      acknowledgedByMemberId: null,
+      resolvedAt: null,
+      resolvedByMemberId: null,
+    };
+    this.events.push(event);
+    return Promise.resolve(event);
+  }
+
+  acknowledgeEvent(
+    eventId: string,
+    memberId: string,
+  ): Promise<RideEventRecord> {
+    const event = this.events.find((candidate) => candidate.id === eventId)!;
+    event.status = "acknowledged";
+    event.acknowledgedAt = new Date().toISOString();
+    event.acknowledgedByMemberId = memberId;
+    event.updatedAt = event.acknowledgedAt;
+    return Promise.resolve(event);
+  }
+
+  resolveEvent(eventId: string, memberId: string): Promise<RideEventRecord> {
+    const event = this.events.find((candidate) => candidate.id === eventId)!;
+    event.status = "resolved";
+    event.resolvedAt = new Date().toISOString();
+    event.resolvedByMemberId = memberId;
+    event.updatedAt = event.resolvedAt;
+    return Promise.resolve(event);
   }
 
   getActiveRoute(rideId: string): Promise<RideRouteRecord | null> {
@@ -809,4 +858,96 @@ Deno.test("ending a ride returns the ended ride and blocks later state reads", a
   assertEquals((result.ride as RideRecord).status, "ended");
   assertEquals(deps.atomicEndCalls, 1);
   assertEquals(laterState, { error: "ride_not_found" });
+});
+
+Deno.test("an active rider creates one idempotent open SOS", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  const member = deps.seedMember(ride.id, "rider-1", "rider");
+  const eventId = "11111111-1111-4111-8111-111111111111";
+
+  const first = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "create_event",
+    rideId: ride.id,
+    eventId,
+    type: "sos",
+    payload: { severity: "anything" },
+  });
+  const retry = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "create_event",
+    rideId: ride.id,
+    eventId,
+    type: "sos",
+  });
+
+  assertEquals((first.event as RideEventRecord).memberId, member.id);
+  assertEquals((first.event as RideEventRecord).payload, {
+    severity: "urgent",
+  });
+  assertEquals(retry.event, first.event);
+  assertEquals(deps.events.length, 1);
+});
+
+Deno.test("group message presets are normalized and custom text is bounded", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "rider-1", "rider");
+
+  const preset = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "create_event",
+    rideId: ride.id,
+    eventId: "22222222-2222-4222-8222-222222222222",
+    type: "groupMessage",
+    payload: { presetCode: "break_5" },
+  });
+  const invalid = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "create_event",
+    rideId: ride.id,
+    eventId: "33333333-3333-4333-8333-333333333333",
+    type: "groupMessage",
+    payload: { text: "x".repeat(121) },
+  });
+
+  assertEquals((preset.event as RideEventRecord).type, "talk");
+  assertEquals((preset.event as RideEventRecord).payload, {
+    presetCode: "break_5",
+    text: "Break — 5 minutes",
+    category: "break",
+  });
+  assertEquals(invalid, { error: "invalid_message" });
+});
+
+Deno.test("another rider acknowledges SOS and only sender or leader resolves it", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  deps.seedMember(ride.id, "sender", "rider");
+  deps.seedMember(ride.id, "helper", "rider");
+  const eventId = "44444444-4444-4444-8444-444444444444";
+  await handleRideApiAction(deps, { userId: "sender" }, {
+    action: "create_event",
+    rideId: ride.id,
+    eventId,
+    type: "sos",
+  });
+
+  const acknowledged = await handleRideApiAction(deps, { userId: "helper" }, {
+    action: "acknowledge_event",
+    rideId: ride.id,
+    eventId,
+  });
+  assertEquals((acknowledged.event as RideEventRecord).status, "acknowledged");
+  const forbidden = await handleRideApiAction(deps, { userId: "helper" }, {
+    action: "resolve_event",
+    rideId: ride.id,
+    eventId,
+  });
+  const resolved = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "resolve_event",
+    rideId: ride.id,
+    eventId,
+  });
+
+  assertEquals(forbidden, { error: "event_resolve_forbidden" });
+  assertEquals((resolved.event as RideEventRecord).status, "resolved");
 });

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ridegether_v2/features/group_riding/data/realtime_ride_channel.dart';
 import 'package:ridegether_v2/features/group_riding/domain/live_rider_state.dart';
+import 'package:ridegether_v2/features/ride_events/domain/ride_event.dart';
 
 void main() {
   final now = DateTime.utc(2026, 9, 18, 12);
@@ -126,6 +127,47 @@ void main() {
       await subscription.cancel();
     },
   );
+
+  test('emits validated ride events on the distinct event stream', () async {
+    final adapters = FakeAdapters();
+    final channel = SupabaseRealtimeRideChannel(
+      rideId: 'ride-1',
+      memberId: 'member-1',
+      adapterFactory: adapters.create,
+      timerFactory: FakePeriodicTimers().create,
+      now: () => now,
+    );
+    final received = <RideEvent>[];
+    final subscription = channel.events.listen(received.add);
+
+    await channel.connect();
+    adapters.adapters.single.emitEvent({
+      'id': 'event-1',
+      'rideId': 'ride-1',
+      'memberId': 'member-2',
+      'type': 'sos',
+      'status': 'open',
+      'payload': {'severity': 'urgent'},
+      'createdAt': '2026-09-18T12:00:00Z',
+      'updatedAt': '2026-09-18T12:00:00Z',
+    });
+    adapters.adapters.single.emitEvent({
+      'id': 'wrong-ride',
+      'rideId': 'ride-2',
+      'memberId': 'member-2',
+      'type': 'sos',
+      'status': 'open',
+      'createdAt': '2026-09-18T12:00:00Z',
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    expect(received, hasLength(1));
+    expect(received.single.id, 'event-1');
+    expect(received.single.isSos, isTrue);
+
+    await subscription.cancel();
+    await channel.dispose();
+  });
 }
 
 class AdapterRequest {
@@ -190,6 +232,7 @@ class FakeAdapter implements RealtimeChannelAdapter {
   final bool delayDispose;
   final void Function() onSubscribed;
   final _broadcasts = StreamController<Map<String, dynamic>>.broadcast();
+  final _eventBroadcasts = StreamController<Map<String, dynamic>>.broadcast();
   final _disposeCompleter = Completer<void>();
   void Function(RealtimeAdapterStatus status)? _statusListener;
   bool subscribed = false;
@@ -199,7 +242,12 @@ class FakeAdapter implements RealtimeChannelAdapter {
   @override
   Stream<Map<String, dynamic>> get broadcasts => _broadcasts.stream;
 
+  @override
+  Stream<Map<String, dynamic>> get eventBroadcasts => _eventBroadcasts.stream;
+
   void emit(Map<String, dynamic> payload) => _broadcasts.add(payload);
+
+  void emitEvent(Map<String, dynamic> payload) => _eventBroadcasts.add(payload);
 
   void status(RealtimeAdapterStatus status) => _statusListener?.call(status);
 
@@ -226,6 +274,7 @@ class FakeAdapter implements RealtimeChannelAdapter {
     if (delayDispose) await _disposeCompleter.future;
     disposed = true;
     await _broadcasts.close();
+    await _eventBroadcasts.close();
   }
 }
 
