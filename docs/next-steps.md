@@ -1,30 +1,90 @@
-# RideGether V2 — Next steps
+# RideGether V2 — Delivery roadmap
 
-The live Supabase backend, Android navigation, route selection, and live remote-rider markers are running on the Galaxy tablet and Android phone. See [android-live-progress.md](android-live-progress.md) for build and verification evidence.
+The live Supabase backend, Android navigation, dynamic route selection, and
+remote-rider markers are running on the Galaxy tablet and Android phone. See
+[android-live-progress.md](android-live-progress.md) for current build evidence.
 
-## 1. Add SOS and group messages
+Work proceeds in the following order. Cost optimization is outside this delivery
+sequence and remains documented only in [operating-costs.md](operating-costs.md).
 
-Implement the vertical slices in [the SOS and group messages plan](superpowers/plans/2026-09-19-sos-group-messaging.md). This work uses durable `ride_events` plus the existing private realtime ride channel, adds SOS acknowledgement/resolution, and reduces the normal remote-rider marker from 96 x 122 to 72 x 92.
+## Step 1 — Add SOS and Message/Break
 
-Break and message are one feature: one composer contains break-related presets, general presets, and a custom message field limited to 120 characters. Voice chat, automatic emergency-service calling, and automatic group rerouting remain deferred.
+Implement [the SOS and group messages plan](superpowers/plans/2026-09-19-sos-group-messaging.md).
 
-## 2. Complete private-realtime production configuration
+- Add an always-visible SOS action with a two-second press-and-hold.
+- Deliver SOS to every active rider with sender, latest available location,
+  acknowledge, resolve, map focus, and remote-marker emphasis.
+- Add one Message composer with break presets, general presets, and custom text
+  limited to 120 characters.
+- Persist events in `ride_events` and broadcast changes on the existing private
+  ride channel so reconnecting riders recover missed events.
+- Add foreground banners, Android alert channels, notification permission, and
+  locked-screen notifications while the active navigation process is alive.
+- In Supabase Realtime Settings, turn **Allow public access** off before calling
+  the private event channel production-ready.
+- Validate the complete flow in both directions on the phone and tablet.
 
-In Supabase Dashboard → Realtime Settings, turn **Allow public access** off. The app already uses a private topic and membership-based policies, but this project setting is still a production gate.
+## Step 2 — Make rider images smaller
 
-## 3. Run resilience and alert testing
+Implement [the smaller rider markers plan](superpowers/plans/2026-09-19-smaller-rider-markers.md).
 
-- Verify delayed/stale marker state and recovery after temporary network loss.
-- Verify leave/end/logout removes remote markers and stops sharing.
-- Verify SOS in both directions, acknowledgement, resolution, missing/stale location, and duplicate suppression.
-- Verify every message preset, custom text validation, and message rate limiting.
-- Verify foreground, locked-screen, permission-denied, and reconnect alert behavior.
-- Confirm the 72 x 92 marker remains legible without covering the route on both devices.
+- Reduce remote-rider bitmaps from 96 x 122 to 72 x 92.
+- Scale photos, initials, names, borders, freshness styling, and SOS styling
+  together.
+- Keep SOS inside the same footprint instead of enlarging the marker.
+- Confirm readability and route visibility on both Android devices.
 
-## 4. Later work
+## Step 3 — Add the opening experience and new logo
 
-- Replace debug signing with a private upload keystore before Play Store publication, and add its SHA-1 to the Android key restriction.
-- Add route-progress left-behind alerts and Regroup behavior.
-- Stage 4: route changes, deep links, store hardening, and release automation.
-- Add FCM/APNs before claiming SOS delivery when the app process is closed.
-- iOS: build and test on macOS after the Android flow is accepted.
+Design the launch experience after receiving the final quotes from the user.
+
+- Replace the current visual identity with the approved RideGether logo.
+- Produce Android adaptive, foreground, background, monochrome, launcher, and
+  in-app logo assets from one source design.
+- Keep the native Android splash fast, then show a short Flutter logo animation
+  and one supplied quote on a cold app launch.
+- Avoid delaying navigation recovery when the app returns from the background.
+- Respect reduced-motion accessibility settings and provide a static fallback.
+- Test portrait/landscape, phone/tablet, light/dark appearance, and cold/warm
+  launch behavior.
+
+Inputs still needed for this step:
+
+- the exact quote text and preferred order or randomization;
+- any logo concept, colors, symbol, or reference the user wants retained.
+
+## Step 4 — Publish Android in Google Play
+
+- Finish two-device resilience, SOS/message, notification, lock/unlock, network
+  loss, leave/end/logout, and long-session testing.
+- Add closed-app SOS delivery before making that reliability claim publicly.
+- Create a private upload keystore, configure release signing, and register the
+  release SHA-1/SHA-256 with the restricted Google Android key.
+- Produce and verify a release Android App Bundle (`.aab`).
+- Prepare the privacy policy, Data safety declaration, permission explanations,
+  screenshots, feature graphic, icon, store description, support details, and
+  release notes.
+- Run Play internal/closed testing and satisfy the Play Console requirements in
+  effect when this step begins.
+- Promote the tested build to production only after crash-free device evidence
+  and backend production configuration are complete.
+
+## Step 5 — Build and release iOS
+
+- Use macOS, Xcode, and an Apple Developer account for signing and distribution.
+- Configure the iOS bundle identifier, Google Navigation/Maps key restrictions,
+  location permissions, background modes, notification permissions, and APNs.
+- Port and test route selection, navigation, live rider markers, SOS, group
+  messages, launch animation, logo, and lifecycle recovery.
+- Test one iPhone pair and a mixed Android/iPhone ride.
+- Prepare App Store privacy disclosures, screenshots, TestFlight testing, and
+  App Store submission.
+
+## Deferred beyond these five steps
+
+- Route-progress left-behind alerts and Regroup behavior.
+- Leader route changes during an active ride.
+- Deep links and richer web landing integration.
+- Voice chat, message attachments, reactions, and conversation threads.
+- Automatic emergency-service calling or automatic group diversion.
+- Operating-cost optimization.

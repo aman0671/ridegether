@@ -13,10 +13,7 @@
   event type, recent-activity list, and notification channel.
 - The composer contains break-related presets, general quick-message presets,
   and a custom message field limited to 120 characters.
-- Reduce the normal remote-rider marker from its current 96 x 122 bitmap to a
-  72 x 92 bitmap (72 px avatar plus a 20 px name area), then confirm legibility
-  on both the phone and tablet.
-- All active riders can create events and acknowledge events from another rider.
+- All active riders can create events and acknowledge an SOS from another rider.
 - The event sender or ride leader can resolve an SOS.
 - Navigation continues unchanged; no event automatically reroutes the group.
 
@@ -178,12 +175,6 @@ Update `RideApi`, `RideState`, and `RideSessionState` to parse and retain events
 
 Add a marker-emphasis method to `GoogleGroupOverlayController` so an SOS changes only the affected remote rider marker. Resolving the SOS restores the normal photo/initials marker.
 
-As part of the marker change, scale the avatar diameter, initials, name text,
-freshness stroke, and padding together. Keep the normal marker at 72 x 92.
-Render the SOS state inside that same footprint with a red border/badge instead
-of enlarging the bitmap. Update the renderer dimension test and verify that the
-short name remains readable at normal navigation zoom on both target devices.
-
 ## Android alerts
 
 Foreground behavior:
@@ -201,86 +192,6 @@ Background or locked-device behavior:
 - do not use a full-screen intent and do not bypass the user's silent/Do Not Disturb settings.
 
 Local notifications work while the active navigation process and realtime connection remain alive. Reliable delivery after the process is killed requires push delivery (FCM/APNs). Treat that as a release gate for describing SOS as available when the app is closed; until then, label it as an active-ride group alert.
-
-## Seven-rider operating-cost model
-
-Pricing checked on 2026-09-19. This baseline assumes one active ride lasting one
-hour, seven connected riders, a 2.5-second position broadcast, a 12-second
-location snapshot, a five-second state refresh, and one normal Navigation SDK
-destination request per rider.
-
-### Supabase usage per group ride-hour
-
-- Position sends: `7 × 3,600 / 2.5 = 10,080` broadcasts.
-- Supabase counts one sent message plus one per receiver. With six receivers,
-  each position broadcast counts as seven messages: `70,560` Realtime messages.
-- Location snapshots: `7 × 3,600 / 12 = 2,100` Edge Function calls.
-- State refreshes: `7 × 3,600 / 5 = 5,040` Edge Function calls.
-- Total Edge Function invocations: approximately `7,140` per ride-hour, plus a
-  small number of create/join/start/message calls.
-- Peak Realtime connections: seven.
-
-Current Supabase quotas and overage rates:
-
-| Plan | Included Realtime | Included Edge calls | Approx. included 7-rider ride-hours |
-|---|---:|---:|---:|
-| Free | 2 million/month | 500,000/month | 28 hours, limited by Realtime |
-| Pro | 5 million/month | 2 million/month | 70 hours, limited by Realtime |
-
-Pro starts at USD 25/month for one Micro project after its compute credit.
-Realtime overage is sold in one-million-message packages at USD 2.50, so each
-package covers about 14 additional seven-rider ride-hours. Edge overage is USD 2
-per one-million-invocation package and is not the first constraint at this size.
-
-Example monthly backend totals, before tax:
-
-| One-hour rides/month | Realtime messages | Edge invocations | Expected Supabase cost |
-|---:|---:|---:|---:|
-| 10 | 705,600 | 71,400 | USD 0 on Free |
-| 25 | 1,764,000 | 178,500 | USD 0 on Free |
-| 70 | 4,939,200 | 499,800 | USD 25 on Pro |
-| 100 | 7,056,000 | 714,000 | About USD 32.50 on Pro |
-
-Free projects that consistently exceed quota can be restricted rather than
-silently charging overage, so production should move to Pro before the Free
-Realtime allowance is routinely approached.
-
-### Google Maps Platform
-
-Google bills Navigation SDK when `setDestinations` is called, per destination,
-not per hour. A normal seven-rider ride therefore creates seven Navigation
-Request events. For an India-eligible billing account, the current free cap is
-7,000 Navigation Requests/month, followed by USD 8 per 1,000. That is roughly
-1,000 seven-rider ride starts inside the monthly free cap and USD 0.056 per
-seven-rider ride above it. A navigation restart or an off-route rejoin can call
-`setDestinations` again and adds another billable request.
-
-Creating one ride normally adds one Routes Compute Routes request and two Place
-Details requests. The India free caps (70,000 Routes Essentials and 35,000 Place
-Details Pro events) are much higher than the expected early usage. Completed
-Autocomplete sessions use the no-charge Autocomplete Session Usage SKU; an
-abandoned search can create chargeable Autocomplete requests.
-
-Official pricing references:
-
-- https://supabase.com/docs/guides/platform/manage-your-usage/realtime-messages
-- https://supabase.com/docs/guides/platform/billing-on-supabase
-- https://supabase.com/pricing
-- https://developers.google.com/maps/billing-and-pricing/pricing-india
-- https://developers.google.com/maps/billing-and-pricing/sku-details
-- https://developers.google.com/maps/documentation/places/web-service/session-pricing
-
-### Cost controls to implement or measure
-
-- Change the five-second full-state poll to reconnect-driven refresh plus a
-  slower safety poll after event recovery is proven. Moving it to 30 seconds
-  reduces Edge calls from about 7,140 to 2,940 per ride-hour.
-- Measure whether a five-second adaptive position interval remains visually
-  smooth with existing marker interpolation. It would halve Realtime usage to
-  about 35,280 messages per seven-rider ride-hour.
-- Record Navigation SDK destination-request counts so unexpected restarts or
-  repeated rejoin cycles cannot create silent Google billing growth.
-- Add monthly quota alerts in Supabase and Google Cloud before public testing.
 
 ## Implementation tasks
 
@@ -319,8 +230,6 @@ Official pricing references:
 
 ### Task 6: SOS marker state
 
-- Reduce the standard rider marker from 96 x 122 to 72 x 92 and scale its
-  internal drawing constants proportionally.
 - Add the red SOS ring/badge to remote rider markers.
 - Center the map from `View rider`.
 - Restore the normal marker on resolve, leave, or ride end.
@@ -340,9 +249,6 @@ Official pricing references:
 - Verify hold cancellation, one unresolved SOS, acknowledge, resolve, reconnect recovery, and stale/missing location handling.
 - Verify every preset, a custom message, the 120-character boundary, blank
   rejection, control-character rejection, and rate limiting.
-- Compare the 72 x 92 rider marker on the phone and tablet at normal navigation
-  zoom; confirm the photo/initials and short name are readable without covering
-  the route.
 - Lock each receiving device and verify notification behavior.
 - Disable notifications and verify foreground banners still work.
 - Disconnect realtime, create/recover an event through authoritative refresh, and confirm no duplicates.
@@ -355,16 +261,14 @@ Official pricing references:
 3. SOS shows the sender and latest available location without exposing data outside the ride.
 4. Another rider can acknowledge it; only the sender or leader can resolve it.
 5. The remote rider marker remains visibly flagged until resolution.
-6. Normal rider markers render at 72 x 92, remain readable, and cover less of
-   the route on both target devices; SOS styling does not enlarge them.
-7. Any active rider can send a break-related preset, a general preset, or a
+6. Any active rider can send a break-related preset, a general preset, or a
    custom message of up to 120 characters from one Message composer.
-8. Group messages arrive once, appear in recent activity, and do not require resolution.
-9. Missed realtime messages recover through state refresh without duplication.
-10. Alerts never stop or restart Google navigation and do not change the canonical route.
-11. Leave, end, logout, or loss of membership removes event UI and channel access.
-12. Background notifications work when the active navigation process is alive and permission is granted.
-13. Existing create/join/routes/navigation/live-marker behavior passes regression testing on both Android devices.
+7. Group messages arrive once, appear in recent activity, and do not require resolution.
+8. Missed realtime messages recover through state refresh without duplication.
+9. Alerts never stop or restart Google navigation and do not change the canonical route.
+10. Leave, end, logout, or loss of membership removes event UI and channel access.
+11. Background notifications work when the active navigation process is alive and permission is granted.
+12. Existing create/join/routes/navigation/live-marker behavior passes regression testing on both Android devices.
 
 ## Deferred work
 
@@ -375,3 +279,5 @@ Official pricing references:
 - Emergency contact calling before phone numbers and consent are designed.
 - Guaranteed closed-app delivery until FCM/APNs device registration and push sending are implemented.
 - iOS notification/UI integration.
+- Operating-cost optimization; the current usage calculation is retained in
+  `docs/operating-costs.md` for later work.
