@@ -1,15 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import 'features/opening/presentation/opening_experience.dart';
+
 class RideGetherApp extends StatefulWidget {
   const RideGetherApp({
     super.key,
     required this.router,
     this.startupDiagnostic,
+    this.showOpeningExperience = false,
   });
 
   final GoRouter router;
   final String? startupDiagnostic;
+  final bool showOpeningExperience;
 
   static final messengerKey = GlobalKey<ScaffoldMessengerState>();
 
@@ -27,6 +31,8 @@ class RideGetherApp extends StatefulWidget {
 
 class _RideGetherAppState extends State<RideGetherApp> {
   late bool _showStartupDiagnostic = widget.startupDiagnostic != null;
+  late bool _showOpeningExperience =
+      widget.showOpeningExperience && widget.startupDiagnostic == null;
 
   @override
   Widget build(BuildContext context) {
@@ -35,21 +41,37 @@ class _RideGetherAppState extends State<RideGetherApp> {
       routerConfig: widget.router,
       scaffoldMessengerKey: RideGetherApp.messengerKey,
       builder: (context, child) {
-        if (!_showStartupDiagnostic) return child ?? const SizedBox.shrink();
-        return Column(
+        Widget content = child ?? const SizedBox.shrink();
+        if (_showStartupDiagnostic) {
+          content = Column(
+            children: [
+              MaterialBanner(
+                content: SelectableText(widget.startupDiagnostic!),
+                actions: [
+                  TextButton(
+                    onPressed: () => setState(() {
+                      _showStartupDiagnostic = false;
+                    }),
+                    child: const Text('Dismiss'),
+                  ),
+                ],
+              ),
+              Expanded(child: content),
+            ],
+          );
+        }
+        if (!_showOpeningExperience) return content;
+        return Stack(
+          fit: StackFit.expand,
           children: [
-            MaterialBanner(
-              content: SelectableText(widget.startupDiagnostic!),
-              actions: [
-                TextButton(
-                  onPressed: () => setState(() {
-                    _showStartupDiagnostic = false;
-                  }),
-                  child: const Text('Dismiss'),
-                ),
-              ],
+            ExcludeSemantics(child: content),
+            OpeningExperience(
+              onComplete: () {
+                if (mounted) {
+                  setState(() => _showOpeningExperience = false);
+                }
+              },
             ),
-            Expanded(child: child ?? const SizedBox.shrink()),
           ],
         );
       },

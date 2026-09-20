@@ -41,6 +41,7 @@ Future<void> main() async {
     RideGetherApp(
       router: appRouter.router,
       startupDiagnostic: previousNavigationExit,
+      showOpeningExperience: true,
     ),
   );
 }

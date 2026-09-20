@@ -1,10 +1,10 @@
 # Android live build progress
 
-Last verified: 2026-09-19
+Last verified: 2026-09-20
 
 Branch: `feat/live-rider-markers`
 
-Current test artifact: Android build 18
+Current test artifact: Android build 19
 
 ## Current functionality
 
@@ -24,6 +24,9 @@ Current test artifact: Android build 18
   and an alert sound for SOS.
 - Events persist in `ride_events`, arrive through the existing private
   Realtime channel, and are restored from authoritative ride-state polling.
+- Cold app launch plays the approved six-second RideGether MP4. Reduced-motion
+  mode or a video initialization failure shows the approved final logo frame,
+  and Android launcher icons use the same artwork.
 
 ## Live backend
 
@@ -42,7 +45,7 @@ Current test artifact: Android build 18
 ## Verification
 
 - `flutter analyze`: no issues.
-- `flutter test`: 147 tests passed.
+- `flutter test`: 150 tests passed.
 - `deno test supabase/functions/ride-api-v2/ride_api_contract_test.ts`: 41 tests
   passed.
 - `git diff --check`: clean.
@@ -50,15 +53,21 @@ Current test artifact: Android build 18
   (`SM-X610`, Android 15/API 35) and Xiaomi `23122PCD1I` (Android 15/API 35).
 - Build 18 has automated verification and still needs the SOS, Message, map
   focus, and smaller-marker flows checked on both physical devices.
+- Build 19 adds the opening video and logo. Its release APK passed packaging and
+  embedded-asset hash verification; physical cold/warm-launch checks remain.
 
-## Build 18 APK
+## Build 19 APK
 
-`ridegether_v2/pubspec.yaml` is `1.0.0+18`. The universal release APK reports
-package `app.ridegether.mobile`, version name `1.0.0`, and version code `18`.
+`ridegether_v2/pubspec.yaml` is `1.0.0+19`. The ARM64 release APK reports
+package `app.ridegether.mobile`, version name `1.0.0`, and split version code
+`2019`.
 
-- `ridegether_v2/build/app/outputs/flutter-apk/app-release.apk`
-- Size: 93,653,240 bytes
-- SHA-256: `EA0D6FBD453CD6B15FD5A100663E9164F642DD2A8736150ACA6E7BC08FD763EB`
+- `ridegether_v2/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`
+- Size: 47,687,137 bytes
+- SHA-256: `2FEFB0C04821EDDCD526F0BB61C4B3C6C4D453BD1BDD60A9049CA0F3E5DD1B44`
+- The embedded intro MP4 SHA-256 is
+  `1B6138DF07E5CF5ECBE26432CFB21279FC35218B2B12D1D8B552B815CBCF22DF`,
+  exactly matching the supplied source file.
 
 No Android device was attached when this artifact was produced, so it has not
 yet been installed.

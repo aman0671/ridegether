@@ -38,24 +38,21 @@ is implemented in build 18.
 - Keep SOS inside the same footprint instead of enlarging the marker.
 - Confirm readability and route visibility on both Android devices.
 
-## Step 3 — Add the opening experience and new logo
+## Step 3 — Add the opening experience and new logo (implemented; device validation pending)
 
-Design the launch experience after receiving the final quotes from the user.
+Build 19 uses the approved six-second portrait MP4 unchanged as the cold-launch
+opening experience.
 
-- Replace the current visual identity with the approved RideGether logo.
-- Produce Android adaptive, foreground, background, monochrome, launcher, and
-  in-app logo assets from one source design.
-- Keep the native Android splash fast, then show a short Flutter logo animation
-  and one supplied quote on a cold app launch.
-- Avoid delaying navigation recovery when the app returns from the background.
-- Respect reduced-motion accessibility settings and provide a static fallback.
-- Test portrait/landscape, phone/tablet, light/dark appearance, and cold/warm
-  launch behavior.
-
-Inputs still needed for this step:
-
-- the exact quote text and preferred order or randomization;
-- any logo concept, colors, symbol, or reference the user wants retained.
+- The video plays once on a fresh process start and is not replayed when the app
+  returns from the background.
+- A saved Navigation SDK crash diagnostic takes priority over the opening video.
+- Reduced-motion mode and video initialization failure use the approved final
+  logo frame as a short static fallback.
+- The Android launcher icon uses the same approved logo, wordmark, and tagline.
+- The video is muted in the app; its picture, timing, colors, and animation are
+  otherwise unchanged.
+- Validate cold/warm launch, portrait/landscape, phone/tablet, and the installed
+  launcher icon on physical devices.
 
 ## Step 4 — Publish Android in Google Play
 
