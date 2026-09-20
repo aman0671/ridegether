@@ -63,6 +63,7 @@ const canonicalRouteJson = {
   'originLng': 2.0,
   'destinationLat': 3.0,
   'destinationLng': 4.0,
+  'travelMode': 'TWO_WHEELER',
 };
 
 void main() {
@@ -101,6 +102,7 @@ void main() {
     );
 
     expect(client.lastBody!['action'], 'create');
+    expect(client.lastBody!['travelMode'], 'TWO_WHEELER');
     expect(result.ride.id, 'ride-1');
     expect(result.member.role, 'leader');
   });
@@ -245,6 +247,25 @@ void main() {
     expect(candidates.single.routeToken, 'token-1');
   });
 
+  test(
+    'setTravelMode persists the leader route mode and parses the ride',
+    () async {
+      final client = FakeRideApiClient({
+        'ride': {...rideJson, 'travelMode': 'TWO_WHEELER'},
+      });
+      final api = RideApi(client);
+
+      final ride = await api.setTravelMode('ride-1', 'TWO_WHEELER');
+
+      expect(client.lastBody, {
+        'action': 'set_travel_mode',
+        'rideId': 'ride-1',
+        'travelMode': 'TWO_WHEELER',
+      });
+      expect(ride.travelMode, 'TWO_WHEELER');
+    },
+  );
+
   test('selectRoute sends the chosen candidate and parses the stored canonical route', () async {
     final client = FakeRideApiClient({'activeRoute': canonicalRouteJson});
     final api = RideApi(client);
@@ -263,6 +284,7 @@ void main() {
       'candidate': candidate.toJson(),
     });
     expect(route.version, 1);
+    expect(route.travelMode, 'TWO_WHEELER');
   });
 
   test('startRide parses the now-active ride', () async {

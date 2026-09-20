@@ -49,9 +49,11 @@ class AvatarFlowClient implements RideApiClient {
 
   final String joinStatus;
   int setAvatarCalls = 0;
+  final calls = <Map<String, dynamic>>[];
 
   @override
   Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
+    calls.add(body);
     switch (body['action']) {
       case 'place_search':
         return {
@@ -401,7 +403,8 @@ void main() {
   testWidgets('create without a photo still opens route choice', (
     tester,
   ) async {
-    final api = RideApi(AvatarFlowClient());
+    final client = AvatarFlowClient();
+    final api = RideApi(client);
     final appRouter = AppRouter(api, avatarRepository: avatarRepository(api));
     await tester.pumpWidget(RideGetherApp(router: appRouter.router));
     await tester.tap(find.text('Create Ride'));
@@ -415,9 +418,70 @@ void main() {
       appRouter.router.routeInformationProvider.value.uri.path,
       '/ride/ride-1/routes',
     );
+    expect(
+      client.calls.singleWhere(
+        (call) => call['action'] == 'create',
+      )['travelMode'],
+      'TWO_WHEELER',
+    );
     await tester.pumpWidget(const SizedBox());
     appRouter.router.dispose();
     appRouter.sessionController.dispose();
+  });
+
+  testWidgets('route mode switch persists car and reloads route options', (
+    tester,
+  ) async {
+    final client = f.FakeRideApiClient([
+      {
+        'ride': {...f.rideJson, 'travelMode': 'TWO_WHEELER'},
+        'activeRoute': null,
+        'members': [f.memberJson],
+        'myMemberId': 'member-1',
+      },
+      {'candidates': <Map<String, dynamic>>[]},
+      {
+        'ride': {...f.rideJson, 'travelMode': 'DRIVE'},
+      },
+      {
+        'candidates': [
+          {
+            'routeToken': 'car-token',
+            'encodedPolyline': '???_pR',
+            'distanceM': 1200,
+            'durationS': 480,
+          },
+        ],
+      },
+    ]);
+    final api = RideApi(client);
+    final controller = RideSessionController(api);
+    await controller.join('ABCD-1234', 'Leader');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RouteChoiceScreen(
+          rideApi: api,
+          sessionController: controller,
+          routeMapBuilder: (_, _, _) => const SizedBox(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('routeModeMotorcycle')), findsOneWidget);
+    expect(find.byKey(const Key('routeModeCar')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('routeModeCar')));
+    await tester.pumpAndSettle();
+
+    expect(client.bodies.map((body) => body['action']), [
+      'join',
+      'route_options',
+      'set_travel_mode',
+      'route_options',
+    ]);
+    expect(controller.state.ride?.travelMode, 'DRIVE');
+    expect(find.text('8 min  •  1.2 km'), findsOneWidget);
   });
 
   testWidgets('upload failure navigates, stays visible, and is not reused', (

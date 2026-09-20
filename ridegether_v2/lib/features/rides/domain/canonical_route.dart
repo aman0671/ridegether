@@ -9,6 +9,7 @@ class CanonicalRoute {
     required this.originLng,
     required this.destinationLat,
     required this.destinationLng,
+    this.travelMode = 'DRIVE',
   });
 
   final int version;
@@ -20,16 +21,18 @@ class CanonicalRoute {
   final double originLng;
   final double destinationLat;
   final double destinationLng;
+  final String travelMode;
 
   factory CanonicalRoute.fromJson(Map<String, dynamic> json) => CanonicalRoute(
-        version: json['version'] as int,
-        routeToken: json['routeToken'] as String,
-        encodedPolyline: json['encodedPolyline'] as String,
-        distanceM: json['distanceM'] as int,
-        durationS: json['durationS'] as int,
-        originLat: (json['originLat'] as num).toDouble(),
-        originLng: (json['originLng'] as num).toDouble(),
-        destinationLat: (json['destinationLat'] as num).toDouble(),
-        destinationLng: (json['destinationLng'] as num).toDouble(),
-      );
+    version: json['version'] as int,
+    routeToken: json['routeToken'] as String,
+    encodedPolyline: json['encodedPolyline'] as String,
+    distanceM: json['distanceM'] as int,
+    durationS: json['durationS'] as int,
+    originLat: (json['originLat'] as num).toDouble(),
+    originLng: (json['originLng'] as num).toDouble(),
+    destinationLat: (json['destinationLat'] as num).toDouble(),
+    destinationLng: (json['destinationLng'] as num).toDouble(),
+    travelMode: json['travelMode'] as String? ?? 'DRIVE',
+  );
 }

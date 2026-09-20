@@ -201,6 +201,10 @@ export interface RideApiDeps {
   selectRoute(
     input: Omit<InsertRideRouteInput, "version">,
   ): Promise<RideRouteRecord>;
+  setTravelMode(
+    rideId: string,
+    travelMode: TravelMode,
+  ): Promise<RideRecord | null>;
   startRide(rideId: string, userId: string): Promise<RideRecord>;
   endRide(rideId: string, userId: string): Promise<RideRecord>;
   leaveRide(rideId: string, userId: string): Promise<void>;
@@ -360,6 +364,11 @@ async function handleCreate(
     throw new RideApiError("invalid_ride_details");
   }
 
+  const travelMode = body.travelMode ?? "TWO_WHEELER";
+  if (travelMode !== "DRIVE" && travelMode !== "TWO_WHEELER") {
+    throw new RideApiError("invalid_travel_mode");
+  }
+
   const created = await deps.createRide({
     leaderUserId: auth.userId,
     displayName,
@@ -372,7 +381,7 @@ async function handleCreate(
     destinationName,
     destinationLat,
     destinationLng,
-    travelMode: body.travelMode === "TWO_WHEELER" ? "TWO_WHEELER" : "DRIVE",
+    travelMode,
     behindThresholdM,
   });
 
@@ -504,6 +513,26 @@ async function handleSelectRoute(
   });
 
   return { activeRoute };
+}
+
+async function handleSetTravelMode(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const rideId = asNonEmptyString(body.rideId);
+  if (!rideId) throw new RideApiError("ride_not_found");
+  const ride = await requireRide(deps, rideId);
+  requireLeader(ride, auth.userId);
+  if (ride.status !== "waiting") {
+    throw new RideApiError("active_route_change_not_enabled");
+  }
+  if (body.travelMode !== "DRIVE" && body.travelMode !== "TWO_WHEELER") {
+    throw new RideApiError("invalid_travel_mode");
+  }
+  const updated = await deps.setTravelMode(ride.id, body.travelMode);
+  if (!updated) throw new RideApiError("active_route_change_not_enabled");
+  return { ride: updated };
 }
 
 async function handleStart(
@@ -804,6 +833,8 @@ export async function handleRideApiAction(
         return await handleState(deps, auth, body);
       case "route_options":
         return await handleRouteOptions(deps, auth, body);
+      case "set_travel_mode":
+        return await handleSetTravelMode(deps, auth, body);
       case "select_route":
         return await handleSelectRoute(deps, auth, body);
       case "start":
@@ -837,6 +868,7 @@ export async function handleRideApiAction(
       "leader_must_end",
       "route_required",
       "active_route_change_not_enabled",
+      "invalid_travel_mode",
     ]);
     if (
       error && typeof error === "object" && "message" in error &&
@@ -1174,6 +1206,15 @@ export function createSupabaseRideApiDeps(
         .single();
       if (error) throw error;
       return mapRoute(data);
+    },
+
+    async setTravelMode(rideId, travelMode) {
+      const { data, error } = await supabase.from("rides").update({
+        travel_mode: travelMode,
+        active_route_version: null,
+      }).eq("id", rideId).eq("status", "waiting").select().maybeSingle();
+      if (error) throw error;
+      return data ? mapRide(data) : null;
     },
 
     async startRide(rideId, userId) {

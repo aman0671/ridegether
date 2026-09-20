@@ -34,6 +34,7 @@ type LocationCall = {
 };
 
 class FakeRideApiDeps implements RideApiDeps {
+  rejectTravelModeUpdate = false;
   rides = new Map<string, RideRecord>();
   membersByRide = new Map<string, RideMemberRecord[]>();
   routesByRide = new Map<string, RideRouteRecord[]>();
@@ -127,6 +128,21 @@ class FakeRideApiDeps implements RideApiDeps {
 
   getRideById(rideId: string): Promise<RideRecord | null> {
     return Promise.resolve(this.rides.get(rideId) ?? null);
+  }
+
+  setTravelMode(
+    rideId: string,
+    travelMode: TravelMode,
+  ): Promise<RideRecord | null> {
+    if (this.rejectTravelModeUpdate) return Promise.resolve(null);
+    const ride = this.rides.get(rideId)!;
+    const updated = {
+      ...ride,
+      travelMode,
+      activeRouteVersion: null,
+    };
+    this.rides.set(rideId, updated);
+    return Promise.resolve(updated);
   }
 
   getMember(rideId: string, userId: string): Promise<RideMemberRecord | null> {
@@ -613,6 +629,22 @@ Deno.test("join normalizes lowercase codes with spaces", async () => {
   assertEquals((result.ride as RideRecord).id, ride.id);
 });
 
+Deno.test("create defaults an omitted travel mode to motorcycle", async () => {
+  const deps = new FakeRideApiDeps();
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "create",
+    displayName: "Leader",
+    originName: "Origin",
+    originLat: 12.9,
+    originLng: 77.6,
+    destinationName: "Destination",
+    destinationLat: 13,
+    destinationLng: 77.7,
+  });
+
+  assertEquals((result.ride as RideRecord).travelMode, "TWO_WHEELER");
+});
+
 for (
   const [name, overrides] of [
     ["blank origin name", { originName: "   " }],
@@ -659,6 +691,64 @@ Deno.test("only the leader may request route_options", async () => {
   });
   assertEquals(Array.isArray(asLeader.candidates), true);
   assertEquals((asLeader.candidates as unknown[]).length, 2);
+});
+
+Deno.test("leader may change route mode only while the ride is waiting", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({
+    status: "waiting",
+    travelMode: "DRIVE",
+    activeRouteVersion: 2,
+  });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  deps.seedMember(ride.id, "rider-1", "rider");
+
+  const asRider = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "set_travel_mode",
+    rideId: ride.id,
+    travelMode: "TWO_WHEELER",
+  });
+  assertEquals(asRider, { error: "leader_only" });
+
+  const asLeader = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "set_travel_mode",
+    rideId: ride.id,
+    travelMode: "TWO_WHEELER",
+  });
+  assertEquals((asLeader.ride as RideRecord).travelMode, "TWO_WHEELER");
+  assertEquals((asLeader.ride as RideRecord).activeRouteVersion, null);
+
+  deps.rejectTravelModeUpdate = true;
+  deps.rides.set(ride.id, {
+    ...(asLeader.ride as RideRecord),
+    status: "waiting",
+  });
+  const startRace = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    {
+      action: "set_travel_mode",
+      rideId: ride.id,
+      travelMode: "DRIVE",
+    },
+  );
+  assertEquals(startRace, { error: "active_route_change_not_enabled" });
+  deps.rejectTravelModeUpdate = false;
+
+  deps.rides.set(ride.id, {
+    ...(asLeader.ride as RideRecord),
+    status: "active",
+  });
+  const whileActive = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    {
+      action: "set_travel_mode",
+      rideId: ride.id,
+      travelMode: "DRIVE",
+    },
+  );
+  assertEquals(whileActive, { error: "active_route_change_not_enabled" });
 });
 
 Deno.test("only the leader may select a route", async () => {

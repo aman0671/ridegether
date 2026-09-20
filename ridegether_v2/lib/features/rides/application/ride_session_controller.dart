@@ -88,8 +88,18 @@ class RideSessionState {
     myMemberId: myMemberId,
   );
 
+  RideSessionState withTravelMode(Ride nextRide) => RideSessionState._(
+    status: RideSessionStatus.waitingRoom,
+    ride: nextRide,
+    activeRoute: null,
+    members: members,
+    locations: locations,
+    events: events,
+    myMemberId: myMemberId,
+  );
+
   RideSessionState withActiveRoute(CanonicalRoute route) => RideSessionState._(
-    status: status,
+    status: RideSessionStatus.waitingRoom,
     ride: ride,
     activeRoute: route,
     members: members,
@@ -122,7 +132,7 @@ class RideSessionController extends ChangeNotifier {
     required String destinationName,
     required double destinationLat,
     required double destinationLng,
-    String travelMode = 'DRIVE',
+    String travelMode = 'TWO_WHEELER',
     int behindThresholdM = 800,
   }) {
     return _run((_) async {
@@ -157,6 +167,15 @@ class RideSessionController extends ChangeNotifier {
       if (ride == null) return previous;
       final route = await _api.selectRoute(ride.id, candidate);
       return previous.withActiveRoute(route);
+    });
+  }
+
+  Future<void> setTravelMode(String travelMode) {
+    return _run((previous) async {
+      final ride = previous.ride;
+      if (ride == null) return previous;
+      final updated = await _api.setTravelMode(ride.id, travelMode);
+      return previous.withTravelMode(updated);
     });
   }
 

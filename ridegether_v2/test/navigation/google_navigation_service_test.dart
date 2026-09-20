@@ -1,8 +1,20 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_navigation_flutter/google_navigation_flutter.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_location.dart';
 import 'package:ridegether_v2/features/navigation/infrastructure/google_navigation_service.dart';
 
 void main() {
+  test('maps RideGether travel modes to Google Navigation modes', () {
+    expect(
+      googleNavigationTravelModeFor('TWO_WHEELER'),
+      NavigationTravelMode.twoWheeler,
+    );
+    expect(
+      googleNavigationTravelModeFor('DRIVE'),
+      NavigationTravelMode.driving,
+    );
+  });
+
   test('waits until Android persists navigation terms acceptance', () async {
     var checks = 0;
 

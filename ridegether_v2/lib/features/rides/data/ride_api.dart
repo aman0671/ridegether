@@ -127,7 +127,7 @@ class RideApi implements LiveStateSnapshotPublisher {
     required String destinationName,
     required double destinationLat,
     required double destinationLng,
-    String travelMode = 'DRIVE',
+    String travelMode = 'TWO_WHEELER',
     int behindThresholdM = 800,
   }) async {
     final data = await _invoke({
@@ -220,6 +220,15 @@ class RideApi implements LiveStateSnapshotPublisher {
     return (data['candidates'] as List)
         .map((e) => RouteCandidate.fromJson(e as Map<String, dynamic>))
         .toList();
+  }
+
+  Future<Ride> setTravelMode(String rideId, String travelMode) async {
+    final data = await _invoke({
+      'action': 'set_travel_mode',
+      'rideId': rideId,
+      'travelMode': travelMode,
+    });
+    return Ride.fromJson(data['ride'] as Map<String, dynamic>);
   }
 
   Future<CanonicalRoute> selectRoute(

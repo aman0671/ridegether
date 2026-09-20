@@ -34,6 +34,11 @@ NavigationLocation googleRoadSnappedNavigationLocation({
   recordedAt: now().toUtc(),
 );
 
+google.NavigationTravelMode googleNavigationTravelModeFor(String travelMode) =>
+    travelMode == 'TWO_WHEELER'
+    ? google.NavigationTravelMode.twoWheeler
+    : google.NavigationTravelMode.driving;
+
 class GoogleNavigationService
     implements NavigationService, NavigationAudioController {
   static const _diagnosticsChannel = MethodChannel(
@@ -312,7 +317,7 @@ class GoogleNavigationService
         displayOptions: google.NavigationDisplayOptions(),
         routeTokenOptions: google.RouteTokenOptions(
           routeToken: route.routeToken,
-          travelMode: google.NavigationTravelMode.driving,
+          travelMode: googleNavigationTravelModeFor(route.travelMode),
         ),
       ),
     );
@@ -337,7 +342,7 @@ class GoogleNavigationService
         ],
         displayOptions: google.NavigationDisplayOptions(),
         routingOptions: google.RoutingOptions(
-          travelMode: google.NavigationTravelMode.driving,
+          travelMode: googleNavigationTravelModeFor(canonicalRoute.travelMode),
         ),
       ),
     );

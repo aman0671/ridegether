@@ -4,13 +4,21 @@ Last verified: 2026-09-20
 
 Branch: `feat/live-rider-markers`
 
-Current test artifact: Android build 19
+Current test artifact: Android build 20
 
 ## Current functionality
 
 - Live Supabase create/join/start/end ride flow with private ride channels.
 - Google Places autocomplete, current-location origin, server-side Routes API,
   map-first alternative-route selection, and embedded turn-by-turn navigation.
+- New rides default to Motorcycle routing. The leader can switch between
+  Motorcycle and Car on the route map; changing mode clears the old selection
+  and reloads however many alternatives Google returns for that mode.
+- The selected route mode is stored with the ride and passed to Navigation SDK
+  for canonical guidance and off-route rejoin guidance.
+- Every rider sees the same non-blocking rules notice when guidance starts:
+  "Routes may not reflect every restriction. Follow local signs and traffic
+  rules."
 - Other-rider markers with profile photos or initials. The current rider does
   not receive a duplicate custom marker.
 - Rider marker bitmaps remain 96 x 122 pixels for detail and are registered at
@@ -33,8 +41,10 @@ Current test artifact: Android build 19
 - Applied the additive `ride_events_v2` production migration from
   `ridegether_v2/supabase/migrations/20260919000000_ride_events.sql`. It
   preserves and backfills the existing legacy event rows.
-- Deployed active `ride-api-v2` version 6 with JWT verification (function id
+- Deployed active `ride-api-v2` version 8 with JWT verification (function id
   `14d8172e-9d97-4d5f-a521-684b5e3cc62c`).
+- Version 8 adds a leader-only `set_travel_mode` action for waiting rides and
+  clears an earlier route selection before route alternatives are refreshed.
 - The API enforces active membership, SOS idempotency, one unresolved SOS per
   member, message validation/rate limiting, and acknowledge/resolve permissions.
 - The backend Google key remains only in the Supabase secret
@@ -45,32 +55,33 @@ Current test artifact: Android build 19
 ## Verification
 
 - `flutter analyze`: no issues.
-- `flutter test`: 150 tests passed.
-- `deno test supabase/functions/ride-api-v2/ride_api_contract_test.ts`: 41 tests
-  passed.
+- `flutter test`: 154 tests passed.
+- `deno test supabase/functions/ride-api-v2`: 51 tests passed, including 43
+  `ride-api-v2` contract tests.
 - `git diff --check`: clean.
 - Build 16 passed a two-device smoke test on a Samsung Galaxy Tab S9 FE+
   (`SM-X610`, Android 15/API 35) and Xiaomi `23122PCD1I` (Android 15/API 35).
 - Build 18 has automated verification and still needs the SOS, Message, map
   focus, and smaller-marker flows checked on both physical devices.
-- Build 19 adds the opening video and logo. Its release APK passed packaging and
-  embedded-asset hash verification; physical cold/warm-launch checks remain.
+- Build 19's opening video and logo were confirmed working on the phone.
+- Build 20 was installed on Xiaomi `23122PCD1I`; Android reports version code
+  `2020`, its process remained alive after launch, and logcat showed no app
+  crash. The Motorcycle/Car two-device flow still needs physical validation.
 
-## Build 19 APK
+## Build 20 APK
 
-`ridegether_v2/pubspec.yaml` is `1.0.0+19`. The ARM64 release APK reports
+`ridegether_v2/pubspec.yaml` is `1.0.0+20`. The ARM64 release APK reports
 package `app.ridegether.mobile`, version name `1.0.0`, and split version code
-`2019`.
+`2020`.
 
 - `ridegether_v2/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`
-- Size: 47,687,137 bytes
-- SHA-256: `2FEFB0C04821EDDCD526F0BB61C4B3C6C4D453BD1BDD60A9049CA0F3E5DD1B44`
+- Size: 47,687,381 bytes
+- SHA-256: `AB6F87BE234C171D06EFCF11E4282C0FAE1E15D72DE5B6880DA58D5F17F6882E`
 - The embedded intro MP4 SHA-256 is
   `1B6138DF07E5CF5ECBE26432CFB21279FC35218B2B12D1D8B552B815CBCF22DF`,
   exactly matching the supplied source file.
 
-No Android device was attached when this artifact was produced, so it has not
-yet been installed.
+This artifact is installed on the connected Xiaomi test phone.
 
 ## Release limitations
 

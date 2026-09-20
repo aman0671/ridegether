@@ -16,10 +16,17 @@ class RouteChoiceScreen extends StatefulWidget {
     super.key,
     required this.rideApi,
     required this.sessionController,
+    this.routeMapBuilder,
   });
 
   final RideApi rideApi;
   final RideSessionController sessionController;
+  final Widget Function(
+    List<RouteCandidate> candidates,
+    int selectedIndex,
+    ValueChanged<int> onSelected,
+  )?
+  routeMapBuilder;
 
   @override
   State<RouteChoiceScreen> createState() => _RouteChoiceScreenState();
@@ -27,13 +34,46 @@ class RouteChoiceScreen extends StatefulWidget {
 
 class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
   late Future<List<RouteCandidate>> _candidatesFuture;
+  late String _selectedTravelMode;
+  bool _modeChangePending = false;
   int _selectedIndex = 0;
 
   @override
   void initState() {
     super.initState();
+    _selectedTravelMode = widget.sessionController.state.ride!.travelMode;
     final rideId = widget.sessionController.state.ride!.id;
     _candidatesFuture = widget.rideApi.getRouteOptions(rideId);
+  }
+
+  Future<List<RouteCandidate>> _persistModeAndLoad(String travelMode) async {
+    final previousTravelMode =
+        widget.sessionController.state.ride?.travelMode ?? 'TWO_WHEELER';
+    try {
+      await widget.sessionController.setTravelMode(travelMode);
+      final state = widget.sessionController.state;
+      if (state.status == RideSessionStatus.error) {
+        if (mounted && _selectedTravelMode == travelMode) {
+          _selectedTravelMode = previousTravelMode;
+        }
+        throw ApiFailure(
+          state.errorMessage ?? 'Could not change the route mode.',
+        );
+      }
+      return await widget.rideApi.getRouteOptions(state.ride!.id);
+    } finally {
+      if (mounted) setState(() => _modeChangePending = false);
+    }
+  }
+
+  void _changeTravelMode(String travelMode) {
+    if (_modeChangePending || travelMode == _selectedTravelMode) return;
+    setState(() {
+      _modeChangePending = true;
+      _selectedTravelMode = travelMode;
+      _selectedIndex = 0;
+      _candidatesFuture = _persistModeAndLoad(travelMode);
+    });
   }
 
   Future<void> _confirm(RouteCandidate candidate) async {
@@ -50,144 +90,195 @@ class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Choose a route')),
-      body: FutureBuilder<List<RouteCandidate>>(
-        future: _candidatesFuture,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            final error = snapshot.error;
-            return Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+      body: Column(
+        children: [
+          SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Text(
-                    error is ApiFailure
-                        ? error.message
-                        : 'Could not load routes. Please try again.',
+                  ChoiceChip(
+                    key: const Key('routeModeMotorcycle'),
+                    avatar: const Icon(Icons.two_wheeler),
+                    label: const Text('Motorcycle'),
+                    selected: _selectedTravelMode == 'TWO_WHEELER',
+                    onSelected: _modeChangePending
+                        ? null
+                        : (_) => _changeTravelMode('TWO_WHEELER'),
                   ),
-                  TextButton(
-                    onPressed: () => setState(() {
-                      _candidatesFuture = widget.rideApi.getRouteOptions(
-                        widget.sessionController.state.ride!.id,
-                      );
-                    }),
-                    child: const Text('Retry'),
+                  const SizedBox(width: 8),
+                  ChoiceChip(
+                    key: const Key('routeModeCar'),
+                    avatar: const Icon(Icons.directions_car),
+                    label: const Text('Car'),
+                    selected: _selectedTravelMode == 'DRIVE',
+                    onSelected: _modeChangePending
+                        ? null
+                        : (_) => _changeTravelMode('DRIVE'),
                   ),
                 ],
               ),
-            );
-          }
-          final candidates = snapshot.data;
-          if (candidates == null) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          if (candidates.isEmpty) {
-            return const Center(child: Text('No routes found.'));
-          }
-          final selected =
-              candidates[_selectedIndex.clamp(0, candidates.length - 1)];
-          return Column(
-            children: [
-              Expanded(
-                child: Stack(
+            ),
+          ),
+          Expanded(
+            child: FutureBuilder<List<RouteCandidate>>(
+              future: _candidatesFuture,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  final error = snapshot.error;
+                  return Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          error is ApiFailure
+                              ? error.message
+                              : 'Could not load routes. Please try again.',
+                        ),
+                        TextButton(
+                          onPressed: () => setState(() {
+                            _candidatesFuture = widget.rideApi.getRouteOptions(
+                              widget.sessionController.state.ride!.id,
+                            );
+                          }),
+                          child: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  );
+                }
+                final candidates = snapshot.data;
+                if (candidates == null) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (candidates.isEmpty) {
+                  return const Center(child: Text('No routes found.'));
+                }
+                final selected =
+                    candidates[_selectedIndex.clamp(0, candidates.length - 1)];
+                return Column(
                   children: [
-                    Positioned.fill(
-                      child: _CandidateRouteMap(
-                        candidates: candidates,
-                        selectedIndex: _selectedIndex,
-                        onSelected: (index) {
-                          if (index != _selectedIndex) {
-                            setState(() => _selectedIndex = index);
-                          }
+                    Expanded(
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child:
+                                widget.routeMapBuilder?.call(
+                                  candidates,
+                                  _selectedIndex,
+                                  _selectRouteIndex,
+                                ) ??
+                                _CandidateRouteMap(
+                                  candidates: candidates,
+                                  selectedIndex: _selectedIndex,
+                                  onSelected: _selectRouteIndex,
+                                ),
+                          ),
+                          const Positioned(
+                            left: 12,
+                            top: 12,
+                            child: Card(
+                              child: Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                child: Text(
+                                  'Tap a route on the map to select it',
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    SizedBox(
+                      height: 92,
+                      child: ListView.builder(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        itemCount: candidates.length,
+                        itemBuilder: (context, index) {
+                          final candidate = candidates[index];
+                          final isSelected = index == _selectedIndex;
+                          return SizedBox(
+                            width: 160,
+                            child: Card(
+                              color: isSelected
+                                  ? Theme.of(context)
+                                        .colorScheme
+                                        .primaryContainer
+                                  : null,
+                              child: InkWell(
+                                onTap: () =>
+                                    setState(() => _selectedIndex = index),
+                                borderRadius: BorderRadius.circular(12),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(10),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Text(
+                                        'Route ${index + 1}',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      Text(
+                                        '${(candidate.durationS / 60).round()} min  •  '
+                                        '${(candidate.distanceM / 1000).toStringAsFixed(1)} km',
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
                         },
                       ),
                     ),
-                    const Positioned(
-                      left: 12,
-                      top: 12,
-                      child: Card(
-                        child: Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                          child: Text('Tap a route on the map to select it'),
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: ListenableBuilder(
+                        listenable: widget.sessionController,
+                        builder: (context, _) => Column(
+                          children: [
+                            if (widget.sessionController.state.errorMessage !=
+                                null)
+                              Text(
+                                widget.sessionController.state.errorMessage!,
+                                style: const TextStyle(color: Colors.red),
+                              ),
+                            ElevatedButton(
+                              onPressed:
+                                  widget.sessionController.state.status ==
+                                      RideSessionStatus.loading
+                                  ? null
+                                  : () => _confirm(selected),
+                              child: const Text('Use this route'),
+                            ),
+                          ],
                         ),
                       ),
                     ),
                   ],
-                ),
-              ),
-              SizedBox(
-                height: 92,
-                child: ListView.builder(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  itemCount: candidates.length,
-                  itemBuilder: (context, index) {
-                    final candidate = candidates[index];
-                    final isSelected = index == _selectedIndex;
-                    return SizedBox(
-                      width: 160,
-                      child: Card(
-                        color: isSelected
-                            ? Theme.of(context).colorScheme.primaryContainer
-                            : null,
-                        child: InkWell(
-                          onTap: () => setState(() => _selectedIndex = index),
-                          borderRadius: BorderRadius.circular(12),
-                          child: Padding(
-                            padding: const EdgeInsets.all(10),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Text(
-                                  'Route ${index + 1}',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                Text(
-                                  '${(candidate.durationS / 60).round()} min  •  '
-                                  '${(candidate.distanceM / 1000).toStringAsFixed(1)} km',
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: ListenableBuilder(
-                  listenable: widget.sessionController,
-                  builder: (context, _) => Column(
-                    children: [
-                      if (widget.sessionController.state.errorMessage != null)
-                        Text(
-                          widget.sessionController.state.errorMessage!,
-                          style: const TextStyle(color: Colors.red),
-                        ),
-                      ElevatedButton(
-                        onPressed:
-                            widget.sessionController.state.status ==
-                                RideSessionStatus.loading
-                            ? null
-                            : () => _confirm(selected),
-                        child: const Text('Use this route'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
+                );
+              },
+            ),
+          ),
+        ],
       ),
     );
+  }
+
+  void _selectRouteIndex(int index) {
+    if (index != _selectedIndex) {
+      setState(() => _selectedIndex = index);
+    }
   }
 }
 

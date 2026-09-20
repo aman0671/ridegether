@@ -155,6 +155,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   bool _authRecoveryPending = false;
   bool _navigationAudioMuted = false;
   bool _updatingNavigationAudio = false;
+  bool _safetyNoticeShown = false;
   int _authGeneration = 0;
   StreamSubscription<AuthState>? _authSubscription;
 
@@ -221,6 +222,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     }
     try {
       await controller.start();
+      _showRouteSafetyNotice();
       if (_navigationAudioMuted) {
         try {
           await controller.setAudioMuted(true);
@@ -243,6 +245,24 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     } finally {
       _restarting = false;
     }
+  }
+
+  void _showRouteSafetyNotice() {
+    if (!mounted || _safetyNoticeShown) return;
+    _safetyNoticeShown = true;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          duration: Duration(seconds: 6),
+          behavior: SnackBarBehavior.floating,
+          margin: EdgeInsets.fromLTRB(16, 16, 16, 96),
+          content: Text(
+            'Routes may not reflect every restriction. '
+            'Follow local signs and traffic rules.',
+          ),
+        ),
+      );
   }
 
   bool get _groupIsConfigured {

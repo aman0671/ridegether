@@ -7,7 +7,41 @@ remote-rider markers are running on the Galaxy tablet and Android phone. See
 Work proceeds in the following order. Cost optimization is outside this delivery
 sequence and remains documented only in [operating-costs.md](operating-costs.md).
 
-## Step 1 — Add SOS and Message/Break (implemented; device validation pending)
+## Current validation — Motorcycle and Car routing
+
+Build 20 implements the approved route-mode flow.
+
+- New rides default to Motorcycle.
+- The route map offers Motorcycle and Car before the leader chooses a route.
+- Switching mode persists the ride mode, clears the earlier selection, and
+  asks Google for however many alternatives are available for that mode.
+- The chosen mode is used by initial and rejoin turn-by-turn guidance.
+- All riders see the traffic-rules notice once when navigation starts.
+- Validate mode switching, route geometry, route selection, leader start, late
+  join, and rejoin guidance on the phone and tablet.
+
+## Step 1 — Add Android Auto
+
+Google's Navigation SDK Android Auto integration is currently a Preview
+feature and requires a native car app service in addition to the Flutter UI.
+
+- Confirm eligibility and the current Google/Play review requirements.
+- Add the Android for Cars manifest metadata, car app service, session/screen
+  lifecycle, and Navigation SDK car surface.
+- Keep phone and car displays on one navigation session and expose only
+  driver-safe controls.
+- Test with the Desktop Head Unit, then a real Android Auto head unit.
+
+## Step 2 — Apply the RideGether visual theme
+
+- Derive color, type, shape, surface, icon, and motion tokens from the approved
+  dark blue, white, and orange opening artwork.
+- Apply the theme from Create/Join through route choice, waiting room,
+  navigation, SOS, messages, and dialogs.
+- Preserve map contrast, accessibility, landscape/tablet layouts, and large
+  touch targets.
+
+## Delivered — SOS and Message/Break (device validation pending)
 
 The first implementation of [the SOS and group messages plan](superpowers/plans/2026-09-19-sos-group-messaging.md)
 is complete in build 18.
@@ -26,7 +60,7 @@ is complete in build 18.
   the private event channel production-ready.
 - Validate the complete flow in both directions on the phone and tablet.
 
-## Step 2 — Make rider images smaller (implemented; device validation pending)
+## Delivered — Smaller rider images (device validation pending)
 
 [The smaller rider markers plan](superpowers/plans/2026-09-19-smaller-rider-markers.md)
 is implemented in build 18.
@@ -38,7 +72,7 @@ is implemented in build 18.
 - Keep SOS inside the same footprint instead of enlarging the marker.
 - Confirm readability and route visibility on both Android devices.
 
-## Step 3 — Add the opening experience and new logo (implemented; device validation pending)
+## Delivered — Opening experience and new logo (device validation pending)
 
 Build 19 uses the approved six-second portrait MP4 unchanged as the cold-launch
 opening experience.
@@ -54,7 +88,7 @@ opening experience.
 - Validate cold/warm launch, portrait/landscape, phone/tablet, and the installed
   launcher icon on physical devices.
 
-## Step 4 — Publish Android in Google Play
+## Step 3 — Publish Android in Google Play
 
 - Finish two-device resilience, SOS/message, notification, lock/unlock, network
   loss, leave/end/logout, and long-session testing.
@@ -70,7 +104,7 @@ opening experience.
 - Promote the tested build to production only after crash-free device evidence
   and backend production configuration are complete.
 
-## Step 5 — Build and release iOS
+## Step 4 — Build and release iOS
 
 - Use macOS, Xcode, and an Apple Developer account for signing and distribution.
 - Configure the iOS bundle identifier, Google Navigation/Maps key restrictions,
@@ -81,7 +115,7 @@ opening experience.
 - Prepare App Store privacy disclosures, screenshots, TestFlight testing, and
   App Store submission.
 
-## Deferred beyond these five steps
+## Deferred
 
 - Route-progress left-behind alerts and Regroup behavior.
 - Leader route changes during an active ride.

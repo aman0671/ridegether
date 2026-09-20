@@ -409,6 +409,42 @@ const _route = CanonicalRoute(
 );
 
 void main() {
+  testWidgets('shows the route safety notice when guidance starts', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LiveNavigationScreen(
+          route: _route,
+          navigationService: _ActiveNavigationService(),
+          permissionService: LocationPermissionService(_GrantedPermissions()),
+          navigationHostBuilder: (_, _) => const SizedBox(),
+        ),
+      ),
+    );
+    await _pumpUntil(
+      tester,
+      () => find
+          .text(
+            'Routes may not reflect every restriction. '
+            'Follow local signs and traffic rules.',
+          )
+          .evaluate()
+          .isNotEmpty,
+    );
+
+    expect(
+      find.text(
+        'Routes may not reflect every restriction. '
+        'Follow local signs and traffic rules.',
+      ),
+      findsOneWidget,
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
   testWidgets('shows the join code and toggles spoken guidance', (
     tester,
   ) async {

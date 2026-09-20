@@ -100,6 +100,7 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
       destinationName: destination.name,
       destinationLat: destination.lat,
       destinationLng: destination.lng,
+      travelMode: 'TWO_WHEELER',
     );
     if (!mounted) return;
 

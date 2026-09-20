@@ -22,13 +22,17 @@ class ApiFailure implements Exception {
           code: 'not_a_member',
         );
       case 'google_not_configured':
-        return const ApiFailure('Route search is not configured yet. Please try again later.');
+        return const ApiFailure(
+          'Route search is not configured yet. Please try again later.',
+        );
       case 'route_required':
         return const ApiFailure('Choose a route before starting the ride.');
       case 'active_route_change_not_enabled':
         return const ApiFailure(
           'The route cannot be changed once the ride has started.',
         );
+      case 'invalid_travel_mode':
+        return const ApiFailure('Choose Motorcycle or Car to continue.');
       case 'route_candidate_required':
       case 'place_required':
         return const ApiFailure('Choose a location to continue.');
