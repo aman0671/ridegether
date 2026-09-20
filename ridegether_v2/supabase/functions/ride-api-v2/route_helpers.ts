@@ -140,7 +140,10 @@ export async function computeRouteCandidates(
         origin: routeWaypoint(origin),
         destination: routeWaypoint(destination),
         travelMode,
-        routingPreference: "TRAFFIC_AWARE",
+        // Match the exhaustive live-traffic routing mode used by the Google
+        // Maps website and mobile app. TRAFFIC_AWARE applies latency-saving
+        // optimizations that can return a different route set.
+        routingPreference: "TRAFFIC_AWARE_OPTIMAL",
         computeAlternativeRoutes: true,
         languageCode: "en-IN",
         units: "METRIC",

@@ -172,4 +172,7 @@ Deno.test("computeRouteCandidates uses coordinates when a place id is unavailabl
   assertEquals(requestBody?.origin, {
     location: { latLng: { latitude: 28.6139, longitude: 77.2090 } },
   });
+  assertEquals(requestBody?.travelMode, "DRIVE");
+  assertEquals(requestBody?.routingPreference, "TRAFFIC_AWARE_OPTIMAL");
+  assertEquals(requestBody?.computeAlternativeRoutes, true);
 });

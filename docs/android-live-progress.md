@@ -16,6 +16,9 @@ Current test artifact: Android build 20
   and reloads however many alternatives Google returns for that mode.
 - The selected route mode is stored with the ride and passed to Navigation SDK
   for canonical guidance and off-route rejoin guidance.
+- Server-side route generation uses `TRAFFIC_AWARE_OPTIMAL`, the exhaustive
+  live-traffic preference Google documents as equivalent to the Google Maps
+  website and mobile app.
 - Every rider sees the same non-blocking rules notice when guidance starts:
   "Routes may not reflect every restriction. Follow local signs and traffic
   rules."
@@ -41,10 +44,10 @@ Current test artifact: Android build 20
 - Applied the additive `ride_events_v2` production migration from
   `ridegether_v2/supabase/migrations/20260919000000_ride_events.sql`. It
   preserves and backfills the existing legacy event rows.
-- Deployed active `ride-api-v2` version 8 with JWT verification (function id
+- Deployed active `ride-api-v2` version 9 with JWT verification (function id
   `14d8172e-9d97-4d5f-a521-684b5e3cc62c`).
-- Version 8 adds a leader-only `set_travel_mode` action for waiting rides and
-  clears an earlier route selection before route alternatives are refreshed.
+- Version 9 includes the leader-only `set_travel_mode` action for waiting rides
+  and clears an earlier route selection before route alternatives are refreshed.
 - The API enforces active membership, SOS idempotency, one unresolved SOS per
   member, message validation/rate limiting, and acknowledge/resolve permissions.
 - The backend Google key remains only in the Supabase secret
