@@ -121,6 +121,37 @@ class RideSessionController extends ChangeNotifier {
   RideSessionState _state = const RideSessionState.idle();
   RideSessionState get state => _state;
 
+  /// Cold-process recovery entry point. The native store supplies only scoped
+  /// identity; the backend remains authoritative for membership and ride state.
+  Future<bool> restoreActiveRide(String rideId, String memberId) async {
+    if (_disposed) return false;
+    final operation = ++_operation;
+    _setState(const RideSessionState.loading());
+    try {
+      final restored = await _api.getState(rideId);
+      if (_disposed || operation != _operation) return false;
+      if (restored.myMemberId != memberId) {
+        _setState(const RideSessionState._(status: RideSessionStatus.ended));
+        return false;
+      }
+      final next = RideSessionState.fromRideState(restored);
+      _setState(next);
+      return next.status == RideSessionStatus.activeRide &&
+          next.activeRoute != null;
+    } on ApiFailure catch (failure) {
+      if (!_disposed && operation == _operation) {
+        final terminal =
+            failure.code == 'ride_not_found' || failure.code == 'not_a_member';
+        _setState(
+          terminal
+              ? const RideSessionState._(status: RideSessionStatus.ended)
+              : RideSessionState.error(failure.message),
+        );
+      }
+      return false;
+    }
+  }
+
   Future<void> createRide({
     required String displayName,
     String? name,

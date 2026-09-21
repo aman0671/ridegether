@@ -80,7 +80,9 @@ class SosAlertPresentation {
       ? (offline
             ? 'Route distance unavailable offline'
             : 'Route distance unavailable')
-      : '${routeSummary!.distanceM} m, ${routeSummary!.durationS} seconds';
+      : '${routeSummary!.distanceM} m, ${routeSummary!.durationS} seconds'
+            ' • calculated ${(routeAge ?? Duration.zero).inMinutes} min ago'
+            '${offline ? ' • offline' : ''}';
 }
 
 /// Only server road-route results are exposed as distance and duration.

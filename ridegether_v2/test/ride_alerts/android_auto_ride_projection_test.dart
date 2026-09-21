@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_navigation_flutter/google_navigation_flutter.dart';
 import 'package:ridegether_v2/features/group_riding/presentation/google_group_overlay_controller.dart';
+import 'package:ridegether_v2/features/group_riding/domain/rider_marker_state.dart';
 import 'package:ridegether_v2/features/ride_alerts/application/ride_alert_coordinator.dart';
 import 'package:ridegether_v2/features/ride_alerts/application/ride_alert_platform.dart';
 import 'package:ridegether_v2/features/ride_alerts/domain/pending_sos_acknowledgement.dart';
@@ -170,10 +171,12 @@ void main() {
   late _FakeCarSurface carSurface;
   late RideAlertCoordinator coordinator;
   late AndroidAutoRideProjection projection;
+  late _FakeMarkerMap markerMap;
 
   setUp(() {
     platform = _FakePlatform();
     carSurface = _FakeCarSurface();
+    markerMap = _FakeMarkerMap();
     coordinator = RideAlertCoordinator(
       rideId: 'ride-1',
       memberId: 'me',
@@ -183,7 +186,7 @@ void main() {
     projection = AndroidAutoRideProjection(
       coordinator: coordinator,
       carSurface: carSurface,
-      markerMap: _FakeMarkerMap(),
+      markerMap: markerMap,
       myMemberId: 'me',
       render: (state) async => ByteData(0),
     );
@@ -192,6 +195,26 @@ void main() {
   tearDown(() async {
     await coordinator.dispose();
   });
+
+  test(
+    'acknowledging B leaves A actionable and messages cannot displace it',
+    () async {
+      await projection.attach();
+      await coordinator.mergeEvents([_sosEvent(id: 'a'), _sosEvent(id: 'b')]);
+      await coordinator.acknowledge('b');
+      await coordinator.mergeEvents([
+        _messageEvent(id: 'm', memberId: 'other', text: 'hello'),
+        _sosEvent(id: 'own', memberId: 'me'),
+      ]);
+      await _flush();
+      final shown = carSurface.sentEvents
+          .where((e) => e.name.startsWith('show'))
+          .last;
+      expect(shown.name, 'showSos');
+      expect((shown.data as Map)['eventId'], 'a');
+      expect((shown.data as Map)['acknowledged'], false);
+    },
+  );
 
   test('car attachment projects alerts without replaying audio', () async {
     await projection.attach();
@@ -266,10 +289,64 @@ void main() {
 
   test('stops projecting once detached', () async {
     await projection.attach();
+    carSurface.sentEvents.clear();
     await projection.detach();
     await coordinator.mergeEvents([_sosEvent()]);
     await _flush();
 
     expect(carSurface.sentEvents, isEmpty);
+  });
+
+  test(
+    'caches markers while detached and recreates them for each surface',
+    () async {
+      final marker = RiderMarkerState(
+        memberId: 'other',
+        displayName: 'Rider',
+        avatarPath: null,
+        latitude: 12.9,
+        longitude: 77.5,
+        recordedAt: _epoch,
+        freshness: RiderFreshness.live,
+      );
+      await projection.updateMarkers([marker]);
+      expect(markerMap.added, isEmpty);
+      await projection.attach();
+      expect(markerMap.added, hasLength(1));
+      await projection.detach();
+      await projection.updateMarkers([
+        RiderMarkerState(
+          memberId: 'other',
+          displayName: 'Rider',
+          avatarPath: null,
+          latitude: 13,
+          longitude: 77.6,
+          recordedAt: _epoch.add(const Duration(seconds: 1)),
+          freshness: RiderFreshness.live,
+        ),
+      ]);
+      await projection.attach();
+      expect(markerMap.added, hasLength(2));
+    },
+  );
+
+  test(
+    'reconnection receives the last confirmed muted navigation state',
+    () async {
+      await projection.updateNavigationAudioMuted(true);
+      await projection.attach();
+      expect(carSurface.sentEvents.last.name, 'navigationAudioState');
+      expect(carSurface.sentEvents.last.data, {'muted': true});
+    },
+  );
+
+  test('reconnection also replays a confirmed unmuted state', () async {
+    await projection.attach();
+    await projection.updateNavigationAudioMuted(true);
+    await projection.detach();
+    await projection.updateNavigationAudioMuted(false);
+    await projection.attach();
+    expect(carSurface.sentEvents.last.name, 'navigationAudioState');
+    expect(carSurface.sentEvents.last.data, {'muted': false});
   });
 }

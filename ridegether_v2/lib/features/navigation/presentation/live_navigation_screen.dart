@@ -97,6 +97,7 @@ class LiveNavigationScreen extends StatefulWidget {
     this.groupControllerFactory,
     this.overlayFactory,
     this.navigationHostBuilder,
+    this.terminalRideExitRequested = false,
   });
   final CanonicalRoute route;
   final String? mapId;
@@ -122,6 +123,7 @@ class LiveNavigationScreen extends StatefulWidget {
   final LiveGroupControllerFactory? groupControllerFactory;
   final LiveOverlayFactory? overlayFactory;
   final NavigationHostBuilder? navigationHostBuilder;
+  final bool terminalRideExitRequested;
   @override
   State<LiveNavigationScreen> createState() => _LiveNavigationScreenState();
 }
@@ -142,6 +144,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   StreamSubscription<RideEvent>? _rideEventSubscription;
   StreamSubscription<RideEventAcknowledgement>?
   _rideAcknowledgementSubscription;
+  StreamSubscription<LiveRiderState>? _remoteStateSubscription;
   RideAlertCoordinator? _alertCoordinator;
   StreamSubscription<RideAlertState>? _alertStateSubscription;
   StreamSubscription<RideAlertAction>? _alertActionSubscription;
@@ -159,6 +162,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   Future<void>? _recoveryTail;
   int _groupGeneration = 0;
   Future<void>? _teardownFuture;
+  bool _terminalTeardownRequested = false;
   NavigationStatus _status = NavigationStatus.idle;
   String? _error;
   String? _groupError;
@@ -191,6 +195,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
             unawaited(_autoProjection?.detach());
           }
         });
+        unawaited(_readInitialCarAvailability(autoController));
       } catch (error) {
         // No Android Auto/CarPlay host platform is registered (e.g. widget
         // tests, or a device without the plugin). Phone alerts still work.
@@ -212,6 +217,19 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         unawaited(_startGroupLifecycle());
       }
     });
+  }
+
+  Future<void> _readInitialCarAvailability(
+    GoogleMapsAutoViewController controller,
+  ) async {
+    try {
+      final available = await controller.isAutoScreenAvailable();
+      if (_disposed) return;
+      _carAvailable = available;
+      if (available) await _autoProjection?.attach();
+    } on Object catch (error) {
+      debugPrint('Android Auto availability check failed: $error');
+    }
   }
 
   Future<void> _start() async {
@@ -323,7 +341,10 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     if (_signedOut || _authRecoveryPending) return false;
     final session = widget.sessionController;
     if (session != null) {
-      return session.state.status == RideSessionStatus.activeRide;
+      return session.state.status == RideSessionStatus.activeRide ||
+          (widget.terminalRideExitRequested &&
+              session.state.status != RideSessionStatus.ended &&
+              session.state.ride != null);
     }
     return widget.rideId != null && widget.currentMemberId != null;
   }
@@ -374,6 +395,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     String memberId,
     List<RideMember> members,
     List<RideLocationSnapshot> snapshots,
+    List<RideEvent> events,
   })?
   get _authoritativeValues {
     final session = widget.sessionController;
@@ -387,6 +409,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         memberId: myMemberId,
         members: state.members,
         snapshots: state.locations,
+        events: state.events,
       );
     }
     final rideId = widget.rideId;
@@ -397,6 +420,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       memberId: memberId,
       members: widget.members,
       snapshots: widget.snapshots,
+      events: widget.events,
     );
   }
 
@@ -422,6 +446,11 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     final values = _authoritativeValues;
     if (values == null) return;
     final controller = await _controllerReady.future;
+    if (!await controller.permissionReady) {
+      _setGroupError('Location permission is required for live ride alerts.');
+      return;
+    }
+    unawaited(_requestNotificationPermission());
     if (!mounted || _disposed || generation != _groupGeneration) return;
 
     final channel =
@@ -508,6 +537,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
             markerMap: GoogleAutoGroupMarkerMap(autoController),
             myMemberId: values.memberId,
             render: _renderMarker,
+            navigationAudioMuted: _navigationAudioMuted,
           );
     _autoProjection = autoProjection;
     if (autoProjection != null && _carAvailable) {
@@ -516,6 +546,25 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _rideEventSubscription = channel.events.listen((event) {
       _mergeRideEvents([event]);
       unawaited(coordinator?.mergeEvents([event]));
+    });
+    _remoteStateSubscription = channel.states.listen((state) {
+      unawaited(
+        coordinator?.updateLocations([
+          RideLocationSnapshot(
+            rideId: values.rideId,
+            memberId: state.memberId,
+            latitude: state.latitude,
+            longitude: state.longitude,
+            recordedAt: state.recordedAt,
+            speedMps: state.speedMps,
+            headingDeg: state.headingDeg,
+            accuracyM: state.accuracyM,
+            routeProgressM: state.routeProgressM,
+            navigationState: state.navigationState,
+            routeVersion: state.routeVersion,
+          ),
+        ]),
+      );
     });
     _rideAcknowledgementSubscription = channel.acknowledgements.listen((
       acknowledgement,
@@ -534,6 +583,9 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     });
     final initialSubscription = Completer<void>();
     _connectionSubscription = channel.connectionStates.listen((state) {
+      unawaited(
+        coordinator?.setOnline(state == RideChannelConnectionState.subscribed),
+      );
       if (state == RideChannelConnectionState.subscribed) {
         if (!initialSubscription.isCompleted) {
           initialSubscription.complete();
@@ -572,6 +624,20 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     }
   }
 
+  Future<void> _requestNotificationPermission() async {
+    try {
+      var status = await Permission.notification.status;
+      if (status.isDenied) status = await Permission.notification.request();
+      if (!status.isGranted) {
+        _setGroupError(
+          'Allow notifications to use SOS actions while RideGether is in the background.',
+        );
+      }
+    } on MissingPluginException catch (error) {
+      debugPrint('Notification permission check unavailable: $error');
+    }
+  }
+
   void _replaceAuthoritativeState() {
     final values = _authoritativeValues;
     final groupController = _groupController;
@@ -583,7 +649,15 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     final names = {
       for (final member in values.members) member.id: member.displayName,
     };
-    unawaited(_alertCoordinator?.updateMemberNames(names));
+    _mergeRideEvents(values.events);
+    final coordinator = _alertCoordinator;
+    if (coordinator != null) {
+      unawaited(() async {
+        await coordinator.updateMemberNames(names);
+        await coordinator.updateLocations(values.snapshots);
+        await coordinator.mergeAuthoritativeEvents(values.events);
+      }());
+    }
     unawaited(_autoProjection?.updateMemberNames(names));
   }
 
@@ -877,17 +951,33 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         }
       });
 
-  Future<void> _acknowledgeSos(RideEvent event) {
+  Future<void> _acknowledgeSos(RideEvent event) async {
     final coordinator = _alertCoordinator;
-    if (coordinator != null) return coordinator.acknowledge(event.id);
-    return _runEventAction(() async {
-      final result = await widget.rideApi!.acknowledgeEvent(
-        widget.rideId!,
-        event.id,
-      );
-      _mergeRideEvents([result.event]);
-      await widget.sessionController?.refresh();
-    });
+    try {
+      if (coordinator != null) {
+        await coordinator.acknowledge(event.id);
+      } else {
+        await _runEventAction(() async {
+          final result = await widget.rideApi!.acknowledgeEvent(
+            widget.rideId!,
+            event.id,
+          );
+          _mergeRideEvents([result.event]);
+          await widget.sessionController?.refresh();
+        });
+      }
+    } on Object catch (error) {
+      debugPrint('SOS acknowledgement persistence failed: $error');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not save acknowledgement. SOS audio is still active.',
+            ),
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _resolveSos(RideEvent event) => _runEventAction(() async {
@@ -901,6 +991,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   });
 
   Future<void> _viewSosRider(RideEvent event) async {
+    await _alertCoordinator?.openAlert(event.id);
     final marker = _lastMarkerStates
         .where((state) => state.memberId == event.memberId)
         .firstOrNull;
@@ -990,6 +1081,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     try {
       await controller.setAudioMuted(muted);
       if (mounted) setState(() => _navigationAudioMuted = muted);
+      await _autoProjection?.updateNavigationAudioMuted(muted);
     } catch (error) {
       debugPrint('Navigation audio update failed: $error');
       if (mounted) {
@@ -1021,8 +1113,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     final acknowledged =
         alert?.acknowledged ?? (event.status == RideEventStatus.acknowledged);
     final pendingSync = alert?.pendingSync ?? false;
-    final canAcknowledge =
-        !ownSos && event.status == RideEventStatus.open && !acknowledged;
+    final canAcknowledge = !ownSos && event.isOpen && !acknowledged;
     final canResolve = ownSos || _isLeader;
     return Material(
       key: const Key('activeSosBanner'),
@@ -1068,6 +1159,13 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
               const Text(
                 'Acknowledged — waiting to sync',
                 style: TextStyle(fontStyle: FontStyle.italic),
+              ),
+            ],
+            if (alert?.syncError != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Acknowledgement could not sync: ${alert!.syncError}',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             ],
             if (canAcknowledge || canResolve || !ownSos)
@@ -1139,9 +1237,12 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.events != widget.events) {
       _mergeRideEvents(widget.events);
+      unawaited(_alertCoordinator?.mergeAuthoritativeEvents(widget.events));
     }
     if (!_groupIsConfigured) {
-      unawaited(_stopGroupLifecycle());
+      unawaited(
+        _stopGroupLifecycle(terminal: widget.terminalRideExitRequested),
+      );
       return;
     }
     if (oldWidget.members != widget.members ||
@@ -1158,6 +1259,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   @override
   void dispose() {
     _disposed = true;
+    if (widget.terminalRideExitRequested) _terminalTeardownRequested = true;
     unawaited(_disposeResources());
     super.dispose();
   }
@@ -1176,7 +1278,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   Future<void> _disposeResourcesInternal() async {
     await _authSubscription?.cancel();
     _authSubscription = null;
-    await _stopGroupLifecycle();
+    await _stopGroupLifecycle(terminal: _terminalTeardownRequested);
     await _subscription?.cancel();
     await _progressSubscription?.cancel();
     try {
@@ -1186,7 +1288,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     }
   }
 
-  Future<void> _stopGroupLifecycle() {
+  Future<void> _stopGroupLifecycle({bool terminal = false}) {
+    _terminalTeardownRequested = _terminalTeardownRequested || terminal;
     _groupGeneration++;
     _groupReady = false;
     _groupStartFuture = null;
@@ -1203,6 +1306,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     final markers = _markerSubscription;
     final rideEvents = _rideEventSubscription;
     final rideAcknowledgements = _rideAcknowledgementSubscription;
+    final remoteStates = _remoteStateSubscription;
     final alertCoordinator = _alertCoordinator;
     final alertStates = _alertStateSubscription;
     final alertActions = _alertActionSubscription;
@@ -1217,6 +1321,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _markerSubscription = null;
     _rideEventSubscription = null;
     _rideAcknowledgementSubscription = null;
+    _remoteStateSubscription = null;
     _alertCoordinator = null;
     _alertStateSubscription = null;
     _alertActionSubscription = null;
@@ -1246,6 +1351,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
           unawaited(markers?.cancel());
           unawaited(rideEvents?.cancel());
           unawaited(rideAcknowledgements?.cancel());
+          unawaited(remoteStates?.cancel());
           unawaited(alertStates?.cancel());
           unawaited(alertActions?.cancel());
           if (autoProjection != null) {
@@ -1258,10 +1364,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
           if (alertCoordinator != null) {
             try {
               // Explicit leave/end clears durable recovery; any other teardown preserves it.
-              final ended =
-                  widget.sessionController?.state.status ==
-                  RideSessionStatus.ended;
-              if (ended) {
+              if (_terminalTeardownRequested) {
                 await alertCoordinator.endRide();
               } else {
                 await alertCoordinator.dispose();
@@ -1284,6 +1387,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         }().whenComplete(() {
           if (identical(_groupTeardownFuture, teardown)) {
             _groupTeardownFuture = null;
+            _terminalTeardownRequested = false;
           }
         });
     _groupTeardownFuture = teardown;
@@ -1305,6 +1409,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         NavigationStatus.offRoute ||
         NavigationStatus.rejoining => 'Off route, rejoining',
         NavigationStatus.arrived => 'You have arrived.',
+        NavigationStatus.guidanceStopped =>
+          'Navigation ended. Ride sharing remains active.',
         NavigationStatus.error =>
           'Navigation could not continue. Please retry.',
         NavigationStatus.onRoute => null,

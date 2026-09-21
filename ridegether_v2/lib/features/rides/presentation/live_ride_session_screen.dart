@@ -34,6 +34,7 @@ class LiveRideSessionScreen extends StatefulWidget {
 class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
   Timer? _poll;
   bool _confirming = false;
+  bool _terminalExitRequested = false;
   RideAlertPlatform? _alertPlatform;
   @override
   void initState() {
@@ -82,10 +83,15 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
     );
     _confirming = false;
     if (!mounted || confirmed != true) return;
+    setState(() => _terminalExitRequested = true);
     if (leader) {
       await widget.sessionController.endRide();
     } else {
       await widget.sessionController.leaveRide();
+    }
+    if (mounted &&
+        widget.sessionController.state.status != RideSessionStatus.ended) {
+      setState(() => _terminalExitRequested = false);
     }
   }
 
@@ -171,6 +177,7 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
                 currentMemberId: state.myMemberId,
                 snapshots: state.locations,
                 events: state.events,
+                terminalRideExitRequested: _terminalExitRequested,
                 rideActions: TextButton(
                   onPressed: state.status == RideSessionStatus.loading
                       ? null

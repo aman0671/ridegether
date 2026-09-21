@@ -41,6 +41,9 @@ class NavigationSessionController {
   int _deviationSamples = 0;
   int _rejoinSamples = 0;
   bool _guidanceStarted = false;
+  bool _guidanceStopped = false;
+  final _permissionReady = Completer<bool>();
+  Future<bool> get permissionReady => _permissionReady.future;
   bool _transitionInProgress = false;
   bool _disposed = false;
   Future<void>? _startOperation;
@@ -55,6 +58,9 @@ class NavigationSessionController {
   Future<void> _start() async {
     _setStatus(NavigationStatus.requestingPermission);
     final permission = await _permissionService.ensureNavigationPermission();
+    if (!_permissionReady.isCompleted) {
+      _permissionReady.complete(permission == LocationPermissionResult.granted);
+    }
     if (_disposed) return;
 
     if (permission == LocationPermissionResult.denied) {
@@ -86,8 +92,12 @@ class NavigationSessionController {
 
       _setStatus(NavigationStatus.routeLoading);
       await _navigationService.loadCanonicalRoute(_route);
-      if (_disposed) return;
+      if (_disposed || _guidanceStopped) return;
       await _navigationService.startGuidance();
+      if (_guidanceStopped) {
+        await _navigationService.stopGuidance();
+        return;
+      }
       _guidanceStarted = true;
       _setStatus(NavigationStatus.onRoute);
     } catch (_) {
@@ -148,7 +158,7 @@ class NavigationSessionController {
   }
 
   Future<void> _beginRejoin(NavigationLocation location) async {
-    if (_transitionInProgress || _disposed) return;
+    if (_transitionInProgress || _disposed || _guidanceStopped) return;
     _transitionInProgress = true;
     _setStatus(NavigationStatus.offRoute);
 
@@ -165,8 +175,12 @@ class NavigationSessionController {
         rejoinPoint: rejoinPoint,
         canonicalRoute: _route,
       );
-      if (_disposed) return;
+      if (_disposed || _guidanceStopped) return;
       await _navigationService.startGuidance();
+      if (_guidanceStopped) {
+        await _navigationService.stopGuidance();
+        return;
+      }
       if (!_disposed) {
         _setStatus(NavigationStatus.rejoining);
       }
@@ -198,13 +212,17 @@ class NavigationSessionController {
   }
 
   Future<void> _resumeCanonicalRoute(RouteProjection projection) async {
-    if (_transitionInProgress || _disposed) return;
+    if (_transitionInProgress || _disposed || _guidanceStopped) return;
     _transitionInProgress = true;
     try {
       _setStatus(NavigationStatus.routeLoading);
       await _navigationService.loadCanonicalRoute(_route);
-      if (_disposed) return;
+      if (_disposed || _guidanceStopped) return;
       await _navigationService.startGuidance();
+      if (_guidanceStopped) {
+        await _navigationService.stopGuidance();
+        return;
+      }
       _lastGoodProjection = projection;
       if (!_disposed) {
         _setStatus(NavigationStatus.onRoute);
@@ -218,15 +236,19 @@ class NavigationSessionController {
     }
   }
 
-  void markArrived() => _setStatus(NavigationStatus.arrived);
+  void markArrived() {
+    if (!_guidanceStopped) _setStatus(NavigationStatus.arrived);
+  }
 
   /// Ends turn-by-turn guidance for this rider only; the ride and its alerts
   /// continue. Used by the Android Auto "End navigation" action, which must
   /// never end the group ride (see docs/superpowers/specs/2026-09-21-android-auto-ride-alerts-design.md).
   Future<void> stopGuidance() async {
     if (_disposed) return;
+    _guidanceStopped = true;
+    _guidanceStarted = false;
+    _setStatus(NavigationStatus.guidanceStopped);
     await _navigationService.stopGuidance();
-    _setStatus(NavigationStatus.arrived);
   }
 
   Future<void> setAudioMuted(bool muted) async {
@@ -249,6 +271,7 @@ class NavigationSessionController {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    if (!_permissionReady.isCompleted) _permissionReady.complete(false);
     if (_firstLocation != null && !_firstLocation!.isCompleted) {
       _firstLocation!.complete(
         const NavigationLocation(latitude: 0, longitude: 0),

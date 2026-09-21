@@ -62,6 +62,28 @@ const canonicalRouteJson = {
 };
 
 void main() {
+  test(
+    'cold recovery authorizes identity and restores the active route',
+    () async {
+      final client = FakeRideApiClient([
+        {
+          'ride': {...rideJson, 'status': 'active'},
+          'activeRoute': canonicalRouteJson,
+          'members': [memberJson],
+          'locations': [locationJson],
+          'events': const [],
+          'myMemberId': 'member-1',
+        },
+      ]);
+      final controller = RideSessionController(RideApi(client));
+
+      expect(await controller.restoreActiveRide('ride-1', 'member-1'), isTrue);
+      expect(controller.state.status, RideSessionStatus.activeRide);
+      expect(controller.state.activeRoute?.version, 1);
+      expect(client.bodies.single, {'action': 'state', 'rideId': 'ride-1'});
+    },
+  );
+
   test('starts idle', () {
     final controller = RideSessionController(RideApi(FakeRideApiClient([])));
     expect(controller.state.status, RideSessionStatus.idle);
@@ -97,28 +119,38 @@ void main() {
     await controller.join('NOPE-0000', 'Someone');
 
     expect(controller.state.status, RideSessionStatus.error);
-    expect(controller.state.errorMessage, 'This ride has ended or no longer exists.');
+    expect(
+      controller.state.errorMessage,
+      'This ride has ended or no longer exists.',
+    );
   });
 
-  test('leader starting the ride with a route selected moves to activeRide', () async {
-    final client = FakeRideApiClient([
-      {
-        'ride': rideJson,
-        'activeRoute': canonicalRouteJson,
-        'members': [memberJson],
-        'myMemberId': 'member-1',
-      },
-      {
-        'ride': {...rideJson, 'status': 'active'},
-      },
-    ]);
-    final controller = RideSessionController(RideApi(client));
-    await controller.join('ABCD-1234', 'Leader');
+  test(
+    'leader starting the ride with a route selected moves to activeRide',
+    () async {
+      final client = FakeRideApiClient([
+        {
+          'ride': rideJson,
+          'activeRoute': canonicalRouteJson,
+          'members': [memberJson],
+          'myMemberId': 'member-1',
+        },
+        {
+          'ride': {...rideJson, 'status': 'active'},
+        },
+      ]);
+      final controller = RideSessionController(RideApi(client));
+      await controller.join('ABCD-1234', 'Leader');
 
-    await controller.startRide();
+      await controller.startRide();
 
-    expect(controller.state.status, RideSessionStatus.activeRide);
-    expect(controller.state.ride?.status, 'active');
-    expect(controller.state.activeRoute?.version, 1, reason: 'route stays known across start');
-  });
+      expect(controller.state.status, RideSessionStatus.activeRide);
+      expect(controller.state.ride?.status, 'active');
+      expect(
+        controller.state.activeRoute?.version,
+        1,
+        reason: 'route stays known across start',
+      );
+    },
+  );
 }

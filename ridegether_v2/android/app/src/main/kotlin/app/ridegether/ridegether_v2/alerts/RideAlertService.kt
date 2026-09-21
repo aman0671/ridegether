@@ -9,11 +9,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import app.ridegether.ridegether_v2.MainActivity
 import app.ridegether.ridegether_v2.R
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Single native audio/notification owner for ride alerts. Foreground while a ride is active;
@@ -23,16 +28,24 @@ import app.ridegether.ridegether_v2.R
 class RideAlertService : Service() {
     private lateinit var store: RideAlertStore
     private lateinit var notificationManager: NotificationManager
+    private lateinit var audioManager: AudioManager
     private var activeSosIds: Set<String> = emptySet()
     private var sosPlayer: MediaPlayer? = null
+    private var messagePlayer: MediaPlayer? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
     private val presentations = mutableMapOf<String, SosPresentationWire>()
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         store = RideAlertStore(this)
         notificationManager = getSystemService(NotificationManager::class.java)
+        audioManager = getSystemService(AudioManager::class.java)
         createChannels()
-        activeSosIds = store.activeSosIds
+        restorePresentations()
+        val pending = store.pendingAcknowledgements.mapTo(mutableSetOf()) { it.eventId }
+        activeSosIds = RideAlertRecovery.active(store.activeSosIds, pending)
+        if (activeSosIds != store.activeSosIds) store.activeSosIds = activeSosIds
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -45,30 +58,45 @@ class RideAlertService : Service() {
             ACTION_UPDATE -> handleSos(intent, activate = false)
             ACTION_ACKNOWLEDGE -> handleAcknowledge(intent)
             ACTION_RESOLVE -> handleResolve(intent)
+            null, ACTION_START -> {
+                reconcileAlarm()
+                updateSosNotification()
+            }
             ACTION_STOP -> {
                 stopAlarm()
+                stopMessage()
+                notificationManager.cancel(SOS_NOTIFICATION_ID)
+                notificationManager.cancel(MESSAGE_NOTIFICATION_ID)
                 stopForegroundCompat()
                 stopSelf()
             }
             ACTION_END -> {
                 stopAlarm()
+                stopMessage()
                 notificationManager.cancel(SOS_NOTIFICATION_ID)
+                notificationManager.cancel(MESSAGE_NOTIFICATION_ID)
                 presentations.clear()
                 stopForegroundCompat()
                 stopSelf()
             }
-            else -> Unit // ACTION_START: foreground promotion above is the only required effect.
+            else -> Unit
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
-        sosPlayer?.release()
-        sosPlayer = null
+        isRunning = false
+        stopAlarm(updateForeground = false)
+        stopMessage()
         super.onDestroy()
     }
 
     private fun handlePlayMessage(intent: Intent) {
+        val eventId = intent.getStringExtra(EXTRA_EVENT_ID).orEmpty()
+        val handled = store.handledMessageIds
+        if (eventId.isBlank() || eventId in handled) return
+        store.handledMessageIds = handled + eventId
+        if (!RideMessagePolicy.consume(eventId, handled, activeSosIds)) return
         val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
         val sender = intent.getStringExtra(EXTRA_SENDER).orEmpty()
         val notification =
@@ -82,6 +110,7 @@ class RideAlertService : Service() {
                 .setTimeoutAfter(MESSAGE_NOTIFICATION_TIMEOUT_MS)
                 .build()
         notificationManager.notify(MESSAGE_NOTIFICATION_ID, notification)
+        playMessageChime()
     }
 
     private fun handleSos(intent: Intent, activate: Boolean) {
@@ -95,13 +124,10 @@ class RideAlertService : Service() {
                 pendingSync = intent.getBooleanExtra(EXTRA_PENDING_SYNC, false),
                 locationLabel = intent.getStringExtra(EXTRA_LOCATION_LABEL).orEmpty(),
                 routeLabel = intent.getStringExtra(EXTRA_ROUTE_LABEL).orEmpty(),
+                syncError = intent.getStringExtra(EXTRA_SYNC_ERROR),
             )
-        activeSosIds =
-            if (activate && !acknowledged) {
-                RideAlertReducer.reduce(activeSosIds, RideAlertCommand.Activate(eventId))
-            } else {
-                RideAlertReducer.reduce(activeSosIds, RideAlertCommand.Acknowledge(eventId))
-            }
+        activeSosIds = RideAlertReducer.present(activeSosIds, eventId, activate, acknowledged)
+        persistPresentations()
         store.activeSosIds = activeSosIds
         reconcileAlarm()
         updateSosNotification()
@@ -118,7 +144,9 @@ class RideAlertService : Service() {
                     pendingSync = true,
                     locationLabel = "",
                     routeLabel = "",
+                    syncError = null,
                 )
+        persistPresentations()
         activeSosIds = RideAlertReducer.reduce(activeSosIds, RideAlertCommand.Acknowledge(eventId))
         store.activeSosIds = activeSosIds
         reconcileAlarm()
@@ -128,6 +156,7 @@ class RideAlertService : Service() {
     private fun handleResolve(intent: Intent) {
         val eventId = intent.getStringExtra(EXTRA_EVENT_ID) ?: return
         presentations.remove(eventId)
+        persistPresentations()
         activeSosIds = RideAlertReducer.reduce(activeSosIds, RideAlertCommand.Resolve(eventId))
         store.activeSosIds = activeSosIds
         reconcileAlarm()
@@ -144,9 +173,11 @@ class RideAlertService : Service() {
 
     private fun startAlarmIfNeeded() {
         if (sosPlayer != null) return
+        stopMessage()
+        if (!requestAudioFocus(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT, AudioAttributes.USAGE_ALARM)) return
         promoteForeground(includeMediaPlayback = true)
-        sosPlayer =
-            MediaPlayer().apply {
+        try {
+            sosPlayer = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_ALARM)
@@ -156,18 +187,100 @@ class RideAlertService : Service() {
                 val descriptor = resources.openRawResourceFd(R.raw.ride_sos_alarm)
                 descriptor.use { setDataSource(it.fileDescriptor, it.startOffset, it.length) }
                 isLooping = true
+                setOnErrorListener { _, _, _ ->
+                    stopAlarm()
+                    true
+                }
                 prepare()
                 start()
             }
+        } catch (_: Throwable) {
+            sosPlayer?.release()
+            sosPlayer = null
+            abandonAudioFocus()
+            promoteForeground(includeMediaPlayback = false)
+        }
     }
 
-    private fun stopAlarm() {
+    private fun stopAlarm(updateForeground: Boolean = true) {
         sosPlayer?.apply {
-            stop()
+            runCatching { stop() }
             release()
         }
         sosPlayer = null
-        promoteForeground(includeMediaPlayback = false)
+        abandonAudioFocus()
+        if (updateForeground) promoteForeground(includeMediaPlayback = false)
+    }
+
+    private fun playMessageChime() {
+        stopMessage()
+        if (!requestAudioFocus(
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                AudioAttributes.USAGE_NOTIFICATION_EVENT,
+            )
+        ) return
+        try {
+            messagePlayer = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+                val descriptor = resources.openRawResourceFd(R.raw.ride_message_chime)
+                descriptor.use { setDataSource(it.fileDescriptor, it.startOffset, it.length) }
+                setOnCompletionListener { stopMessage() }
+                setOnErrorListener { _, _, _ ->
+                    stopMessage()
+                    true
+                }
+                prepare()
+                start()
+            }
+        } catch (_: Throwable) {
+            stopMessage()
+        }
+    }
+
+    private fun stopMessage() {
+        messagePlayer?.apply {
+            runCatching { stop() }
+            release()
+        }
+        messagePlayer = null
+        if (sosPlayer == null) abandonAudioFocus()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestAudioFocus(gain: Int, usage: Int): Boolean {
+        abandonAudioFocus()
+        val result =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val request = AudioFocusRequest.Builder(gain)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(usage)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    )
+                    .setOnAudioFocusChangeListener { }
+                    .build()
+                audioFocusRequest = request
+                audioManager.requestAudioFocus(request)
+            } else {
+                audioManager.requestAudioFocus(null, AudioManager.STREAM_ALARM, gain)
+            }
+        return result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    @Suppress("DEPRECATION")
+    private fun abandonAudioFocus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let(audioManager::abandonAudioFocusRequest)
+        } else {
+            audioManager.abandonAudioFocus(null)
+        }
+        audioFocusRequest = null
     }
 
     private fun updateSosNotification() {
@@ -192,12 +305,14 @@ class RideAlertService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         val showRiderIntent =
-            PendingIntent.getBroadcast(
+            PendingIntent.getActivity(
                 this,
                 (presentation.eventId + "_show").hashCode(),
-                Intent(this, RideAlertActionReceiver::class.java).apply {
-                    action = RideAlertActionReceiver.ACTION_SHOW_RIDER
-                    putExtra(RideAlertActionReceiver.EXTRA_EVENT_ID, presentation.eventId)
+                Intent(this, MainActivity::class.java).apply {
+                    action = ACTION_SHOW_RIDER
+                    putExtra(EXTRA_EVENT_ID, presentation.eventId)
+                    putExtra(EXTRA_RIDE_ID, store.rideId)
+                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -206,7 +321,8 @@ class RideAlertService : Service() {
                 .setSmallIcon(android.R.drawable.ic_dialog_alert)
                 .setContentTitle("SOS — ${presentation.senderName}")
                 .setContentText(
-                    if (presentation.pendingSync) "Acknowledged — waiting to sync" else presentation.routeLabel,
+                    presentation.syncError
+                        ?: if (presentation.pendingSync) "Acknowledged — waiting to sync" else presentation.routeLabel,
                 )
                 .setSubText(presentation.locationLabel)
                 .setOngoing(true)
@@ -218,6 +334,44 @@ class RideAlertService : Service() {
             builder.addAction(0, "Acknowledge", acknowledgeIntent)
         }
         return builder.build()
+    }
+
+    private fun persistPresentations() {
+        val array = JSONArray()
+        presentations.values.forEach { presentation ->
+            array.put(
+                JSONObject()
+                    .put("eventId", presentation.eventId)
+                    .put("senderName", presentation.senderName)
+                    .put("acknowledged", presentation.acknowledged)
+                    .put("pendingSync", presentation.pendingSync)
+                    .put("locationLabel", presentation.locationLabel)
+                    .put("routeLabel", presentation.routeLabel)
+                    .put("syncError", presentation.syncError),
+            )
+        }
+        store.presentationsJson = array.toString()
+    }
+
+    private fun restorePresentations() {
+        val raw = store.presentationsJson ?: return
+        runCatching {
+            val array = JSONArray(raw)
+            for (index in 0 until array.length()) {
+                val item = array.getJSONObject(index)
+                val presentation =
+                    SosPresentationWire(
+                        eventId = item.getString("eventId"),
+                        senderName = item.optString("senderName"),
+                        acknowledged = item.optBoolean("acknowledged"),
+                        pendingSync = item.optBoolean("pendingSync"),
+                        locationLabel = item.optString("locationLabel"),
+                        routeLabel = item.optString("routeLabel"),
+                        syncError = item.optString("syncError").ifBlank { null },
+                    )
+                presentations[presentation.eventId] = presentation
+            }
+        }
     }
 
     private fun buildForegroundNotification(): Notification =
@@ -271,9 +425,12 @@ class RideAlertService : Service() {
         val pendingSync: Boolean,
         val locationLabel: String,
         val routeLabel: String,
+        val syncError: String? = null,
     )
 
     companion object {
+        @Volatile var isRunning: Boolean = false
+            private set
         const val ACTION_START = "app.ridegether.ridegether_v2.alerts.action.START"
         const val ACTION_STOP = "app.ridegether.ridegether_v2.alerts.action.STOP"
         const val ACTION_END = "app.ridegether.ridegether_v2.alerts.action.END"
@@ -282,10 +439,11 @@ class RideAlertService : Service() {
         const val ACTION_UPDATE = "app.ridegether.ridegether_v2.alerts.action.UPDATE"
         const val ACTION_ACKNOWLEDGE = "app.ridegether.ridegether_v2.alerts.action.ACKNOWLEDGE"
         const val ACTION_RESOLVE = "app.ridegether.ridegether_v2.alerts.action.RESOLVE"
+        const val ACTION_SHOW_RIDER = "app.ridegether.ridegether_v2.alerts.action.SHOW_RIDER"
 
-        private const val EXTRA_RIDE_ID = "ride_id"
+        const val EXTRA_RIDE_ID = "ride_id"
         private const val EXTRA_MEMBER_ID = "member_id"
-        private const val EXTRA_EVENT_ID = "event_id"
+        const val EXTRA_EVENT_ID = "event_id"
         private const val EXTRA_SENDER = "sender"
         private const val EXTRA_TEXT = "text"
         private const val EXTRA_SENDER_NAME = "sender_name"
@@ -293,6 +451,7 @@ class RideAlertService : Service() {
         private const val EXTRA_PENDING_SYNC = "pending_sync"
         private const val EXTRA_LOCATION_LABEL = "location_label"
         private const val EXTRA_ROUTE_LABEL = "route_label"
+        private const val EXTRA_SYNC_ERROR = "sync_error"
 
         private const val CHANNEL_MESSAGES = "ride_messages"
         private const val CHANNEL_SOS = "ride_sos"
@@ -331,6 +490,7 @@ class RideAlertService : Service() {
                 putExtra(EXTRA_PENDING_SYNC, arguments?.get("pendingSync") as? Boolean ?: false)
                 putExtra(EXTRA_LOCATION_LABEL, arguments?.get("locationLabel") as? String)
                 putExtra(EXTRA_ROUTE_LABEL, arguments?.get("routeLabel") as? String)
+                putExtra(EXTRA_SYNC_ERROR, arguments?.get("syncError") as? String)
             }
 
         fun intentForAcknowledge(context: Context, eventId: String) =

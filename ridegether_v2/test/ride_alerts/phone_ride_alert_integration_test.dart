@@ -300,6 +300,7 @@ Widget _harness({
   required _FakePlatform platform,
   required _FakeChannel channel,
   required _NavService navigation,
+  List<RideEvent> events = const [],
 }) => MaterialApp(
   home: LiveNavigationScreen(
     route: _route,
@@ -349,10 +350,70 @@ Widget _harness({
         joinedAt: _joinedAt,
       ),
     ],
+    events: events,
   ),
 );
 
 void main() {
+  testWidgets('authoritative widget refresh reaches alerts without Realtime', (
+    tester,
+  ) async {
+    final client = _Client();
+    final platform = _FakePlatform();
+    final channel = _FakeChannel();
+    final navigation = _NavService();
+    await tester.pumpWidget(
+      _harness(
+        client: client,
+        platform: platform,
+        channel: channel,
+        navigation: navigation,
+      ),
+    );
+    await tester.pump();
+    channel.emit(RideChannelConnectionState.subscribed);
+    await _pumpUntil(tester, () => client.calls.isNotEmpty);
+
+    await tester.pumpWidget(
+      _harness(
+        client: client,
+        platform: platform,
+        channel: channel,
+        navigation: navigation,
+        events: [RideEvent.fromJson(_messageJson('polled'))],
+      ),
+    );
+    await _pumpUntil(tester, () => platform.played.contains('polled'));
+    await _finish(tester);
+  });
+
+  testWidgets('legacy acknowledged SOS remains independently acknowledgeable', (
+    tester,
+  ) async {
+    final client = _Client();
+    final platform = _FakePlatform();
+    final channel = _FakeChannel();
+    await tester.pumpWidget(
+      _harness(
+        client: client,
+        platform: platform,
+        channel: channel,
+        navigation: _NavService(),
+        events: [
+          RideEvent.fromJson(_sosJson('legacy', status: 'acknowledged')),
+        ],
+      ),
+    );
+    await tester.pump();
+    channel.emit(RideChannelConnectionState.subscribed);
+    await _pumpUntil(
+      tester,
+      () => find.byKey(const Key('acknowledgeSosButton')).evaluate().isNotEmpty,
+    );
+    expect(find.byKey(const Key('acknowledgeSosButton')), findsOneWidget);
+    await _finish(tester);
+  });
+
   testWidgets(
     'a remote message produces one chime and an own message produces none',
     (tester) async {

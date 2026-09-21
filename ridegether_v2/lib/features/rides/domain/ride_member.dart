@@ -18,14 +18,14 @@ class RideMember {
   final String? avatarPath;
 
   factory RideMember.fromJson(Map<String, dynamic> json) => RideMember(
-        id: json['id'] as String,
-        rideId: json['rideId'] as String,
-        userId: json['userId'] as String,
-        displayName: json['displayName'] as String,
-        role: json['role'] as String,
-        joinedAt: DateTime.parse(json['joinedAt'] as String),
-        avatarPath: json['avatarPath'] as String?,
-      );
+    id: json['id'] as String,
+    rideId: json['rideId'] as String,
+    userId: json['userId'] as String,
+    displayName: json['displayName'] as String,
+    role: json['role'] as String,
+    joinedAt: DateTime.parse(json['joinedAt'] as String),
+    avatarPath: json['avatarPath'] as String?,
+  );
 
   bool get isLeader => role == 'leader';
 }

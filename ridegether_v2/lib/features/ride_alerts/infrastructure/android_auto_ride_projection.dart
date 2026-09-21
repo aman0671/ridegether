@@ -37,22 +37,25 @@ class AndroidAutoRideProjection {
   AndroidAutoRideProjection({
     required this.coordinator,
     required this.carSurface,
-    required GroupMarkerMap markerMap,
-    required Future<ByteData> Function(RiderMarkerState state) render,
-    String? myMemberId,
-  }) : _overlay = GoogleGroupOverlayController(
-         map: markerMap,
-         myMemberId: myMemberId,
-         render: render,
-       );
+    required this.markerMap,
+    required this.render,
+    this.myMemberId,
+    this.navigationAudioMuted = false,
+  });
 
   final RideAlertCoordinator coordinator;
   final AndroidAutoCarSurface carSurface;
-  final GoogleGroupOverlayController _overlay;
+  final GroupMarkerMap markerMap;
+  final Future<ByteData> Function(RiderMarkerState state) render;
+  final String? myMemberId;
+  GoogleGroupOverlayController? _overlay;
+  List<RiderMarkerState> _desiredMarkers = const [];
   final _projectedMessageIds = <String>{};
   final _names = <String, String>{};
   StreamSubscription<RideAlertState>? _statesSubscription;
   bool _attached = false;
+  bool navigationAudioMuted;
+  String? _activeAlertId;
 
   bool get isAttached => _attached;
 
@@ -61,6 +64,13 @@ class AndroidAutoRideProjection {
   Future<void> attach() async {
     if (_attached) return;
     _attached = true;
+    _overlay = GoogleGroupOverlayController(
+      map: markerMap,
+      myMemberId: myMemberId,
+      render: render,
+    );
+    await _applyDesiredMarkers();
+    await updateNavigationAudioMuted(navigationAudioMuted);
     await _project(coordinator.state);
     _statesSubscription = coordinator.states.listen(
       (state) => unawaited(_project(state)),
@@ -73,10 +83,36 @@ class AndroidAutoRideProjection {
     _attached = false;
     await _statesSubscription?.cancel();
     _statesSubscription = null;
+    final overlay = _overlay;
+    _overlay = null;
+    if (overlay != null) {
+      try {
+        await overlay.clear();
+      } on Object {
+        // The host can remove the map before sending its availability event.
+      }
+    }
   }
 
-  Future<void> updateMarkers(List<RiderMarkerState> states) =>
-      _overlay.apply(states);
+  Future<void> updateMarkers(List<RiderMarkerState> states) async {
+    _desiredMarkers = List.unmodifiable(states);
+    if (_attached) await _applyDesiredMarkers();
+  }
+
+  Future<void> _applyDesiredMarkers() async {
+    final overlay = _overlay;
+    if (overlay == null) return;
+    try {
+      await overlay.apply(_desiredMarkers);
+    } on Object {
+      // Desired state remains cached and is replayed for the next map surface.
+    }
+  }
+
+  Future<void> updateNavigationAudioMuted(bool muted) async {
+    navigationAudioMuted = muted;
+    if (_attached) await _send('navigationAudioState', {'muted': muted});
+  }
 
   Future<void> updateMemberNames(Map<String, String> names) async {
     _names
@@ -99,9 +135,21 @@ class AndroidAutoRideProjection {
     for (final alert in state.sos.values) {
       if (alert.resolved) {
         await _send('resolveSos', {'eventId': alert.eventId});
-      } else {
-        await _send('showSos', _encodeSos(alert));
       }
+    }
+    final urgent = state.sos.values
+        .where((alert) => alert.shouldAlarm)
+        .firstOrNull;
+    final current =
+        urgent ??
+        state.sos.values.where((alert) => !alert.resolved).firstOrNull;
+    if (_activeAlertId != null && _activeAlertId != current?.eventId) {
+      await _send('resolveSos', {'eventId': _activeAlertId});
+    }
+    _activeAlertId = current?.eventId;
+    if (current != null) {
+      await _send('showSos', _encodeSos(current));
+      return;
     }
     for (final message in state.messages) {
       if (message.memberId == coordinator.memberId) continue;
@@ -129,10 +177,10 @@ class AndroidAutoRideProjection {
     'pendingSync': alert.pendingSync,
     'locationLabel': alert.locationLabel,
     'routeLabel': alert.routeLabel,
+    'syncError': alert.syncError,
   };
 
   Future<void> dispose() async {
     await detach();
-    await _overlay.clear();
   }
 }

@@ -21,6 +21,8 @@ class RideGetherVoiceReplyReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        const val ACTION_REPLY = "app.ridegether.ridegether_v2.auto.action.REPLY"
+        const val ACTION_MARK_AS_READ = "app.ridegether.ridegether_v2.auto.action.MARK_AS_READ"
         const val EXTRA_VOICE_REPLY = "voice_reply_text"
         const val NOTIFICATION_ID = 1004
     }

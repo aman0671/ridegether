@@ -23,6 +23,7 @@ class _FakeNavigationService implements NavigationService {
   final statuses = StreamController<NavigationStatus>.broadcast();
   final calls = <String>[];
   final rejoinPoints = <RoutePoint>[];
+  Completer<void>? rejoinGate;
 
   @override
   Stream<NavigationLocation> get snappedLocations => locations.stream;
@@ -44,6 +45,7 @@ class _FakeNavigationService implements NavigationService {
   }) async {
     calls.add('rejoin:${canonicalRoute.version}');
     rejoinPoints.add(rejoinPoint);
+    await rejoinGate?.future;
   }
 
   @override
@@ -90,6 +92,54 @@ void main() {
   tearDown(() async {
     await controller.dispose();
   });
+
+  test(
+    'stopped guidance cannot restart from later off-route samples',
+    () async {
+      final start = controller.start();
+      await settle();
+      service.locations.add(
+        const NavigationLocation(latitude: 0, longitude: 0),
+      );
+      await start;
+      await controller.stopGuidance();
+      final samples = <Object>[];
+      final subscription = controller.progressSamples.listen(samples.add);
+      for (var i = 0; i < 4; i++) {
+        service.locations.add(
+          const NavigationLocation(latitude: 1, longitude: 1),
+        );
+        await settle();
+      }
+      expect(service.calls.where((call) => call == 'start'), hasLength(1));
+      expect(samples, hasLength(4));
+      await subscription.cancel();
+    },
+  );
+
+  test(
+    'stopping while rejoin is loading invalidates its guidance restart',
+    () async {
+      final start = controller.start();
+      await settle();
+      service.locations.add(
+        const NavigationLocation(latitude: 0, longitude: 0),
+      );
+      await start;
+      service.rejoinGate = Completer<void>();
+      for (var i = 0; i < 3; i++) {
+        service.locations.add(
+          const NavigationLocation(latitude: 1, longitude: 1),
+        );
+        await settle();
+      }
+      expect(service.rejoinPoints, hasLength(1));
+      await controller.stopGuidance();
+      service.rejoinGate!.complete();
+      await settle();
+      expect(service.calls.where((call) => call == 'start'), hasLength(1));
+    },
+  );
 
   test(
     'waits for the first valid snapped location before loading route',

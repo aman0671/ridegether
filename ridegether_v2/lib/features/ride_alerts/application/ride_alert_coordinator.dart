@@ -570,10 +570,7 @@ class RideAlertCoordinator {
   }
 
   bool _sameLocation(RideLocationSnapshot? a, RideLocationSnapshot b) =>
-      a != null &&
-      a.latitude == b.latitude &&
-      a.longitude == b.longitude &&
-      a.recordedAt == b.recordedAt;
+      a != null && _distance(a, b) < 100;
   // Geometric distance is used exclusively as the route refresh trigger.
   double _distance(RideLocationSnapshot a, RideLocationSnapshot b) {
     final lat = (b.latitude - a.latitude) * math.pi / 180;

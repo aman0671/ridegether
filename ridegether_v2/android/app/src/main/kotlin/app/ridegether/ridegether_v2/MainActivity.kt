@@ -6,16 +6,31 @@ import android.app.ApplicationExitInfo
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.content.Intent
 import androidx.core.content.ContextCompat
 import app.ridegether.ridegether_v2.alerts.RideAlertBridge
+import app.ridegether.ridegether_v2.alerts.RideAlertForegroundReadiness
+import app.ridegether.ridegether_v2.alerts.RideAlertService
+import app.ridegether.ridegether_v2.alerts.RideAlertStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    override fun onStart() {
+        super.onStart()
+        RideAlertForegroundReadiness.activityVisible = true
+    }
+
+    override fun onStop() {
+        RideAlertForegroundReadiness.activityVisible = false
+        super.onStop()
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        RideAlertBridge.install(this, flutterEngine.dartExecutor.binaryMessenger)
+        val alertBridge = RideAlertBridge.install(this, flutterEngine.dartExecutor.binaryMessenger)
+        consumeShowRiderIntent(intent, alertBridge)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "app.ridegether.mobile/navigation_diagnostics",
@@ -39,6 +54,26 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeShowRiderIntent(intent, RideAlertBridge.current())
+    }
+
+    private fun consumeShowRiderIntent(intent: Intent?, bridge: RideAlertBridge?) {
+        if (intent?.action != RideAlertService.ACTION_SHOW_RIDER) return
+        val eventId = intent.getStringExtra(RideAlertService.EXTRA_EVENT_ID) ?: return
+        val rideId = intent.getStringExtra(RideAlertService.EXTRA_RIDE_ID).orEmpty()
+        val payload = mapOf("type" to "showRider", "eventId" to eventId, "rideId" to rideId)
+        if (bridge != null) {
+            bridge.dispatchAction(payload)
+        } else {
+            RideAlertStore(this).pendingShowRiderJson =
+                org.json.JSONObject().put("eventId", eventId).put("rideId", rideId).toString()
+        }
+        intent.action = null
     }
 
     private fun runtimeDiagnostics(): Map<String, Any?> {

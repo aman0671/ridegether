@@ -7,7 +7,8 @@ class FakeRideApiClient implements RideApiClient {
   final Map<String, dynamic> response;
 
   @override
-  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async => response;
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async =>
+      response;
 }
 
 const memberJson = {
@@ -20,52 +21,58 @@ const memberJson = {
 };
 
 Map<String, dynamic> rideJson(String status) => {
-      'id': 'ride-1',
-      'code': 'ABCD-1234',
-      'name': null,
-      'leaderUserId': 'leader-1',
-      'status': status,
-      'originName': 'Origin',
-      'destinationName': 'Destination',
-      'travelMode': 'DRIVE',
-      'behindThresholdM': 800,
-      'activeRouteVersion': 1,
-    };
+  'id': 'ride-1',
+  'code': 'ABCD-1234',
+  'name': null,
+  'leaderUserId': 'leader-1',
+  'status': status,
+  'originName': 'Origin',
+  'destinationName': 'Destination',
+  'travelMode': 'DRIVE',
+  'behindThresholdM': 800,
+  'activeRouteVersion': 1,
+};
 
 void main() {
-  test('joining a waiting ride routes to the waiting room, not live navigation', () async {
-    final controller = RideSessionController(
-      RideApi(
-        FakeRideApiClient({
-          'ride': rideJson('waiting'),
-          'activeRoute': null,
-          'members': [memberJson],
-          'myMemberId': 'member-1',
-        }),
-      ),
-    );
+  test(
+    'joining a waiting ride routes to the waiting room, not live navigation',
+    () async {
+      final controller = RideSessionController(
+        RideApi(
+          FakeRideApiClient({
+            'ride': rideJson('waiting'),
+            'activeRoute': null,
+            'members': [memberJson],
+            'myMemberId': 'member-1',
+          }),
+        ),
+      );
 
-    await controller.join('ABCD-1234', 'Rider');
+      await controller.join('ABCD-1234', 'Rider');
 
-    expect(controller.state.status, RideSessionStatus.waitingRoom);
-  });
+      expect(controller.state.status, RideSessionStatus.waitingRoom);
+    },
+  );
 
-  test('a late joiner to an active ride goes directly to the live-screen flow', () async {
-    final controller = RideSessionController(
-      RideApi(
-        FakeRideApiClient({
-          'ride': rideJson('active'),
-          'activeRoute': null,
-          'members': [memberJson],
-          'myMemberId': 'member-2',
-        }),
-      ),
-    );
+  test(
+    'a late joiner to an active ride goes directly to the live-screen flow',
+    () async {
+      final controller = RideSessionController(
+        RideApi(
+          FakeRideApiClient({
+            'ride': rideJson('active'),
+            'activeRoute': null,
+            'members': [memberJson],
+            'myMemberId': 'member-2',
+          }),
+        ),
+      );
 
-    await controller.join('ABCD-1234', 'Late Rider');
+      await controller.join('ABCD-1234', 'Late Rider');
 
-    expect(controller.state.status, RideSessionStatus.activeRide);
-  });
+      expect(controller.state.status, RideSessionStatus.activeRide);
+    },
+  );
 
   test('joining an ended or unknown ride surfaces a friendly error, not raw backend text', () async {
     final controller = RideSessionController(

@@ -1,9 +1,44 @@
 package app.ridegether.ridegether_v2.alerts
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class RideAlertReducerTest {
+    @Test fun `failed durable acknowledgement cannot reach silence`() {
+        var rolledBack = false
+        var silenced = false
+        assertThrows(IllegalStateException::class.java) {
+            DurableAlertWrite.perform(
+                commit = { false },
+                rollback = { rolledBack = true },
+            )
+            silenced = true
+        }
+        assertEquals(true, rolledBack)
+        assertEquals(false, silenced)
+    }
+
+    @Test fun `message policy deduplicates and suppresses while SOS is active`() {
+        assertEquals(true, RideMessagePolicy.consume("m", emptySet(), emptySet()))
+        assertEquals(false, RideMessagePolicy.consume("m", setOf("m"), emptySet()))
+        assertEquals(false, RideMessagePolicy.consume("m", emptySet(), setOf("sos")))
+    }
+
+    @Test fun `recovery excludes locally pending acknowledgements`() {
+        assertEquals(setOf("a"), RideAlertRecovery.active(setOf("a", "b"), setOf("b")))
+    }
+
+    @Test fun `presentation-only updates retain two simultaneous alarms`() {
+        var state = RideAlertReducer.present(emptySet(), "a", true, false)
+        state = RideAlertReducer.present(state, "b", true, false)
+        state = RideAlertReducer.present(state, "a", false, false)
+        assertEquals(setOf("a", "b"), state)
+        state = RideAlertReducer.present(state, "b", false, true)
+        assertEquals(setOf("a"), state)
+        assertEquals(state, RideAlertReducer.present(state, "own", false, false))
+    }
+
     @Test
     fun `alarm remains active until every SOS is acknowledged`() {
         val state = RideAlertReducer.reduce(emptySet(), RideAlertCommand.Activate("a"))

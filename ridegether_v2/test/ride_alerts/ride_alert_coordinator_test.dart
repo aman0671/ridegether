@@ -265,6 +265,24 @@ void main() {
     await platform.actionController.close();
   });
 
+  test(
+    'continuous equivalent GPS samples do not starve a delayed road route',
+    () async {
+      client.routeGate = Completer<Map<String, dynamic>>();
+      await coordinator.updateLocations([location('me', 0.01, clock.now)]);
+      await coordinator.mergeEvents([sos('a')]);
+      await flush();
+      for (var i = 0; i < 5; i++) {
+        await clock.advance(const Duration(seconds: 1));
+        await coordinator.updateLocations([location('me', 0.01001, clock.now)]);
+      }
+      client.routeGate!.complete(client.routeResponse('a'));
+      await flush();
+      expect(coordinator.state.sos['a']!.routeSummary?.distanceM, 4500);
+      expect(client.count('sos_route_summary'), 1);
+    },
+  );
+
   test('messages chime once across duplicate state, realtime and edits; own events stay silent', () async {
     final message = RideEvent.fromJson(eventJson('m', message: true));
     await coordinator.mergeEvents([

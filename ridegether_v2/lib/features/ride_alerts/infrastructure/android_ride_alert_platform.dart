@@ -35,6 +35,16 @@ class AndroidRideAlertPlatform implements RideAlertPlatform {
   @override
   Stream<RideAlertAction> get actions => _actions;
 
+  Future<({String rideId, String memberId})?> recoveryIdentity() async {
+    final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+      'recoveryIdentity',
+    );
+    final rideId = raw?['rideId'];
+    final memberId = raw?['memberId'];
+    if (rideId is! String || memberId is! String) return null;
+    return (rideId: rideId, memberId: memberId);
+  }
+
   @override
   Future<void> startRide({required String rideId, required String memberId}) =>
       _channel.invokeMethod<void>('startRide', {
@@ -121,6 +131,7 @@ class AndroidRideAlertPlatform implements RideAlertPlatform {
     'pendingSync': alert.pendingSync,
     'locationLabel': alert.locationLabel,
     'routeLabel': alert.routeLabel,
+    if (alert.syncError != null) 'syncError': alert.syncError,
   };
 
   RideAlertAction? _decodeAction(Object? raw) {

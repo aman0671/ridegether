@@ -1,11 +1,14 @@
 package app.ridegether.ridegether_v2.alerts
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.Manifest
 import androidx.core.content.ContextCompat
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
 
 /**
  * MethodChannel/EventChannel bridge between [app.ridegether.ridegether_v2.alerts] and Dart's
@@ -24,6 +27,19 @@ class RideAlertBridge private constructor(private val context: Context) :
 
     override fun onListen(arguments: Any?, sink: EventChannel.EventSink) {
         eventSink = sink
+        store.pendingShowRiderJson?.let { raw ->
+            runCatching {
+                val stored = JSONObject(raw)
+                pendingActions.add(
+                    mapOf(
+                        "type" to "showRider",
+                        "eventId" to stored.getString("eventId"),
+                        "rideId" to stored.optString("rideId"),
+                    ),
+                )
+                store.pendingShowRiderJson = null
+            }
+        }
         val queued = pendingActions.toList()
         pendingActions.clear()
         queued.forEach(sink::success)
@@ -49,6 +65,15 @@ class RideAlertBridge private constructor(private val context: Context) :
                 "startRide" -> {
                     val rideId = requireNotNull(call.argument<String>("rideId")) { "rideId is required" }
                     val memberId = requireNotNull(call.argument<String>("memberId")) { "memberId is required" }
+                    check(RideAlertForegroundReadiness.activityVisible) {
+                        "Ride alerts can only start while RideGether is visible."
+                    }
+                    val locationGranted =
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                            PackageManager.PERMISSION_GRANTED ||
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                            PackageManager.PERMISSION_GRANTED
+                    check(locationGranted) { "Location permission is required before ride alerts start." }
                     store.rideId = rideId
                     store.memberId = memberId
                     startService(RideAlertService.intentForStart(context, rideId, memberId))
@@ -123,6 +148,12 @@ class RideAlertBridge private constructor(private val context: Context) :
                     result.success(null)
                 }
                 "loadSnapshot" -> result.success(store.snapshotJson)
+                "recoveryIdentity" ->
+                    result.success(
+                        store.rideId?.let { rideId ->
+                            mapOf("rideId" to rideId, "memberId" to store.memberId)
+                        },
+                    )
                 "saveSnapshot" -> {
                     store.snapshotJson = call.argument<String>("json")
                     result.success(null)

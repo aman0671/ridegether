@@ -1,6 +1,7 @@
 package app.ridegether.ridegether_v2.auto
 
 import android.content.Context
+import android.app.Application
 import androidx.car.app.AppManager
 import androidx.car.app.CarContext
 import androidx.car.app.model.Action
@@ -21,7 +22,11 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Observer
 import app.ridegether.ridegether_v2.alerts.RideAlertBridge
 import com.google.android.libraries.mapsplatform.turnbyturn.model.NavInfo
+import com.google.android.libraries.navigation.NavigationApi
+import com.google.android.libraries.navigation.Navigator
+import com.google.android.libraries.navigation.NavigationUpdatesOptions
 import com.google.maps.flutter.navigation.AndroidAutoBaseScreen
+import com.google.maps.flutter.navigation.GoogleNavigatorInitializationState
 import com.google.maps.flutter.navigation.GoogleMapsNavigatorHolder
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
@@ -30,18 +35,34 @@ import java.util.concurrent.TimeUnit
 class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen(carContext) {
     private var latestNavInfo: RideGetherNavInfo? = null
     private var navigationAudioMuted = false
+    private var destroyed = false
 
     private val navInfoObserver = Observer<NavInfo> { navInfo ->
         latestNavInfo = navInfo.toRideGetherNavInfo()
         invalidate()
     }
+    private val initializationListener =
+        object : NavigationApi.NavigatorListener {
+            override fun onNavigatorReady(newNavigator: Navigator) {
+                if (!destroyed) registerTurnByTurnFeed()
+            }
+
+            override fun onError(@NavigationApi.ErrorCode errorCode: Int) = Unit
+        }
 
     init {
         GoogleMapsNavigatorHolder.addNavInfoObserver(navInfoObserver)
+        if (GoogleMapsNavigatorHolder.getInitializationState() == GoogleNavigatorInitializationState.INITIALIZED) {
+            registerTurnByTurnFeed()
+        } else {
+            GoogleMapsNavigatorHolder.addInitializationCallback(initializationListener)
+        }
         lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onDestroy(owner: LifecycleOwner) {
+                    destroyed = true
                     GoogleMapsNavigatorHolder.removeNavInfoObserver(navInfoObserver)
+                    GoogleMapsNavigatorHolder.unregisterTurnByTurnService()
                 }
             }
         )
@@ -86,9 +107,7 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
                             )
                         },
                         onToggleAudio = {
-                            navigationAudioMuted = !navigationAudioMuted
                             dispatch(mapOf("type" to "toggleNavigationAudio"))
-                            invalidate()
                         },
                         onEndNavigation = {
                             // Guidance stops on the phone too (shared navigator); reflect a
@@ -153,7 +172,19 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
                 appManager.dismissAlert(sosAlertId(eventId))
             }
             "showMessage" -> appManager.showAlert(buildMessageAlert(map))
+            "navigationAudioState" -> {
+                navigationAudioMuted = map["muted"] as? Boolean ?: return
+                invalidate()
+            }
         }
+    }
+
+    private fun registerTurnByTurnFeed() {
+        GoogleMapsNavigatorHolder.registerTurnByTurnService(
+            carContext.applicationContext as Application,
+            1,
+            NavigationUpdatesOptions.GeneratedStepImagesType.NONE,
+        )
     }
 
     private fun buildSosAlert(map: Map<*, *>): Alert {
@@ -163,8 +194,10 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
         val pendingSync = map["pendingSync"] as? Boolean ?: false
         val locationLabel = map["locationLabel"] as? String ?: ""
         val routeLabel = map["routeLabel"] as? String ?: ""
+        val syncError = map["syncError"] as? String
         val subtitle =
-            if (pendingSync) "Acknowledged — waiting to sync" else "$routeLabel • $locationLabel"
+            syncError
+                ?: if (pendingSync) "Acknowledged — waiting to sync" else "$routeLabel • $locationLabel"
         val builder =
             Alert.Builder(
                     sosAlertId(eventId),

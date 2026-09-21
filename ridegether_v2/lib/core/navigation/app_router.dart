@@ -29,7 +29,7 @@ class AppRouter {
   final RideSessionController sessionController;
 
   late final GoRouter router = GoRouter(
-    initialLocation: '/',
+    initialLocation: _initialLocation,
     routes: [
       GoRoute(path: '/', builder: (context, state) => const HomeScreen()),
       GoRoute(
@@ -77,4 +77,12 @@ class AppRouter {
       ),
     ],
   );
+
+  String get _initialLocation {
+    final state = sessionController.state;
+    final rideId = state.ride?.id;
+    return state.status == RideSessionStatus.activeRide && rideId != null
+        ? '/ride/$rideId/live'
+        : '/';
+  }
 }

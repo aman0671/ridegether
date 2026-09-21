@@ -24,17 +24,17 @@ class Ride {
   final int? activeRouteVersion;
 
   factory Ride.fromJson(Map<String, dynamic> json) => Ride(
-        id: json['id'] as String,
-        code: json['code'] as String,
-        name: json['name'] as String?,
-        leaderUserId: json['leaderUserId'] as String,
-        status: json['status'] as String,
-        originName: json['originName'] as String,
-        destinationName: json['destinationName'] as String,
-        travelMode: json['travelMode'] as String,
-        behindThresholdM: json['behindThresholdM'] as int,
-        activeRouteVersion: json['activeRouteVersion'] as int?,
-      );
+    id: json['id'] as String,
+    code: json['code'] as String,
+    name: json['name'] as String?,
+    leaderUserId: json['leaderUserId'] as String,
+    status: json['status'] as String,
+    originName: json['originName'] as String,
+    destinationName: json['destinationName'] as String,
+    travelMode: json['travelMode'] as String,
+    behindThresholdM: json['behindThresholdM'] as int,
+    activeRouteVersion: json['activeRouteVersion'] as int?,
+  );
 
   bool get isWaiting => status == 'waiting';
   bool get isActive => status == 'active';

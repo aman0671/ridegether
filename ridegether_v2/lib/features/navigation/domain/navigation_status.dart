@@ -10,5 +10,6 @@ enum NavigationStatus {
   offRoute,
   rejoining,
   arrived,
+  guidanceStopped,
   error,
 }

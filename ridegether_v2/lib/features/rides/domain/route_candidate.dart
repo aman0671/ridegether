@@ -12,16 +12,16 @@ class RouteCandidate {
   final int durationS;
 
   factory RouteCandidate.fromJson(Map<String, dynamic> json) => RouteCandidate(
-        routeToken: json['routeToken'] as String,
-        encodedPolyline: json['encodedPolyline'] as String,
-        distanceM: json['distanceM'] as int,
-        durationS: json['durationS'] as int,
-      );
+    routeToken: json['routeToken'] as String,
+    encodedPolyline: json['encodedPolyline'] as String,
+    distanceM: json['distanceM'] as int,
+    durationS: json['durationS'] as int,
+  );
 
   Map<String, dynamic> toJson() => {
-        'routeToken': routeToken,
-        'encodedPolyline': encodedPolyline,
-        'distanceM': distanceM,
-        'durationS': durationS,
-      };
+    'routeToken': routeToken,
+    'encodedPolyline': encodedPolyline,
+    'distanceM': distanceM,
+    'durationS': durationS,
+  };
 }
