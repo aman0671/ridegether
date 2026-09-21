@@ -63,8 +63,11 @@ kotlin {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+    implementation("androidx.car.app:app:1.7.0")
+    implementation("com.google.android.libraries.navigation:navigation:7.9.0")
     testImplementation("junit:junit:4.13.2")
 }
+
 
 flutter {
     source = "../.."
