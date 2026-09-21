@@ -28,6 +28,8 @@ import '../../rides/data/ride_api.dart';
 import '../../rides/domain/ride_location_snapshot.dart';
 import '../../rides/domain/ride_member.dart';
 import '../../ride_events/domain/ride_event.dart';
+import '../../ride_alerts/application/ride_alert_coordinator.dart';
+import '../../ride_alerts/application/ride_alert_platform.dart';
 
 typedef LiveChannelFactory = RealtimeRideChannel Function({
   required String rideId,
@@ -83,6 +85,7 @@ class LiveNavigationScreen extends StatefulWidget {
     this.rideApi,
     this.supabaseClient,
     this.avatarRepository,
+    this.alertPlatform,
     this.authStateStreamFactory,
     this.avatarSessionCacheClearer,
     this.channelFactory,
@@ -107,6 +110,7 @@ class LiveNavigationScreen extends StatefulWidget {
   final RideApi? rideApi;
   final SupabaseClient? supabaseClient;
   final RiderAvatarRepository? avatarRepository;
+  final RideAlertPlatform? alertPlatform;
   final LiveAuthStateStreamFactory? authStateStreamFactory;
   final LiveAvatarSessionCacheClearer? avatarSessionCacheClearer;
   final LiveChannelFactory? channelFactory;
@@ -132,6 +136,11 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   StreamSubscription<List<RiderMarkerState>>? _markerSubscription;
   StreamSubscription<String?>? _groupMessageSubscription;
   StreamSubscription<RideEvent>? _rideEventSubscription;
+  StreamSubscription<RideEventAcknowledgement>?
+  _rideAcknowledgementSubscription;
+  RideAlertCoordinator? _alertCoordinator;
+  StreamSubscription<RideAlertState>? _alertStateSubscription;
+  StreamSubscription<RideAlertAction>? _alertActionSubscription;
   final _eventsById = <String, RideEvent>{};
   List<RiderMarkerState> _lastMarkerStates = const [];
   bool _eventActionPending = false;
@@ -216,6 +225,26 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     });
     _progressSubscription = controller.progressSamples.listen((sample) {
       _latestProgressSample = sample;
+      final values = _authoritativeValues;
+      if (values != null) {
+        unawaited(
+          _alertCoordinator?.updateLocations([
+            RideLocationSnapshot(
+              rideId: values.rideId,
+              memberId: values.memberId,
+              latitude: sample.location.latitude,
+              longitude: sample.location.longitude,
+              recordedAt: sample.location.recordedAt ?? DateTime.now().toUtc(),
+              speedMps: sample.location.speedMps,
+              headingDeg: sample.location.headingDeg,
+              accuracyM: sample.location.accuracyM,
+              routeProgressM: sample.routeProgressM,
+              navigationState: sample.navigationState.name,
+              routeVersion: sample.routeVersion,
+            ),
+          ]),
+        );
+      }
     });
     if (_groupReady && _groupIsConfigured) {
       _publisher?.start(controller.progressSamples);
@@ -434,9 +463,30 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _channel = channel;
     _groupController = groupController;
     _publisher = publisher;
+    final rideApi = widget.rideApi;
+    final alertPlatform = widget.alertPlatform;
+    final coordinator = alertPlatform == null || rideApi == null
+        ? null
+        : RideAlertCoordinator(
+            rideId: values.rideId,
+            memberId: values.memberId,
+            api: rideApi,
+            platform: alertPlatform,
+          );
+    _alertCoordinator = coordinator;
     _rideEventSubscription = channel.events.listen((event) {
       _mergeRideEvents([event]);
+      unawaited(coordinator?.mergeEvents([event]));
     });
+    _rideAcknowledgementSubscription = channel.acknowledgements.listen((
+      acknowledgement,
+    ) {
+      unawaited(coordinator?.mergeAcknowledgement(acknowledgement));
+    });
+    _alertStateSubscription = coordinator?.states.listen((_) {
+      if (mounted && !_disposed) setState(() {});
+    });
+    _alertActionSubscription = coordinator?.actions.listen(_handleAlertAction);
     _groupMessageSubscription = groupController.connectionMessage.listen(
       _setGroupError,
     );
@@ -472,6 +522,10 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       publisher.start(controller.progressSamples);
       _groupReady = true;
       _attachOverlayIfPossible();
+      if (coordinator != null) {
+        unawaited(coordinator.mergeEvents(_eventsById.values));
+        unawaited(coordinator.onSubscribed());
+      }
     } on Object catch (error) {
       _setGroupError('Live rider updates are unavailable.');
       debugPrint('Live rider channel failed: $error');
@@ -486,6 +540,11 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     groupController.replaceAuthoritativeState(
       members: values.members,
       snapshots: values.snapshots,
+    );
+    unawaited(
+      _alertCoordinator?.updateMemberNames({
+        for (final member in values.members) member.id: member.displayName,
+      }),
     );
   }
 
@@ -505,11 +564,14 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       }
     }
     if (!changed) return;
-    if (notify && receivedSos) {
-      unawaited(HapticFeedback.vibrate());
-      unawaited(SystemSound.play(SystemSoundType.alert));
-    } else if (notify && receivedMessage) {
-      unawaited(HapticFeedback.mediumImpact());
+    // The native ride alert service owns audio once a coordinator is active.
+    if (_alertCoordinator == null) {
+      if (notify && receivedSos) {
+        unawaited(HapticFeedback.vibrate());
+        unawaited(SystemSound.play(SystemSoundType.alert));
+      } else if (notify && receivedMessage) {
+        unawaited(HapticFeedback.mediumImpact());
+      }
     }
     _applyDecoratedMarkers();
     if (notify && mounted && !_disposed) setState(() {});
@@ -586,6 +648,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         return;
       }
       _replaceAuthoritativeState();
+      unawaited(_alertCoordinator?.onSubscribed());
     } catch (error) {
       _setGroupError('Live rider updates are unavailable.');
       debugPrint('Live rider state refresh failed: $error');
@@ -726,6 +789,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         routeVersion: progress?.routeVersion,
       );
       _mergeRideEvents([event]);
+      unawaited(_alertCoordinator?.mergeEvents([event]));
       await widget.sessionController?.refresh();
       if (mounted) {
         HapticFeedback.heavyImpact();
@@ -757,6 +821,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         text: selection.text,
       );
       _mergeRideEvents([event]);
+      unawaited(_alertCoordinator?.mergeEvents([event]));
       await widget.sessionController?.refresh();
       if (mounted) {
         HapticFeedback.mediumImpact();
@@ -767,14 +832,18 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     });
   }
 
-  Future<void> _acknowledgeSos(RideEvent event) => _runEventAction(() async {
-    final result = await widget.rideApi!.acknowledgeEvent(
-      widget.rideId!,
-      event.id,
-    );
-    _mergeRideEvents([result.event]);
-    await widget.sessionController?.refresh();
-  });
+  Future<void> _acknowledgeSos(RideEvent event) {
+    final coordinator = _alertCoordinator;
+    if (coordinator != null) return coordinator.acknowledge(event.id);
+    return _runEventAction(() async {
+      final result = await widget.rideApi!.acknowledgeEvent(
+        widget.rideId!,
+        event.id,
+      );
+      _mergeRideEvents([result.event]);
+      await widget.sessionController?.refresh();
+    });
+  }
 
   Future<void> _resolveSos(RideEvent event) => _runEventAction(() async {
     final updated = await widget.rideApi!.resolveEvent(
@@ -782,6 +851,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       event.id,
     );
     _mergeRideEvents([updated]);
+    unawaited(_alertCoordinator?.mergeEvents([updated]));
     await widget.sessionController?.refresh();
   });
 
@@ -813,6 +883,14 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
           ),
         );
       }
+    }
+  }
+
+  /// Native "show rider" notification taps arrive here while the app is foregrounded.
+  void _handleAlertAction(RideAlertAction action) {
+    if (action is ShowSosRider) {
+      final event = _eventsById[action.eventId];
+      if (event != null) unawaited(_viewSosRider(event));
     }
   }
 
@@ -863,11 +941,19 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   }
 
   Widget _buildSosBanner(RideEvent event) {
+    final alert = _alertCoordinator?.state.sos[event.id];
     final ownSos = event.memberId == widget.currentMemberId;
-    final hasLocation =
-        event.latitude != null ||
-        _lastMarkerStates.any((state) => state.memberId == event.memberId);
-    final canAcknowledge = !ownSos && event.status == RideEventStatus.open;
+    final hasLocation = alert != null
+        ? alert.location != null
+        : (event.latitude != null ||
+              _lastMarkerStates.any(
+                (state) => state.memberId == event.memberId,
+              ));
+    final acknowledged =
+        alert?.acknowledged ?? (event.status == RideEventStatus.acknowledged);
+    final pendingSync = alert?.pendingSync ?? false;
+    final canAcknowledge =
+        !ownSos && event.status == RideEventStatus.open && !acknowledged;
     final canResolve = ownSos || _isLeader;
     return Material(
       key: const Key('activeSosBanner'),
@@ -893,17 +979,28 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                         ?.copyWith(fontWeight: FontWeight.bold),
                   ),
                 ),
-                Text(
-                  event.status == RideEventStatus.acknowledged
-                      ? 'Acknowledged'
-                      : 'Needs help',
-                ),
+                Text(acknowledged ? 'Acknowledged' : 'Needs help'),
               ],
             ),
             const SizedBox(height: 4),
             Text(
-              hasLocation ? 'Rider location available' : 'Location unavailable',
+              alert != null
+                  ? alert.locationLabel
+                  : (hasLocation
+                        ? 'Rider location available'
+                        : 'Location unavailable'),
             ),
+            if (alert != null && !ownSos) ...[
+              const SizedBox(height: 4),
+              Text(_formatSosRoute(alert)),
+            ],
+            if (pendingSync) ...[
+              const SizedBox(height: 4),
+              const Text(
+                'Acknowledged — waiting to sync',
+                style: TextStyle(fontStyle: FontStyle.italic),
+              ),
+            ],
             if (canAcknowledge || canResolve || !ownSos)
               Wrap(
                 alignment: WrapAlignment.end,
@@ -1036,6 +1133,10 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     final groupMessages = _groupMessageSubscription;
     final markers = _markerSubscription;
     final rideEvents = _rideEventSubscription;
+    final rideAcknowledgements = _rideAcknowledgementSubscription;
+    final alertCoordinator = _alertCoordinator;
+    final alertStates = _alertStateSubscription;
+    final alertActions = _alertActionSubscription;
     _publisher = null;
     _channel = null;
     _groupController = null;
@@ -1045,6 +1146,10 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _groupMessageSubscription = null;
     _markerSubscription = null;
     _rideEventSubscription = null;
+    _rideAcknowledgementSubscription = null;
+    _alertCoordinator = null;
+    _alertStateSubscription = null;
+    _alertActionSubscription = null;
     _lastMarkerStates = const [];
     late final Future<void> teardown;
     teardown =
@@ -1069,6 +1174,24 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
           unawaited(groupMessages?.cancel());
           unawaited(markers?.cancel());
           unawaited(rideEvents?.cancel());
+          unawaited(rideAcknowledgements?.cancel());
+          unawaited(alertStates?.cancel());
+          unawaited(alertActions?.cancel());
+          if (alertCoordinator != null) {
+            try {
+              // Explicit leave/end clears durable recovery; any other teardown preserves it.
+              final ended =
+                  widget.sessionController?.state.status ==
+                  RideSessionStatus.ended;
+              if (ended) {
+                await alertCoordinator.endRide();
+              } else {
+                await alertCoordinator.dispose();
+              }
+            } catch (error) {
+              debugPrint('Ride alert coordinator teardown failed: $error');
+            }
+          }
           try {
             await overlay?.clear();
           } catch (error) {
@@ -1507,6 +1630,27 @@ class _MessageComposerSheetState extends State<_MessageComposerSheet> {
       ),
     ),
   );
+}
+
+/// Below 10 km shows one decimal place; at or above shows whole kilometres.
+String _formatSosRoute(SosAlertPresentation alert) {
+  final summary = alert.routeSummary;
+  if (summary == null) return alert.routeLabel;
+  final km = summary.distanceM / 1000;
+  final distance = km >= 10
+      ? '${km.round()} km'
+      : '${km.toStringAsFixed(1)} km';
+  final minutes = (summary.durationS / 60).round();
+  final age = alert.routeAge;
+  return age == null
+      ? '$distance, $minutes min'
+      : '$distance, $minutes min (${_formatAlertAge(age)} old)';
+}
+
+String _formatAlertAge(Duration age) {
+  if (age.inMinutes < 1) return '${age.inSeconds}s';
+  if (age.inHours < 1) return '${age.inMinutes}m';
+  return '${age.inHours}h';
 }
 
 extension<T> on Iterable<T> {

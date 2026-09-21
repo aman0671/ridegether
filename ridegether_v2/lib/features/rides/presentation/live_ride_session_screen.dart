@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -6,6 +7,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../navigation/presentation/live_navigation_screen.dart';
 import '../../group_riding/data/rider_avatar_repository.dart';
+import '../../ride_alerts/application/ride_alert_platform.dart';
+import '../../ride_alerts/infrastructure/android_ride_alert_platform.dart';
 import '../application/ride_session_controller.dart';
 import '../data/ride_api.dart';
 
@@ -31,9 +34,11 @@ class LiveRideSessionScreen extends StatefulWidget {
 class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
   Timer? _poll;
   bool _confirming = false;
+  RideAlertPlatform? _alertPlatform;
   @override
   void initState() {
     super.initState();
+    if (Platform.isAndroid) _alertPlatform = AndroidRideAlertPlatform();
     _poll = Timer.periodic(
       const Duration(seconds: 5),
       (_) => widget.sessionController.refresh(),
@@ -160,6 +165,7 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
                 rideApi: widget.rideApi,
                 supabaseClient: widget.supabaseClient,
                 avatarRepository: widget.avatarRepository,
+                alertPlatform: _alertPlatform,
                 rideId: state.ride?.id,
                 members: state.members,
                 currentMemberId: state.myMemberId,
