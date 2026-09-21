@@ -108,6 +108,12 @@ export interface RideEventRecord {
   resolvedByMemberId: string | null;
 }
 
+export interface RideEventAcknowledgementRecord {
+  eventId: string;
+  memberId: string;
+  acknowledgedAt: string;
+}
+
 export interface CreateRideEventInput {
   id: string;
   rideId: string;
@@ -190,12 +196,16 @@ export interface RideApiDeps {
     avatarPath: string | null,
   ): Promise<RideMemberRecord>;
   listEvents(rideId: string): Promise<RideEventRecord[]>;
+  listEventAcknowledgements(
+    rideId: string,
+  ): Promise<RideEventAcknowledgementRecord[]>;
   getEvent(rideId: string, eventId: string): Promise<RideEventRecord | null>;
   createEvent(input: CreateRideEventInput): Promise<RideEventRecord>;
-  acknowledgeEvent(
+  upsertEventAcknowledgement(
     eventId: string,
     memberId: string,
-  ): Promise<RideEventRecord>;
+    acknowledgedAt: string,
+  ): Promise<RideEventAcknowledgementRecord>;
   resolveEvent(eventId: string, memberId: string): Promise<RideEventRecord>;
   getActiveRoute(rideId: string): Promise<RideRouteRecord | null>;
   selectRoute(
@@ -317,18 +327,33 @@ async function buildStatePayload(
   ride: RideRecord,
   member: RideMemberRecord,
 ) {
-  const [members, locations, events, activeRoute] = await Promise.all([
-    deps.listMembers(ride.id),
-    deps.listLatestLocations(ride.id),
-    deps.listEvents(ride.id),
-    deps.getActiveRoute(ride.id),
-  ]);
+  const [members, locations, events, acknowledgements, activeRoute] =
+    await Promise.all([
+      deps.listMembers(ride.id),
+      deps.listLatestLocations(ride.id),
+      deps.listEvents(ride.id),
+      deps.listEventAcknowledgements(ride.id),
+      deps.getActiveRoute(ride.id),
+    ]);
+  const acknowledgementsByEvent = new Map<
+    string,
+    RideEventAcknowledgementRecord[]
+  >();
+  for (const acknowledgement of acknowledgements) {
+    const eventAcknowledgements =
+      acknowledgementsByEvent.get(acknowledgement.eventId) ?? [];
+    eventAcknowledgements.push(acknowledgement);
+    acknowledgementsByEvent.set(acknowledgement.eventId, eventAcknowledgements);
+  }
   return {
     ride,
     activeRoute,
     members,
     locations,
-    events,
+    events: events.map((event) => ({
+      ...event,
+      acknowledgements: acknowledgementsByEvent.get(event.id) ?? [],
+    })),
     myMemberId: member.id,
   };
 }
@@ -765,8 +790,24 @@ async function handleAcknowledgeEvent(
   if (event.memberId === member.id) {
     throw new RideApiError("cannot_acknowledge_own_sos");
   }
-  if (event.status !== "open") return { event };
-  return { event: await deps.acknowledgeEvent(eventId, member.id) };
+  if (event.status === "resolved") return { event };
+  const acknowledgedAt = asNonEmptyString(body.acknowledgedAt);
+  const acknowledgedAtMs = Date.parse(acknowledgedAt ?? "");
+  if (
+    acknowledgedAt == null ||
+    !Number.isFinite(acknowledgedAtMs) ||
+    acknowledgedAtMs > Date.now() + 30_000
+  ) {
+    throw new RideApiError("invalid_acknowledged_at");
+  }
+  return {
+    event,
+    acknowledgement: await deps.upsertEventAcknowledgement(
+      eventId,
+      member.id,
+      acknowledgedAt,
+    ),
+  };
 }
 
 async function handleResolveEvent(
@@ -979,6 +1020,14 @@ export function createSupabaseRideApiDeps(
     resolvedByMemberId: (row.resolved_by_member_id as string | null) ?? null,
   });
 
+  const mapEventAcknowledgement = (
+    row: Record<string, unknown>,
+  ): RideEventAcknowledgementRecord => ({
+    eventId: row.event_id as string,
+    memberId: row.member_id as string,
+    acknowledgedAt: row.acknowledged_at as string,
+  });
+
   return {
     async createRide(input) {
       for (let attempt = 0; attempt < 5; attempt++) {
@@ -1119,6 +1168,15 @@ export function createSupabaseRideApiDeps(
       );
     },
 
+    async listEventAcknowledgements(rideId) {
+      const { data, error } = await supabase.from(
+        "ride_event_acknowledgements",
+      ).select("event_id,member_id,acknowledged_at,ride_events!inner(ride_id)")
+        .eq("ride_events.ride_id", rideId);
+      if (error) throw error;
+      return (data ?? []).map(mapEventAcknowledgement);
+    },
+
     async getEvent(rideId, eventId) {
       const { data, error } = await supabase.from("ride_events").select()
         .eq("ride_id", rideId).eq("id", eventId).maybeSingle();
@@ -1156,16 +1214,23 @@ export function createSupabaseRideApiDeps(
       return mapEvent(data);
     },
 
-    async acknowledgeEvent(eventId, memberId) {
-      const now = new Date().toISOString();
-      const { data, error } = await supabase.from("ride_events").update({
-        status: "acknowledged",
-        acknowledged_at: now,
-        acknowledged_by_member_id: memberId,
-        updated_at: now,
-      }).eq("id", eventId).eq("status", "open").select().single();
+    async upsertEventAcknowledgement(eventId, memberId, acknowledgedAt) {
+      const { error } = await supabase.from("ride_event_acknowledgements")
+        .upsert({
+          event_id: eventId,
+          member_id: memberId,
+          acknowledged_at: acknowledgedAt,
+        }, {
+          onConflict: "event_id,member_id",
+          ignoreDuplicates: true,
+        });
       if (error) throw error;
-      return mapEvent(data);
+      const { data, error: selectError } = await supabase.from(
+        "ride_event_acknowledgements",
+      ).select("event_id,member_id,acknowledged_at").eq("event_id", eventId)
+        .eq("member_id", memberId).single();
+      if (selectError) throw selectError;
+      return mapEventAcknowledgement(data);
     },
 
     async resolveEvent(eventId, memberId) {

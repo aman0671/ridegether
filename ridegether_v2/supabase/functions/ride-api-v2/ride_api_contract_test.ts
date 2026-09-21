@@ -7,6 +7,7 @@ import {
   type LastLocationRecord,
   type MemberRole,
   type RideApiDeps,
+  type RideEventAcknowledgementRecord,
   type RideEventRecord,
   type RideMemberRecord,
   type RideRecord,
@@ -46,6 +47,7 @@ class FakeRideApiDeps implements RideApiDeps {
   locationCalls: LocationCall[] = [];
   avatarCalls: Array<{ memberId: string; avatarPath: string | null }> = [];
   events: RideEventRecord[] = [];
+  acknowledgements: RideEventAcknowledgementRecord[] = [];
 
   private newId(prefix: string): string {
     return `${prefix}-${this.nextId++}`;
@@ -95,6 +97,39 @@ class FakeRideApiDeps implements RideApiDeps {
     } as RideMemberRecord;
     this.membersByRide.get(rideId)!.push(member);
     return member;
+  }
+
+  seedEvent(
+    rideId: string,
+    userId: string,
+    overrides: Partial<RideEventRecord> = {},
+  ): RideEventRecord {
+    const member = this.membersByRide.get(rideId)!.find((candidate) =>
+      candidate.userId === userId
+    )!;
+    const now = new Date().toISOString();
+    const event: RideEventRecord = {
+      id: this.newId("event"),
+      rideId,
+      memberId: member.id,
+      type: "sos",
+      status: "open",
+      payload: { severity: "urgent" },
+      latitude: null,
+      longitude: null,
+      accuracyM: null,
+      routeProgressM: null,
+      routeVersion: null,
+      createdAt: now,
+      updatedAt: now,
+      acknowledgedAt: null,
+      acknowledgedByMemberId: null,
+      resolvedAt: null,
+      resolvedByMemberId: null,
+      ...overrides,
+    };
+    this.events.push(event);
+    return event;
   }
 
   createRide(
@@ -184,6 +219,36 @@ class FakeRideApiDeps implements RideApiDeps {
     );
   }
 
+  listEventAcknowledgements(
+    rideId: string,
+  ): Promise<RideEventAcknowledgementRecord[]> {
+    const eventIds = new Set(
+      this.events.filter((event) => event.rideId === rideId).map((event) =>
+        event.id
+      ),
+    );
+    return Promise.resolve(
+      this.acknowledgements.filter((acknowledgement) =>
+        eventIds.has(acknowledgement.eventId)
+      ),
+    );
+  }
+
+  upsertEventAcknowledgement(
+    eventId: string,
+    memberId: string,
+    acknowledgedAt: string,
+  ): Promise<RideEventAcknowledgementRecord> {
+    const existing = this.acknowledgements.find((acknowledgement) =>
+      acknowledgement.eventId === eventId &&
+      acknowledgement.memberId === memberId
+    );
+    if (existing) return Promise.resolve(existing);
+    const acknowledgement = { eventId, memberId, acknowledgedAt };
+    this.acknowledgements.push(acknowledgement);
+    return Promise.resolve(acknowledgement);
+  }
+
   getEvent(rideId: string, eventId: string): Promise<RideEventRecord | null> {
     return Promise.resolve(
       this.events.find((event) =>
@@ -205,18 +270,6 @@ class FakeRideApiDeps implements RideApiDeps {
       resolvedByMemberId: null,
     };
     this.events.push(event);
-    return Promise.resolve(event);
-  }
-
-  acknowledgeEvent(
-    eventId: string,
-    memberId: string,
-  ): Promise<RideEventRecord> {
-    const event = this.events.find((candidate) => candidate.id === eventId)!;
-    event.status = "acknowledged";
-    event.acknowledgedAt = new Date().toISOString();
-    event.acknowledgedByMemberId = memberId;
-    event.updatedAt = event.acknowledgedAt;
     return Promise.resolve(event);
   }
 
@@ -1012,7 +1065,7 @@ Deno.test("another rider acknowledges SOS and only sender or leader resolves it"
   const ride = deps.seedRide({ status: "active" });
   deps.seedMember(ride.id, "leader-1", "leader");
   deps.seedMember(ride.id, "sender", "rider");
-  deps.seedMember(ride.id, "helper", "rider");
+  const helper = deps.seedMember(ride.id, "helper", "rider");
   const eventId = "44444444-4444-4444-8444-444444444444";
   await handleRideApiAction(deps, { userId: "sender" }, {
     action: "create_event",
@@ -1025,8 +1078,13 @@ Deno.test("another rider acknowledges SOS and only sender or leader resolves it"
     action: "acknowledge_event",
     rideId: ride.id,
     eventId,
+    acknowledgedAt: "2026-09-21T03:00:00.000Z",
   });
-  assertEquals((acknowledged.event as RideEventRecord).status, "acknowledged");
+  assertEquals((acknowledged.event as RideEventRecord).status, "open");
+  assertEquals(
+    (acknowledged.acknowledgement as RideEventAcknowledgementRecord).memberId,
+    helper.id,
+  );
   const forbidden = await handleRideApiAction(deps, { userId: "helper" }, {
     action: "resolve_event",
     rideId: ride.id,
@@ -1040,4 +1098,148 @@ Deno.test("another rider acknowledges SOS and only sender or leader resolves it"
 
   assertEquals(forbidden, { error: "event_resolve_forbidden" });
   assertEquals((resolved.event as RideEventRecord).status, "resolved");
+});
+
+Deno.test("SOS acknowledgements are independent and idempotent", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "sender", "rider");
+  const helperA = deps.seedMember(ride.id, "helper-a", "rider");
+  const helperB = deps.seedMember(ride.id, "helper-b", "rider");
+  const event = deps.seedEvent(ride.id, "sender", {
+    type: "sos",
+    status: "open",
+  });
+
+  const first = await handleRideApiAction(deps, { userId: "helper-a" }, {
+    action: "acknowledge_event",
+    rideId: ride.id,
+    eventId: event.id,
+    acknowledgedAt: "2026-09-21T03:00:00.000Z",
+  });
+  const retry = await handleRideApiAction(deps, { userId: "helper-a" }, {
+    action: "acknowledge_event",
+    rideId: ride.id,
+    eventId: event.id,
+    acknowledgedAt: "2026-09-21T03:00:05.000Z",
+  });
+  await handleRideApiAction(deps, { userId: "helper-b" }, {
+    action: "acknowledge_event",
+    rideId: ride.id,
+    eventId: event.id,
+    acknowledgedAt: "2026-09-21T03:01:00.000Z",
+  });
+
+  assertEquals((first.event as RideEventRecord).status, "open");
+  assertEquals(retry.acknowledgement, first.acknowledgement);
+  assertEquals(
+    deps.acknowledgements.map((acknowledgement) => acknowledgement.memberId)
+      .sort(),
+    [helperA.id, helperB.id].sort(),
+  );
+});
+
+Deno.test("an SOS sender cannot acknowledge their own event", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "sender", "rider");
+  const event = deps.seedEvent(ride.id, "sender");
+
+  const result = await handleRideApiAction(deps, { userId: "sender" }, {
+    action: "acknowledge_event",
+    rideId: ride.id,
+    eventId: event.id,
+    acknowledgedAt: "2026-09-21T03:00:00.000Z",
+  });
+
+  assertEquals(result, { error: "cannot_acknowledge_own_sos" });
+  assertEquals(deps.acknowledgements, []);
+});
+
+Deno.test("a resolved SOS returns the event without an acknowledgement", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "sender", "rider");
+  deps.seedMember(ride.id, "helper", "rider");
+  const event = deps.seedEvent(ride.id, "sender", { status: "resolved" });
+
+  const result = await handleRideApiAction(deps, { userId: "helper" }, {
+    action: "acknowledge_event",
+    rideId: ride.id,
+    eventId: event.id,
+    acknowledgedAt: "2026-09-21T03:00:00.000Z",
+  });
+
+  assertEquals(result, { event });
+  assertEquals(deps.acknowledgements, []);
+});
+
+Deno.test("a legacy acknowledged SOS accepts a per-rider acknowledgement", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "sender", "rider");
+  const helper = deps.seedMember(ride.id, "helper", "rider");
+  const event = deps.seedEvent(ride.id, "sender", { status: "acknowledged" });
+
+  const result = await handleRideApiAction(deps, { userId: "helper" }, {
+    action: "acknowledge_event",
+    rideId: ride.id,
+    eventId: event.id,
+    acknowledgedAt: "2026-09-21T03:00:00.000Z",
+  });
+
+  assertEquals(result.event, event);
+  assertEquals(result.acknowledgement, {
+    eventId: event.id,
+    memberId: helper.id,
+    acknowledgedAt: "2026-09-21T03:00:00.000Z",
+  });
+});
+
+Deno.test("ride state embeds acknowledgements with their events", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "sender", "rider");
+  const helper = deps.seedMember(ride.id, "helper", "rider");
+  const event = deps.seedEvent(ride.id, "sender");
+  const acknowledgement = await deps.upsertEventAcknowledgement(
+    event.id,
+    helper.id,
+    "2026-09-21T03:00:00.000Z",
+  );
+
+  const result = await handleRideApiAction(deps, { userId: "helper" }, {
+    action: "state",
+    rideId: ride.id,
+  });
+
+  assertEquals(result.events, [{
+    ...event,
+    acknowledgements: [acknowledgement],
+  }]);
+});
+
+Deno.test("SOS acknowledgement timestamps must be parseable and current", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "sender", "rider");
+  deps.seedMember(ride.id, "helper", "rider");
+  const event = deps.seedEvent(ride.id, "sender");
+
+  for (
+    const acknowledgedAt of [
+      undefined,
+      "not-a-timestamp",
+      new Date(Date.now() + 31_000).toISOString(),
+    ]
+  ) {
+    const result = await handleRideApiAction(deps, { userId: "helper" }, {
+      action: "acknowledge_event",
+      rideId: ride.id,
+      eventId: event.id,
+      acknowledgedAt,
+    });
+    assertEquals(result, { error: "invalid_acknowledged_at" });
+  }
+  assertEquals(deps.acknowledgements, []);
 });
