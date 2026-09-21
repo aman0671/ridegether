@@ -1,0 +1,40 @@
+package app.ridegether.ridegether_v2.alerts
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class RideAlertReducerTest {
+    @Test
+    fun `alarm remains active until every SOS is acknowledged`() {
+        val state = RideAlertReducer.reduce(emptySet(), RideAlertCommand.Activate("a"))
+        val two = RideAlertReducer.reduce(state, RideAlertCommand.Activate("b"))
+        assertEquals(setOf("a", "b"), two)
+        assertEquals(setOf("b"), RideAlertReducer.reduce(two, RideAlertCommand.Acknowledge("a")))
+    }
+
+    @Test
+    fun `resolving an id removes only that id`() {
+        val one = RideAlertReducer.reduce(emptySet(), RideAlertCommand.Activate("a"))
+        val two = RideAlertReducer.reduce(one, RideAlertCommand.Activate("b"))
+        assertEquals(setOf("b"), RideAlertReducer.reduce(two, RideAlertCommand.Resolve("a")))
+    }
+
+    @Test
+    fun `acknowledging or resolving an id that is not active is a no-op`() {
+        assertEquals(emptySet<String>(), RideAlertReducer.reduce(emptySet(), RideAlertCommand.Acknowledge("a")))
+        assertEquals(emptySet<String>(), RideAlertReducer.reduce(emptySet(), RideAlertCommand.Resolve("a")))
+    }
+
+    @Test
+    fun `activating an already active id does not duplicate it`() {
+        val once = RideAlertReducer.reduce(emptySet(), RideAlertCommand.Activate("a"))
+        assertEquals(setOf("a"), RideAlertReducer.reduce(once, RideAlertCommand.Activate("a")))
+    }
+
+    @Test
+    fun `stopping the ride clears every active id`() {
+        val one = RideAlertReducer.reduce(emptySet(), RideAlertCommand.Activate("a"))
+        val two = RideAlertReducer.reduce(one, RideAlertCommand.Activate("b"))
+        assertEquals(emptySet<String>(), RideAlertReducer.reduce(two, RideAlertCommand.StopRide))
+    }
+}
