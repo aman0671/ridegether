@@ -54,6 +54,7 @@ class AndroidAutoRideProjection {
   final _names = <String, String>{};
   StreamSubscription<RideAlertState>? _statesSubscription;
   bool _attached = false;
+  int _attachmentGeneration = 0;
   bool navigationAudioMuted;
   String? _activeAlertId;
 
@@ -64,16 +65,26 @@ class AndroidAutoRideProjection {
   Future<void> attach() async {
     if (_attached) return;
     _attached = true;
-    _overlay = GoogleGroupOverlayController(
+    final generation = ++_attachmentGeneration;
+    final overlay = GoogleGroupOverlayController(
       map: markerMap,
       myMemberId: myMemberId,
       render: render,
     );
-    await _applyDesiredMarkers();
-    await updateNavigationAudioMuted(navigationAudioMuted);
-    await _project(coordinator.state);
+    _overlay = overlay;
+    await _applyDesiredMarkers(generation, overlay);
+    if (!_isCurrentAttachment(generation, overlay)) return;
+    await _sendForAttachment(
+      'navigationAudioState',
+      {'muted': navigationAudioMuted},
+      generation,
+      overlay,
+    );
+    if (!_isCurrentAttachment(generation, overlay)) return;
+    await _project(coordinator.state, generation, overlay);
+    if (!_isCurrentAttachment(generation, overlay)) return;
     _statesSubscription = coordinator.states.listen(
-      (state) => unawaited(_project(state)),
+      (state) => unawaited(_project(state, generation, overlay)),
     );
   }
 
@@ -81,10 +92,12 @@ class AndroidAutoRideProjection {
   /// presentation are entirely unaffected.
   Future<void> detach() async {
     _attached = false;
-    await _statesSubscription?.cancel();
+    _attachmentGeneration++;
+    final subscription = _statesSubscription;
     _statesSubscription = null;
     final overlay = _overlay;
     _overlay = null;
+    await subscription?.cancel();
     if (overlay != null) {
       try {
         await overlay.clear();
@@ -96,22 +109,44 @@ class AndroidAutoRideProjection {
 
   Future<void> updateMarkers(List<RiderMarkerState> states) async {
     _desiredMarkers = List.unmodifiable(states);
-    if (_attached) await _applyDesiredMarkers();
+    final overlay = _overlay;
+    final generation = _attachmentGeneration;
+    if (overlay != null && _isCurrentAttachment(generation, overlay)) {
+      await _applyDesiredMarkers(generation, overlay);
+    }
   }
 
-  Future<void> _applyDesiredMarkers() async {
-    final overlay = _overlay;
-    if (overlay == null) return;
+  Future<void> _applyDesiredMarkers(
+    int generation,
+    GoogleGroupOverlayController overlay,
+  ) async {
+    if (!_isCurrentAttachment(generation, overlay)) return;
     try {
       await overlay.apply(_desiredMarkers);
     } on Object {
       // Desired state remains cached and is replayed for the next map surface.
     }
+    if (!_isCurrentAttachment(generation, overlay)) {
+      try {
+        await overlay.clear();
+      } on Object {
+        // The detached host can remove the map before marker cleanup finishes.
+      }
+    }
   }
 
   Future<void> updateNavigationAudioMuted(bool muted) async {
     navigationAudioMuted = muted;
-    if (_attached) await _send('navigationAudioState', {'muted': muted});
+    final overlay = _overlay;
+    final generation = _attachmentGeneration;
+    if (overlay != null && _isCurrentAttachment(generation, overlay)) {
+      await _sendForAttachment(
+        'navigationAudioState',
+        {'muted': muted},
+        generation,
+        overlay,
+      );
+    }
   }
 
   Future<void> updateMemberNames(Map<String, String> names) async {
@@ -131,10 +166,21 @@ class AndroidAutoRideProjection {
       )
       .catchError((Object error) {});
 
-  Future<void> _project(RideAlertState state) async {
+  Future<void> _project(
+    RideAlertState state,
+    int generation,
+    GoogleGroupOverlayController overlay,
+  ) async {
+    if (!_isCurrentAttachment(generation, overlay)) return;
     for (final alert in state.sos.values) {
       if (alert.resolved) {
-        await _send('resolveSos', {'eventId': alert.eventId});
+        await _sendForAttachment(
+          'resolveSos',
+          {'eventId': alert.eventId},
+          generation,
+          overlay,
+        );
+        if (!_isCurrentAttachment(generation, overlay)) return;
       }
     }
     final urgent = state.sos.values
@@ -144,25 +190,57 @@ class AndroidAutoRideProjection {
         urgent ??
         state.sos.values.where((alert) => !alert.resolved).firstOrNull;
     if (_activeAlertId != null && _activeAlertId != current?.eventId) {
-      await _send('resolveSos', {'eventId': _activeAlertId});
+      await _sendForAttachment(
+        'resolveSos',
+        {'eventId': _activeAlertId},
+        generation,
+        overlay,
+      );
+      if (!_isCurrentAttachment(generation, overlay)) return;
     }
     _activeAlertId = current?.eventId;
     if (current != null) {
-      await _send('showSos', _encodeSos(current));
+      await _sendForAttachment(
+        'showSos',
+        _encodeSos(current),
+        generation,
+        overlay,
+      );
       return;
     }
     for (final message in state.messages) {
+      if (!_isCurrentAttachment(generation, overlay)) return;
       if (message.memberId == coordinator.memberId) continue;
       if (!_projectedMessageIds.add(message.id)) continue;
-      await _send('showMessage', {
-        'eventId': message.id,
-        'sender': _names[message.memberId] ?? 'Rider',
-        'text': rideEventDisplayText(message),
-      });
+      await _sendForAttachment(
+        'showMessage',
+        {
+          'eventId': message.id,
+          'sender': _names[message.memberId] ?? 'Rider',
+          'text': rideEventDisplayText(message),
+        },
+        generation,
+        overlay,
+      );
+      if (!_isCurrentAttachment(generation, overlay)) return;
     }
   }
 
-  Future<void> _send(String event, Object data) async {
+  bool _isCurrentAttachment(
+    int generation,
+    GoogleGroupOverlayController overlay,
+  ) =>
+      _attached &&
+      generation == _attachmentGeneration &&
+      identical(_overlay, overlay);
+
+  Future<void> _sendForAttachment(
+    String event,
+    Object data,
+    int generation,
+    GoogleGroupOverlayController overlay,
+  ) async {
+    if (!_isCurrentAttachment(generation, overlay)) return;
     try {
       await carSurface.sendCustomNavigationAutoEvent(event, data);
     } on Object {

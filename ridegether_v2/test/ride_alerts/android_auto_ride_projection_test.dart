@@ -133,9 +133,18 @@ class _FakeCarSurface implements AndroidAutoCarSurface {
 
 class _FakeMarkerMap implements GroupMarkerMap {
   final added = <Marker>[];
+  final removed = <Marker>[];
+  Completer<void>? blockNextAddMarkers;
+  Completer<void>? addMarkersStarted;
   var _nextId = 0;
   @override
   Future<List<Marker>> addMarkers(List<MarkerOptions> options) async {
+    final blocker = blockNextAddMarkers;
+    if (blocker != null) {
+      blockNextAddMarkers = null;
+      addMarkersStarted?.complete();
+      await blocker.future;
+    }
     final markers = [
       for (final option in options)
         Marker(markerId: 'auto-${_nextId++}', options: option),
@@ -147,7 +156,9 @@ class _FakeMarkerMap implements GroupMarkerMap {
   @override
   Future<List<Marker>> updateMarkers(List<Marker> markers) async => markers;
   @override
-  Future<void> removeMarkers(List<Marker> markers) async {}
+  Future<void> removeMarkers(List<Marker> markers) async {
+    removed.addAll(markers);
+  }
   @override
   Future<ImageDescriptor> registerImage(
     ByteData image, {
@@ -349,4 +360,45 @@ void main() {
     expect(carSurface.sentEvents.last.name, 'navigationAudioState');
     expect(carSurface.sentEvents.last.data, {'muted': false});
   });
+
+  test(
+    'detaching during marker replay cannot leave a stale projection listener',
+    () async {
+      final marker = RiderMarkerState(
+        memberId: 'other',
+        displayName: 'Rider',
+        avatarPath: null,
+        latitude: 12.9,
+        longitude: 77.5,
+        recordedAt: _epoch,
+        freshness: RiderFreshness.live,
+      );
+      final blocked = Completer<void>();
+      markerMap
+        ..blockNextAddMarkers = blocked
+        ..addMarkersStarted = Completer<void>();
+      await projection.updateMarkers([marker]);
+
+      final attaching = projection.attach();
+      await markerMap.addMarkersStarted!.future;
+      final detaching = projection.detach();
+      blocked.complete();
+      await Future.wait([attaching, detaching]);
+
+      expect(projection.isAttached, isFalse);
+      expect(carSurface.sentEvents, isEmpty);
+      expect(markerMap.removed, hasLength(1));
+
+      await projection.attach();
+      expect(markerMap.added, hasLength(2));
+      carSurface.sentEvents.clear();
+      await coordinator.mergeEvents([_sosEvent()]);
+      await _flush();
+
+      expect(
+        carSurface.sentEvents.where((event) => event.name == 'showSos'),
+        hasLength(1),
+      );
+    },
+  );
 }
