@@ -20,17 +20,28 @@ Build 20 implements the approved route-mode flow.
 - Validate mode switching, route geometry, route selection, leader start, late
   join, and rejoin guidance on the phone and tablet.
 
-## Step 1 — Add Android Auto
+## Delivered — Android Auto navigation, messages, SOS, and rider markers (device validation pending)
 
 Google's Navigation SDK Android Auto integration is currently a Preview
 feature and requires a native car app service in addition to the Flutter UI.
+The implementation in [the Android Auto and ride-alerts plan](superpowers/plans/2026-09-21-android-auto-ride-alerts.md)
+is complete.
 
-- Confirm eligibility and the current Google/Play review requirements.
-- Add the Android for Cars manifest metadata, car app service, session/screen
-  lifecycle, and Navigation SDK car surface.
-- Keep phone and car displays on one navigation session and expose only
-  driver-safe controls.
-- Test with the Desktop Head Unit, then a real Android Auto head unit.
+- The car app is discoverable, shares one navigation session with the phone,
+  and exposes only four driver-safe actions: SOS, Message, Mute navigation,
+  and End navigation.
+- SOS opens a two-step confirmation, then creates the same backend SOS event
+  as the phone. Message opens the existing presets plus a Custom option that
+  uses Android Auto's own voice-reply prompt (no keyboard while driving).
+- Incoming SOS and messages appear as in-context car alerts with sender,
+  distance/ETA, Acknowledge, and Show rider, matching the phone's own alerts.
+- Remote rider markers are projected onto the car map using the same compact
+  renderer as the phone, excluding the driver's own vehicle.
+- End navigation stops guidance for the current rider only; it never ends the
+  group ride, which remains a phone-only action.
+- See [docs/android-auto-test-checklist.md](android-auto-test-checklist.md)
+  for the full automated-verification results and the remaining Supabase
+  deployment, two-device, and DHU validation steps.
 
 ## Step 2 — Apply the RideGether visual theme
 
