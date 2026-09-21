@@ -1,6 +1,17 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ridegether_v2/features/ride_events/domain/ride_event.dart';
 
+const sosJson = <String, dynamic>{
+  'id': 'event-1',
+  'rideId': 'ride-1',
+  'memberId': 'member-1',
+  'type': 'sos',
+  'status': 'open',
+  'payload': {'severity': 'urgent'},
+  'createdAt': '2026-09-21T02:59:00Z',
+  'updatedAt': '2026-09-21T02:59:01Z',
+};
+
 void main() {
   test('parses backend talk events as group messages', () {
     final event = RideEvent.fromJson({
@@ -42,6 +53,44 @@ void main() {
     );
     expect(
       () => RideEvent.fromJson(event(type: 'sos', status: 'unknown')),
+      throwsFormatException,
+    );
+  });
+
+  test('parses per-rider acknowledgements and checks current member', () {
+    final event = RideEvent.fromJson({
+      ...sosJson,
+      'acknowledgements': [
+        {'memberId': 'member-a', 'acknowledgedAt': '2026-09-21T03:00:00Z'},
+      ],
+    });
+
+    expect(event.acknowledgements, hasLength(1));
+    expect(event.acknowledgements.single.eventId, 'event-1');
+    expect(event.acknowledgements.single.memberId, 'member-a');
+    expect(
+      event.acknowledgements.single.acknowledgedAt,
+      DateTime.utc(2026, 9, 21, 3),
+    );
+    expect(event.isAcknowledgedBy('member-a'), isTrue);
+    expect(event.isAcknowledgedBy('member-b'), isFalse);
+  });
+
+  test('defaults acknowledgements for legacy events', () {
+    final event = RideEvent.fromJson(sosJson);
+
+    expect(event.acknowledgements, isEmpty);
+    expect(event.isAcknowledgedBy('member-a'), isFalse);
+  });
+
+  test('rejects malformed acknowledgement timestamps', () {
+    expect(
+      () => RideEvent.fromJson({
+        ...sosJson,
+        'acknowledgements': [
+          {'memberId': 'member-a', 'acknowledgedAt': 'not-a-timestamp'},
+        ],
+      }),
       throwsFormatException,
     );
   });

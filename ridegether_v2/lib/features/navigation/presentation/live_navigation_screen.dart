@@ -768,11 +768,11 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   }
 
   Future<void> _acknowledgeSos(RideEvent event) => _runEventAction(() async {
-    final updated = await widget.rideApi!.acknowledgeEvent(
+    final result = await widget.rideApi!.acknowledgeEvent(
       widget.rideId!,
       event.id,
     );
-    _mergeRideEvents([updated]);
+    _mergeRideEvents([result.event]);
     await widget.sessionController?.refresh();
   });
 

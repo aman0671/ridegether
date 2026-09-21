@@ -8,6 +8,7 @@ import '../../../core/api/api_failure.dart';
 import '../../group_riding/application/live_state_publisher.dart';
 import '../../group_riding/domain/live_rider_state.dart';
 import '../../ride_events/domain/ride_event.dart';
+import '../../ride_events/domain/sos_route_summary.dart';
 import '../domain/canonical_route.dart';
 import '../domain/ride.dart';
 import '../domain/ride_member.dart';
@@ -297,13 +298,46 @@ class RideApi implements LiveStateSnapshotPublisher {
     return RideEvent.fromJson(data['event'] as Map<String, dynamic>);
   }
 
-  Future<RideEvent> acknowledgeEvent(String rideId, String eventId) async {
+  Future<({RideEvent event, RideEventAcknowledgement acknowledgement})>
+  acknowledgeEvent(
+    String rideId,
+    String eventId, {
+    DateTime? acknowledgedAt,
+  }) async {
     final data = await _invoke({
       'action': 'acknowledge_event',
       'rideId': rideId,
       'eventId': eventId,
+      'acknowledgedAt': (acknowledgedAt ?? DateTime.now())
+          .toUtc()
+          .toIso8601String(),
     });
-    return RideEvent.fromJson(data['event'] as Map<String, dynamic>);
+    return (
+      event: RideEvent.fromJson(data['event'] as Map<String, dynamic>),
+      acknowledgement: RideEventAcknowledgement.fromJson(
+        data['acknowledgement'] as Map<String, dynamic>,
+      ),
+    );
+  }
+
+  Future<SosRouteSummary> getSosRouteSummary({
+    required String rideId,
+    required String eventId,
+    required double receiverLatitude,
+    required double receiverLongitude,
+    required DateTime receiverRecordedAt,
+  }) async {
+    final data = await _invoke({
+      'action': 'sos_route_summary',
+      'rideId': rideId,
+      'eventId': eventId,
+      'receiverLatitude': receiverLatitude,
+      'receiverLongitude': receiverLongitude,
+      'receiverRecordedAt': receiverRecordedAt.toUtc().toIso8601String(),
+    });
+    return SosRouteSummary.fromJson(
+      data['routeSummary'] as Map<String, dynamic>,
+    );
   }
 
   Future<RideEvent> resolveEvent(String rideId, String eventId) async {

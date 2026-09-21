@@ -168,6 +168,42 @@ void main() {
     await subscription.cancel();
     await channel.dispose();
   });
+
+  test('emits acknowledgements for this ride on the distinct acknowledgement stream', () async {
+    final adapters = FakeAdapters();
+    final channel = SupabaseRealtimeRideChannel(
+      rideId: 'ride-1',
+      memberId: 'member-1',
+      adapterFactory: adapters.create,
+      timerFactory: FakePeriodicTimers().create,
+      now: () => now,
+    );
+    final received = <RideEventAcknowledgement>[];
+    final subscription = channel.acknowledgements.listen(received.add);
+
+    await channel.connect();
+    adapters.adapters.single.emitAcknowledgement({
+      'rideId': 'ride-1',
+      'eventId': 'event-1',
+      'memberId': 'member-2',
+      'acknowledgedAt': '2026-09-21T03:00:00Z',
+    });
+    adapters.adapters.single.emitAcknowledgement({
+      'rideId': 'ride-2',
+      'eventId': 'wrong-ride-event',
+      'memberId': 'member-3',
+      'acknowledgedAt': '2026-09-21T03:00:01Z',
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    expect(received, hasLength(1));
+    expect(received.single.eventId, 'event-1');
+    expect(received.single.memberId, 'member-2');
+    expect(received.single.acknowledgedAt, DateTime.utc(2026, 9, 21, 3));
+
+    await subscription.cancel();
+    await channel.dispose();
+  });
 }
 
 class AdapterRequest {
@@ -233,6 +269,8 @@ class FakeAdapter implements RealtimeChannelAdapter {
   final void Function() onSubscribed;
   final _broadcasts = StreamController<Map<String, dynamic>>.broadcast();
   final _eventBroadcasts = StreamController<Map<String, dynamic>>.broadcast();
+  final _acknowledgementBroadcasts =
+      StreamController<Map<String, dynamic>>.broadcast();
   final _disposeCompleter = Completer<void>();
   void Function(RealtimeAdapterStatus status)? _statusListener;
   bool subscribed = false;
@@ -245,9 +283,16 @@ class FakeAdapter implements RealtimeChannelAdapter {
   @override
   Stream<Map<String, dynamic>> get eventBroadcasts => _eventBroadcasts.stream;
 
+  @override
+  Stream<Map<String, dynamic>> get acknowledgementBroadcasts =>
+      _acknowledgementBroadcasts.stream;
+
   void emit(Map<String, dynamic> payload) => _broadcasts.add(payload);
 
   void emitEvent(Map<String, dynamic> payload) => _eventBroadcasts.add(payload);
+
+  void emitAcknowledgement(Map<String, dynamic> payload) =>
+      _acknowledgementBroadcasts.add(payload);
 
   void status(RealtimeAdapterStatus status) => _statusListener?.call(status);
 
@@ -275,6 +320,7 @@ class FakeAdapter implements RealtimeChannelAdapter {
     disposed = true;
     await _broadcasts.close();
     await _eventBroadcasts.close();
+    await _acknowledgementBroadcasts.close();
   }
 }
 

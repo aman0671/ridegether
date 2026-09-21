@@ -24,6 +24,7 @@ enum RealtimeAdapterStatus { subscribed, error, closed, timedOut }
 abstract interface class RealtimeRideChannel {
   Stream<LiveRiderState> get states;
   Stream<RideEvent> get events;
+  Stream<RideEventAcknowledgement> get acknowledgements;
   Stream<RideChannelConnectionState> get connectionStates;
   Future<void> connect();
   Future<void> send(LiveRiderState state);
@@ -33,6 +34,7 @@ abstract interface class RealtimeRideChannel {
 abstract interface class RealtimeChannelAdapter {
   Stream<Map<String, dynamic>> get broadcasts;
   Stream<Map<String, dynamic>> get eventBroadcasts;
+  Stream<Map<String, dynamic>> get acknowledgementBroadcasts;
   Future<void> subscribe(void Function(RealtimeAdapterStatus status) onStatus);
   Future<void> send(Map<String, dynamic> payload);
   Future<void> dispose();
@@ -101,6 +103,8 @@ class SupabaseRealtimeRideChannel implements RealtimeRideChannel {
   final Duration _authorizationRefreshInterval;
   final _states = StreamController<LiveRiderState>.broadcast();
   final _events = StreamController<RideEvent>.broadcast();
+  final _acknowledgements =
+      StreamController<RideEventAcknowledgement>.broadcast();
   final _connectionStates =
       StreamController<RideChannelConnectionState>.broadcast();
   RealtimeChannelAdapter? _adapter;
@@ -113,6 +117,10 @@ class SupabaseRealtimeRideChannel implements RealtimeRideChannel {
 
   @override
   Stream<RideEvent> get events => _events.stream;
+
+  @override
+  Stream<RideEventAcknowledgement> get acknowledgements =>
+      _acknowledgements.stream;
 
   @override
   Stream<RideChannelConnectionState> get connectionStates =>
@@ -166,6 +174,10 @@ class SupabaseRealtimeRideChannel implements RealtimeRideChannel {
       (payload) => _handleEventPayload(adapter, payload),
       onError: (_) => _handleStatus(adapter, RealtimeAdapterStatus.error),
     );
+    adapter.acknowledgementBroadcasts.listen(
+      (payload) => _handleAcknowledgementPayload(adapter, payload),
+      onError: (_) => _handleStatus(adapter, RealtimeAdapterStatus.error),
+    );
 
     try {
       await adapter.subscribe((status) => _handleStatus(adapter, status));
@@ -201,6 +213,19 @@ class SupabaseRealtimeRideChannel implements RealtimeRideChannel {
       _events.add(event);
     } on FormatException {
       // Invalid event broadcasts are ignored and recovered by state polling.
+    }
+  }
+
+  void _handleAcknowledgementPayload(
+    RealtimeChannelAdapter adapter,
+    Map<String, dynamic> payload,
+  ) {
+    if (_disposed || !identical(adapter, _adapter)) return;
+    try {
+      if (payload['rideId'] != rideId) return;
+      _acknowledgements.add(RideEventAcknowledgement.fromJson(payload));
+    } on FormatException {
+      // Invalid acknowledgement broadcasts are recovered by state polling.
     }
   }
 
@@ -248,6 +273,7 @@ class SupabaseRealtimeRideChannel implements RealtimeRideChannel {
     // these closes here would deadlock that ordered teardown.
     unawaited(_states.close());
     unawaited(_events.close());
+    unawaited(_acknowledgements.close());
     unawaited(_connectionStates.close());
   }
 }
@@ -274,12 +300,18 @@ class SupabaseRealtimeChannelAdapter implements RealtimeChannelAdapter {
           opts: RealtimeChannelConfig(private: isPrivate, ack: ack, self: self),
         )
         .onBroadcast(event: 'position', callback: _broadcasts.add)
-        .onBroadcast(event: 'ride_event', callback: _eventBroadcasts.add);
+        .onBroadcast(event: 'ride_event', callback: _eventBroadcasts.add)
+        .onBroadcast(
+          event: 'ride_event_acknowledgement',
+          callback: _acknowledgementBroadcasts.add,
+        );
   }
 
   final SupabaseClient _client;
   final _broadcasts = StreamController<Map<String, dynamic>>.broadcast();
   final _eventBroadcasts = StreamController<Map<String, dynamic>>.broadcast();
+  final _acknowledgementBroadcasts =
+      StreamController<Map<String, dynamic>>.broadcast();
   late final RealtimeChannel _channel;
 
   @override
@@ -287,6 +319,10 @@ class SupabaseRealtimeChannelAdapter implements RealtimeChannelAdapter {
 
   @override
   Stream<Map<String, dynamic>> get eventBroadcasts => _eventBroadcasts.stream;
+
+  @override
+  Stream<Map<String, dynamic>> get acknowledgementBroadcasts =>
+      _acknowledgementBroadcasts.stream;
 
   @override
   Future<void> subscribe(
@@ -312,5 +348,6 @@ class SupabaseRealtimeChannelAdapter implements RealtimeChannelAdapter {
     await _client.removeChannel(_channel);
     await _broadcasts.close();
     await _eventBroadcasts.close();
+    await _acknowledgementBroadcasts.close();
   }
 }

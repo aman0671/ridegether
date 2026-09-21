@@ -118,6 +118,9 @@ class _ControllableChannel implements RealtimeRideChannel {
   Stream<RideEvent> get events => eventController.stream;
 
   @override
+  Stream<RideEventAcknowledgement> get acknowledgements => const Stream.empty();
+
+  @override
   Stream<RideChannelConnectionState> get connectionStates =>
       connectionController.stream;
 

@@ -336,4 +336,94 @@ void main() {
       ...state.toJson(),
     });
   });
+
+  test('acknowledgeEvent returns the event and acknowledgement', () async {
+    final acknowledgedAt = DateTime.utc(2026, 9, 21, 3);
+    final client = FakeRideApiClient({
+      'event': {
+        'id': 'event-1',
+        'rideId': 'ride-1',
+        'memberId': 'member-2',
+        'type': 'sos',
+        'status': 'open',
+        'createdAt': '2026-09-21T02:59:00Z',
+      },
+      'acknowledgement': {
+        'eventId': 'event-1',
+        'memberId': 'member-1',
+        'acknowledgedAt': '2026-09-21T03:00:00Z',
+      },
+    });
+    final api = RideApi(client);
+
+    final result = await api.acknowledgeEvent(
+      'ride-1',
+      'event-1',
+      acknowledgedAt: acknowledgedAt,
+    );
+
+    expect(client.lastBody, {
+      'action': 'acknowledge_event',
+      'rideId': 'ride-1',
+      'eventId': 'event-1',
+      'acknowledgedAt': '2026-09-21T03:00:00.000Z',
+    });
+    expect(result.event.id, 'event-1');
+    expect(result.acknowledgement.memberId, 'member-1');
+    expect(result.acknowledgement.acknowledgedAt, acknowledgedAt);
+  });
+
+  test('requests fastest SOS route with receiver sample', () async {
+    final client = FakeRideApiClient({
+      'routeSummary': {
+        'eventId': 'event-1',
+        'distanceM': 7400,
+        'durationS': 720,
+        'sosLocationRecordedAt': '2026-09-21T03:00:05Z',
+        'receiverLocationRecordedAt': '2026-09-21T03:00:00Z',
+        'calculatedAt': '2026-09-21T03:00:06Z',
+      },
+    });
+    final api = RideApi(client);
+
+    final summary = await api.getSosRouteSummary(
+      rideId: 'ride-1',
+      eventId: 'event-1',
+      receiverLatitude: 12.9,
+      receiverLongitude: 77.5,
+      receiverRecordedAt: DateTime.utc(2026, 9, 21, 3),
+    );
+
+    expect(summary.eventId, 'event-1');
+    expect(summary.distanceM, 7400);
+    expect(summary.durationS, 720);
+    expect(summary.sosLocationRecordedAt, DateTime.utc(2026, 9, 21, 3, 0, 5));
+    expect(summary.receiverLocationRecordedAt, DateTime.utc(2026, 9, 21, 3));
+    expect(summary.calculatedAt, DateTime.utc(2026, 9, 21, 3, 0, 6));
+    expect(client.lastBody, {
+      'action': 'sos_route_summary',
+      'rideId': 'ride-1',
+      'eventId': 'event-1',
+      'receiverLatitude': 12.9,
+      'receiverLongitude': 77.5,
+      'receiverRecordedAt': '2026-09-21T03:00:00.000Z',
+    });
+  });
+
+  test('surfaces unavailable SOS routes as an ApiFailure', () async {
+    final api = RideApi(
+      FakeRideApiClient({'error': 'sos_location_unavailable'}),
+    );
+
+    await expectLater(
+      () => api.getSosRouteSummary(
+        rideId: 'ride-1',
+        eventId: 'event-1',
+        receiverLatitude: 12.9,
+        receiverLongitude: 77.5,
+        receiverRecordedAt: DateTime.utc(2026, 9, 21, 3),
+      ),
+      throwsA(isA<ApiFailure>()),
+    );
+  });
 }

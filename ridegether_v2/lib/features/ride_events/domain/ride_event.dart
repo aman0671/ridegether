@@ -2,6 +2,42 @@ enum RideEventType { sos, groupMessage }
 
 enum RideEventStatus { open, acknowledged, resolved }
 
+class RideEventAcknowledgement {
+  const RideEventAcknowledgement({
+    required this.eventId,
+    required this.memberId,
+    required this.acknowledgedAt,
+  });
+
+  final String eventId;
+  final String memberId;
+  final DateTime acknowledgedAt;
+
+  factory RideEventAcknowledgement.fromJson(
+    Map<String, dynamic> json, {
+    String? defaultEventId,
+  }) {
+    final eventId = json['eventId'] ?? defaultEventId;
+    final memberId = json['memberId'];
+    final rawAcknowledgedAt = json['acknowledgedAt'];
+    final acknowledgedAt = rawAcknowledgedAt is String
+        ? DateTime.tryParse(rawAcknowledgedAt)
+        : null;
+    if (eventId is! String ||
+        eventId.isEmpty ||
+        memberId is! String ||
+        memberId.isEmpty ||
+        acknowledgedAt == null) {
+      throw const FormatException('Invalid ride event acknowledgement.');
+    }
+    return RideEventAcknowledgement(
+      eventId: eventId,
+      memberId: memberId,
+      acknowledgedAt: acknowledgedAt.toUtc(),
+    );
+  }
+}
+
 class RideEvent {
   const RideEvent({
     required this.id,
@@ -15,6 +51,7 @@ class RideEvent {
     this.latitude,
     this.longitude,
     this.accuracyM,
+    this.acknowledgements = const [],
     this.acknowledgedByMemberId,
     this.resolvedByMemberId,
   });
@@ -30,6 +67,7 @@ class RideEvent {
   final double? latitude;
   final double? longitude;
   final double? accuracyM;
+  final List<RideEventAcknowledgement> acknowledgements;
   final String? acknowledgedByMemberId;
   final String? resolvedByMemberId;
 
@@ -39,6 +77,8 @@ class RideEvent {
   String? get message => payload['text'] as String?;
   String? get presetCode => payload['presetCode'] as String?;
   bool get isBreakMessage => payload['category'] == 'break';
+  bool isAcknowledgedBy(String memberId) =>
+      acknowledgements.any((item) => item.memberId == memberId);
 
   factory RideEvent.fromJson(Map<String, dynamic> json) {
     final rawType = json['type'];
@@ -58,8 +98,17 @@ class RideEvent {
     final updatedAt = json['updatedAt'] == null
         ? createdAt
         : DateTime.parse(json['updatedAt'] as String).toUtc();
+    final eventId = json['id'] as String;
+    final acknowledgements = (json['acknowledgements'] as List? ?? const [])
+        .map(
+          (item) => RideEventAcknowledgement.fromJson(
+            item as Map<String, dynamic>,
+            defaultEventId: eventId,
+          ),
+        )
+        .toList(growable: false);
     return RideEvent(
-      id: json['id'] as String,
+      id: eventId,
       rideId: json['rideId'] as String,
       memberId: json['memberId'] as String,
       type: type,
@@ -70,6 +119,7 @@ class RideEvent {
       latitude: (json['latitude'] as num?)?.toDouble(),
       longitude: (json['longitude'] as num?)?.toDouble(),
       accuracyM: (json['accuracyM'] as num?)?.toDouble(),
+      acknowledgements: acknowledgements,
       acknowledgedByMemberId: json['acknowledgedByMemberId'] as String?,
       resolvedByMemberId: json['resolvedByMemberId'] as String?,
     );
