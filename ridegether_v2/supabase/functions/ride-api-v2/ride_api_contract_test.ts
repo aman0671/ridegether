@@ -14,6 +14,8 @@ import {
   type RideRouteRecord,
 } from "./handler.ts";
 import type {
+  FastestRouteSummary,
+  LatLng,
   PlaceDetails,
   PlaceSuggestion,
   RouteCandidate,
@@ -35,6 +37,7 @@ type LocationCall = {
 };
 
 class FakeRideApiDeps implements RideApiDeps {
+  readonly nowIso = "2026-09-21T03:01:00.000Z";
   rejectTravelModeUpdate = false;
   rides = new Map<string, RideRecord>();
   membersByRide = new Map<string, RideMemberRecord[]>();
@@ -48,6 +51,14 @@ class FakeRideApiDeps implements RideApiDeps {
   avatarCalls: Array<{ memberId: string; avatarPath: string | null }> = [];
   events: RideEventRecord[] = [];
   acknowledgements: RideEventAcknowledgementRecord[] = [];
+  latestLocations: LastLocationRecord[] = [];
+  latestLocationReads = 0;
+  eventReads = 0;
+  fastestRouteCalls: Array<{
+    origin: LatLng;
+    destination: LatLng;
+    travelMode: TravelMode;
+  }> = [];
 
   private newId(prefix: string): string {
     return `${prefix}-${this.nextId++}`;
@@ -209,8 +220,11 @@ class FakeRideApiDeps implements RideApiDeps {
     return Promise.resolve(this.membersByRide.get(rideId) ?? []);
   }
 
-  listLatestLocations(_rideId: string): Promise<LastLocationRecord[]> {
-    return Promise.resolve([]);
+  listLatestLocations(rideId: string): Promise<LastLocationRecord[]> {
+    this.latestLocationReads++;
+    return Promise.resolve(
+      this.latestLocations.filter((location) => location.rideId === rideId),
+    );
   }
 
   listEvents(rideId: string): Promise<RideEventRecord[]> {
@@ -250,6 +264,7 @@ class FakeRideApiDeps implements RideApiDeps {
   }
 
   getEvent(rideId: string, eventId: string): Promise<RideEventRecord | null> {
+    this.eventReads++;
     return Promise.resolve(
       this.events.find((event) =>
         event.rideId === rideId && event.id === eventId
@@ -403,6 +418,19 @@ class FakeRideApiDeps implements RideApiDeps {
         durationS: 500,
       },
     ]);
+  }
+
+  computeFastestRouteSummary(
+    origin: LatLng,
+    destination: LatLng,
+    travelMode: TravelMode,
+  ): Promise<FastestRouteSummary> {
+    this.fastestRouteCalls.push({ origin, destination, travelMode });
+    return Promise.resolve({ distanceM: 7400, durationS: 720 });
+  }
+
+  currentTimeIso(): string {
+    return this.nowIso;
   }
 }
 
@@ -1242,4 +1270,206 @@ Deno.test("SOS acknowledgement timestamps must be parseable and current", async 
     assertEquals(result, { error: "invalid_acknowledged_at" });
   }
   assertEquals(deps.acknowledgements, []);
+});
+
+function sosRouteScenario(
+  rideOverrides: Partial<RideRecord> = {},
+  eventOverrides: Partial<RideEventRecord> = {},
+) {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active", ...rideOverrides });
+  const sender = deps.seedMember(ride.id, "sender", "rider");
+  deps.seedMember(ride.id, "receiver", "rider");
+  const sos = deps.seedEvent(ride.id, "sender", {
+    latitude: 13.0,
+    longitude: 77.6,
+    createdAt: "2026-09-21T03:00:00.000Z",
+    updatedAt: "2026-09-21T03:00:00.000Z",
+    ...eventOverrides,
+  });
+  return { deps, ride, sender, sos };
+}
+
+function latestLocation(
+  rideId: string,
+  memberId: string,
+  overrides: Partial<LastLocationRecord> = {},
+): LastLocationRecord {
+  return {
+    rideId,
+    memberId,
+    latitude: 13.1,
+    longitude: 77.7,
+    speedMps: null,
+    headingDeg: null,
+    accuracyM: null,
+    routeProgressM: null,
+    navigationState: null,
+    routeVersion: null,
+    recordedAt: "2026-09-21T03:00:05.000Z",
+    ...overrides,
+  };
+}
+
+function sosRouteRequest(rideId: string, eventId: string) {
+  return {
+    action: "sos_route_summary",
+    rideId,
+    eventId,
+    receiverLatitude: 12.90,
+    receiverLongitude: 77.50,
+    receiverRecordedAt: "2026-09-21T03:00:00.000Z",
+  };
+}
+
+Deno.test("SOS route summary returns the fastest road route to a live SOS location", async () => {
+  const { deps, ride, sender, sos } = sosRouteScenario({
+    travelMode: "TWO_WHEELER",
+  });
+  deps.latestLocations.push(latestLocation(ride.id, sender.id));
+
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "receiver" },
+    sosRouteRequest(ride.id, sos.id),
+  );
+
+  assertEquals(result.routeSummary, {
+    eventId: sos.id,
+    distanceM: 7400,
+    durationS: 720,
+    sosLocationRecordedAt: "2026-09-21T03:00:05.000Z",
+    receiverLocationRecordedAt: "2026-09-21T03:00:00.000Z",
+    calculatedAt: deps.nowIso,
+  });
+  assertEquals(deps.fastestRouteCalls, [{
+    origin: { lat: 12.90, lng: 77.50 },
+    destination: { lat: 13.1, lng: 77.7 },
+    travelMode: "TWO_WHEELER",
+  }]);
+});
+
+Deno.test("SOS route summary rejects a non-member before reading locations", async () => {
+  const { deps, ride, sos } = sosRouteScenario();
+
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "unrelated" },
+    sosRouteRequest(ride.id, sos.id),
+  );
+
+  assertEquals(result, { error: "not_a_member" });
+  assertEquals(deps.eventReads, 0);
+  assertEquals(deps.latestLocationReads, 0);
+});
+
+Deno.test("SOS route summary rejects a non-SOS event", async () => {
+  const { deps, ride, sos } = sosRouteScenario({}, { type: "talk" });
+
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "receiver" },
+    sosRouteRequest(ride.id, sos.id),
+  );
+
+  assertEquals(result, { error: "event_not_found" });
+});
+
+Deno.test("SOS route summary rejects a resolved SOS event", async () => {
+  const { deps, ride, sos } = sosRouteScenario({}, { status: "resolved" });
+
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "receiver" },
+    sosRouteRequest(ride.id, sos.id),
+  );
+
+  assertEquals(result, { error: "sos_not_active" });
+});
+
+Deno.test("SOS route summary prefers a newer live SOS location", async () => {
+  const { deps, ride, sender, sos } = sosRouteScenario();
+  deps.latestLocations.push(latestLocation(ride.id, sender.id));
+
+  await handleRideApiAction(
+    deps,
+    { userId: "receiver" },
+    sosRouteRequest(ride.id, sos.id),
+  );
+
+  assertEquals(deps.fastestRouteCalls[0].destination, {
+    lat: 13.1,
+    lng: 77.7,
+  });
+});
+
+Deno.test("SOS route summary falls back to the captured SOS location", async () => {
+  const { deps, ride, sender, sos } = sosRouteScenario();
+  deps.latestLocations.push(latestLocation(ride.id, sender.id, {
+    recordedAt: "2026-09-21T02:59:59.000Z",
+  }));
+
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "receiver" },
+    sosRouteRequest(ride.id, sos.id),
+  );
+
+  assertEquals(deps.fastestRouteCalls[0].destination, {
+    lat: 13.0,
+    lng: 77.6,
+  });
+  assertEquals(
+    (result.routeSummary as Record<string, unknown>).sosLocationRecordedAt,
+    "2026-09-21T03:00:00.000Z",
+  );
+});
+
+Deno.test("SOS route summary rejects an SOS without a destination location", async () => {
+  const { deps, ride, sos } = sosRouteScenario({}, {
+    latitude: null,
+    longitude: null,
+  });
+
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "receiver" },
+    sosRouteRequest(ride.id, sos.id),
+  );
+
+  assertEquals(result, { error: "sos_location_unavailable" });
+  assertEquals(deps.fastestRouteCalls, []);
+});
+
+Deno.test("SOS route summary rejects invalid receiver coordinates", async () => {
+  const { deps, ride, sos } = sosRouteScenario();
+  for (
+    const coordinates of [
+      { receiverLatitude: 91, receiverLongitude: 77.5 },
+      { receiverLatitude: 12.9, receiverLongitude: 181 },
+      { receiverLatitude: Number.NaN, receiverLongitude: 77.5 },
+      { receiverLatitude: null, receiverLongitude: 77.5 },
+    ]
+  ) {
+    const result = await handleRideApiAction(deps, { userId: "receiver" }, {
+      ...sosRouteRequest(ride.id, sos.id),
+      ...coordinates,
+    });
+    assertEquals(result, { error: "invalid_receiver_location" });
+  }
+  assertEquals(deps.fastestRouteCalls, []);
+});
+
+Deno.test("SOS route summary uses DRIVE and TWO_WHEELER ride modes", async () => {
+  for (const travelMode of ["DRIVE", "TWO_WHEELER"] as const) {
+    const { deps, ride, sos } = sosRouteScenario({ travelMode });
+
+    await handleRideApiAction(
+      deps,
+      { userId: "receiver" },
+      sosRouteRequest(ride.id, sos.id),
+    );
+
+    assertEquals(deps.fastestRouteCalls[0].travelMode, travelMode);
+  }
 });

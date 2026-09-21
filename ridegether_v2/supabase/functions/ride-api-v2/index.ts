@@ -28,7 +28,7 @@ Deno.serve(async (req) => {
       if (!body || Array.isArray(body) || typeof body !== 'object') throw new Error('invalid');
     } catch { return json({ error: 'invalid_json' }, 400); }
     const googleKey = Deno.env.get('GOOGLE_WEB_SERVICES_API_KEY') ?? '';
-    if (['place_search', 'place_details', 'route_options'].includes(String(body.action)) && !googleKey) {
+    if (['place_search', 'place_details', 'route_options', 'sos_route_summary'].includes(String(body.action)) && !googleKey) {
       return json({ error: 'google_not_configured' }, 503);
     }
     const result = await handleRideApiAction(createSupabaseRideApiDeps(client, googleKey), { userId: data.user.id }, body);

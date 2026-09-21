@@ -1,6 +1,9 @@
 import {
+  computeFastestRouteSummary,
   computeRouteCandidates,
+  type FastestRouteSummary,
   getPlace,
+  type LatLng,
   type PlaceDetails,
   type PlaceSuggestion,
   type RouteCandidate,
@@ -114,6 +117,13 @@ export interface RideEventAcknowledgementRecord {
   acknowledgedAt: string;
 }
 
+export interface SosRouteSummary extends FastestRouteSummary {
+  eventId: string;
+  sosLocationRecordedAt: string;
+  receiverLocationRecordedAt: string;
+  calculatedAt: string;
+}
+
 export interface CreateRideEventInput {
   id: string;
   rideId: string;
@@ -225,6 +235,12 @@ export interface RideApiDeps {
     destination: PlaceDetails,
     travelMode: TravelMode,
   ): Promise<RouteCandidate[]>;
+  computeFastestRouteSummary(
+    origin: LatLng,
+    destination: LatLng,
+    travelMode: TravelMode,
+  ): Promise<FastestRouteSummary>;
+  currentTimeIso(): string;
 }
 
 function asNonEmptyString(value: unknown): string | null {
@@ -834,6 +850,83 @@ async function handleResolveEvent(
   return { event: await deps.resolveEvent(eventId, member.id) };
 }
 
+async function handleSosRouteSummary(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const rideId = asNonEmptyString(body.rideId);
+  const eventId = asNonEmptyString(body.eventId);
+  if (!rideId || !eventId) throw new RideApiError("event_not_found");
+
+  const { ride } = await requireActiveRideAndMember(deps, auth, rideId);
+
+  const receiverLatitude = body.receiverLatitude;
+  const receiverLongitude = body.receiverLongitude;
+  const receiverRecordedAt = asNonEmptyString(body.receiverRecordedAt);
+  if (
+    typeof receiverLatitude !== "number" ||
+    typeof receiverLongitude !== "number" ||
+    !validCoordinate(receiverLatitude, -90, 90) ||
+    !validCoordinate(receiverLongitude, -180, 180) ||
+    receiverRecordedAt == null ||
+    !Number.isFinite(Date.parse(receiverRecordedAt))
+  ) {
+    throw new RideApiError("invalid_receiver_location");
+  }
+
+  const event = await deps.getEvent(rideId, eventId);
+  if (!event || event.type !== "sos") {
+    throw new RideApiError("event_not_found");
+  }
+  if (event.status === "resolved") {
+    throw new RideApiError("sos_not_active");
+  }
+
+  const locations = await deps.listLatestLocations(rideId);
+  const liveLocation = locations
+    .filter((location) => location.memberId === event.memberId)
+    .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))[0];
+  const liveIsNewer = liveLocation != null &&
+    Date.parse(liveLocation.recordedAt) > Date.parse(event.createdAt);
+  const liveIsValid = liveLocation != null &&
+    validCoordinate(liveLocation.latitude, -90, 90) &&
+    validCoordinate(liveLocation.longitude, -180, 180);
+
+  let destination: LatLng | null = null;
+  let sosLocationRecordedAt = event.createdAt;
+  if (liveIsNewer && liveIsValid) {
+    destination = {
+      lat: liveLocation.latitude,
+      lng: liveLocation.longitude,
+    };
+    sosLocationRecordedAt = liveLocation.recordedAt;
+  } else if (
+    event.latitude != null && event.longitude != null &&
+    validCoordinate(event.latitude, -90, 90) &&
+    validCoordinate(event.longitude, -180, 180)
+  ) {
+    destination = { lat: event.latitude, lng: event.longitude };
+  }
+  if (!destination) {
+    throw new RideApiError("sos_location_unavailable");
+  }
+
+  const route = await deps.computeFastestRouteSummary(
+    { lat: receiverLatitude, lng: receiverLongitude },
+    destination,
+    ride.travelMode,
+  );
+  const routeSummary: SosRouteSummary = {
+    eventId,
+    ...route,
+    sosLocationRecordedAt,
+    receiverLocationRecordedAt: receiverRecordedAt,
+    calculatedAt: deps.currentTimeIso(),
+  };
+  return { routeSummary };
+}
+
 async function handlePlaceSearch(
   deps: RideApiDeps,
   body: Record<string, unknown>,
@@ -894,6 +987,8 @@ export async function handleRideApiAction(
         return await handleAcknowledgeEvent(deps, auth, body);
       case "resolve_event":
         return await handleResolveEvent(deps, auth, body);
+      case "sos_route_summary":
+        return await handleSosRouteSummary(deps, auth, body);
       case "place_search":
         return await handlePlaceSearch(deps, body);
       case "place_details":
@@ -1312,5 +1407,13 @@ export function createSupabaseRideApiDeps(
       getPlace(placeId, sessionToken, googleApiKey),
     computeRouteCandidates: (origin, destination, travelMode) =>
       computeRouteCandidates(origin, destination, travelMode, googleApiKey),
+    computeFastestRouteSummary: (origin, destination, travelMode) =>
+      computeFastestRouteSummary(
+        origin,
+        destination,
+        travelMode,
+        googleApiKey,
+      ),
+    currentTimeIso: () => new Date().toISOString(),
   };
 }

@@ -16,6 +16,10 @@ export type PlaceDetails = {
 
 export type TravelMode = "DRIVE" | "TWO_WHEELER";
 
+export type LatLng = { lat: number; lng: number };
+
+export type FastestRouteSummary = { distanceM: number; durationS: number };
+
 export type RouteCandidate = {
   routeToken: string;
   encodedPolyline: string;
@@ -25,6 +29,14 @@ export type RouteCandidate = {
 
 type FetchLike = typeof fetch;
 
+function coordinateWaypoint(point: LatLng): Record<string, unknown> {
+  return {
+    location: {
+      latLng: { latitude: point.lat, longitude: point.lng },
+    },
+  };
+}
+
 /** Converts a Routes API duration string such as "1234s" into whole seconds. */
 export function parseDurationSeconds(duration: string): number {
   const match = /^(\d+)s$/.exec(duration.trim());
@@ -32,6 +44,58 @@ export function parseDurationSeconds(duration: string): number {
     throw new Error(`Invalid duration format: ${duration}`);
   }
   return Number.parseInt(match[1], 10);
+}
+
+export async function computeFastestRouteSummary(
+  origin: LatLng,
+  destination: LatLng,
+  travelMode: TravelMode,
+  apiKey: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<FastestRouteSummary> {
+  const response = await fetchImpl(
+    "https://routes.googleapis.com/directions/v2:computeRoutes",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": apiKey,
+        "X-Goog-FieldMask": "routes.distanceMeters,routes.duration",
+      },
+      body: JSON.stringify({
+        origin: coordinateWaypoint(origin),
+        destination: coordinateWaypoint(destination),
+        travelMode,
+        routingPreference: "TRAFFIC_AWARE_OPTIMAL",
+        computeAlternativeRoutes: false,
+        languageCode: "en-IN",
+        units: "METRIC",
+      }),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(
+      `Routes computeRoutes failed with status ${response.status}`,
+    );
+  }
+
+  const data = await response.json();
+  const firstRoute = Array.isArray(data.routes)
+    ? data.routes[0] as Record<string, unknown> | undefined
+    : undefined;
+  const distanceM = firstRoute?.distanceMeters;
+  const duration = firstRoute?.duration;
+  if (
+    typeof distanceM !== "number" || !Number.isInteger(distanceM) ||
+    distanceM <= 0 || typeof duration !== "string"
+  ) {
+    throw new Error("Routes response missing a valid first route");
+  }
+  const durationS = parseDurationSeconds(duration);
+  if (durationS <= 0) {
+    throw new Error("Routes response missing a valid first route");
+  }
+  return { distanceM, durationS };
 }
 
 export async function searchPlaces(

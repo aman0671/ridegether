@@ -1,11 +1,103 @@
 import { assertEquals, assertRejects } from "jsr:@std/assert@1";
 import {
+  computeFastestRouteSummary,
   computeRouteCandidates,
   getPlace,
   parseDurationSeconds,
   type PlaceDetails,
   searchPlaces,
 } from "./route_helpers.ts";
+
+Deno.test("computeFastestRouteSummary requests one traffic-aware route", async () => {
+  let request: Record<string, unknown> = {};
+  let fieldMask = "";
+  const fetchImpl = ((_input, init) => {
+    request = JSON.parse(String(init?.body));
+    fieldMask = new Headers(init?.headers).get("X-Goog-FieldMask") ?? "";
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          routes: [{ distanceMeters: 7400, duration: "720s" }],
+        }),
+        { status: 200 },
+      ),
+    );
+  }) as typeof fetch;
+
+  const result = await computeFastestRouteSummary(
+    { lat: 12.9, lng: 77.5 },
+    { lat: 13.0, lng: 77.6 },
+    "TWO_WHEELER",
+    "key",
+    fetchImpl,
+  );
+
+  assertEquals(fieldMask, "routes.distanceMeters,routes.duration");
+  assertEquals(request, {
+    origin: {
+      location: { latLng: { latitude: 12.9, longitude: 77.5 } },
+    },
+    destination: {
+      location: { latLng: { latitude: 13.0, longitude: 77.6 } },
+    },
+    travelMode: "TWO_WHEELER",
+    routingPreference: "TRAFFIC_AWARE_OPTIMAL",
+    computeAlternativeRoutes: false,
+    languageCode: "en-IN",
+    units: "METRIC",
+  });
+  assertEquals(result, { distanceM: 7400, durationS: 720 });
+});
+
+Deno.test("computeFastestRouteSummary rejects an empty routes array", async () => {
+  await assertRejects(() =>
+    computeFastestRouteSummary(
+      { lat: 12.9, lng: 77.5 },
+      { lat: 13.0, lng: 77.6 },
+      "DRIVE",
+      "key",
+      fakeFetchJson({ routes: [] }),
+    )
+  );
+});
+
+Deno.test("computeFastestRouteSummary rejects non-positive distance", async () => {
+  await assertRejects(() =>
+    computeFastestRouteSummary(
+      { lat: 12.9, lng: 77.5 },
+      { lat: 13.0, lng: 77.6 },
+      "DRIVE",
+      "key",
+      fakeFetchJson({ routes: [{ distanceMeters: 0, duration: "720s" }] }),
+    )
+  );
+});
+
+Deno.test("computeFastestRouteSummary rejects invalid duration", async () => {
+  await assertRejects(() =>
+    computeFastestRouteSummary(
+      { lat: 12.9, lng: 77.5 },
+      { lat: 13.0, lng: 77.6 },
+      "DRIVE",
+      "key",
+      fakeFetchJson({
+        routes: [{ distanceMeters: 7400, duration: "12 minutes" }],
+      }),
+    )
+  );
+});
+
+Deno.test("computeFastestRouteSummary rejects a non-2xx response", async () => {
+  await assertRejects(() =>
+    computeFastestRouteSummary(
+      { lat: 12.9, lng: 77.5 },
+      { lat: 13.0, lng: 77.6 },
+      "DRIVE",
+      "key",
+      fakeFetchJson({}, false),
+    )
+  );
+});
 
 Deno.test('parseDurationSeconds converts "1234s" to 1234', () => {
   assertEquals(parseDurationSeconds("1234s"), 1234);
