@@ -83,6 +83,25 @@ void main() {
     expect(event.isAcknowledgedBy('member-a'), isFalse);
   });
 
+  test('exposes acknowledgements as an unmodifiable list', () {
+    final event = RideEvent.fromJson({
+      ...sosJson,
+      'acknowledgements': [
+        {'memberId': 'member-a', 'acknowledgedAt': '2026-09-21T03:00:00Z'},
+      ],
+    });
+
+    expect(
+      () => event.acknowledgements[0] = RideEventAcknowledgement(
+        eventId: 'event-1',
+        memberId: 'member-b',
+        acknowledgedAt: DateTime.utc(2026, 9, 21, 3, 1),
+      ),
+      throwsUnsupportedError,
+    );
+    expect(event.isAcknowledgedBy('member-a'), isTrue);
+  });
+
   test('rejects malformed acknowledgement timestamps', () {
     expect(
       () => RideEvent.fromJson({

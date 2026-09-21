@@ -39,7 +39,7 @@ class RideEventAcknowledgement {
 }
 
 class RideEvent {
-  const RideEvent({
+  RideEvent({
     required this.id,
     required this.rideId,
     required this.memberId,
@@ -51,10 +51,10 @@ class RideEvent {
     this.latitude,
     this.longitude,
     this.accuracyM,
-    this.acknowledgements = const [],
+    List<RideEventAcknowledgement> acknowledgements = const [],
     this.acknowledgedByMemberId,
     this.resolvedByMemberId,
-  });
+  }) : acknowledgements = List.unmodifiable(acknowledgements);
 
   final String id;
   final String rideId;

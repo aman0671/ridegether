@@ -298,7 +298,7 @@ class RideApi implements LiveStateSnapshotPublisher {
     return RideEvent.fromJson(data['event'] as Map<String, dynamic>);
   }
 
-  Future<({RideEvent event, RideEventAcknowledgement acknowledgement})>
+  Future<({RideEvent event, RideEventAcknowledgement? acknowledgement})>
   acknowledgeEvent(
     String rideId,
     String eventId, {
@@ -314,9 +314,11 @@ class RideApi implements LiveStateSnapshotPublisher {
     });
     return (
       event: RideEvent.fromJson(data['event'] as Map<String, dynamic>),
-      acknowledgement: RideEventAcknowledgement.fromJson(
-        data['acknowledgement'] as Map<String, dynamic>,
-      ),
+      acknowledgement: data['acknowledgement'] == null
+          ? null
+          : RideEventAcknowledgement.fromJson(
+              data['acknowledgement'] as Map<String, dynamic>,
+            ),
     );
   }
 

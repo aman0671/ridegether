@@ -369,9 +369,36 @@ void main() {
       'acknowledgedAt': '2026-09-21T03:00:00.000Z',
     });
     expect(result.event.id, 'event-1');
-    expect(result.acknowledgement.memberId, 'member-1');
-    expect(result.acknowledgement.acknowledgedAt, acknowledgedAt);
+    expect(result.acknowledgement, isNotNull);
+    expect(result.acknowledgement!.memberId, 'member-1');
+    expect(result.acknowledgement!.acknowledgedAt, acknowledgedAt);
   });
+
+  test(
+    'acknowledgeEvent preserves a resolved event without an acknowledgement',
+    () async {
+      final client = FakeRideApiClient({
+        'event': {
+          'id': 'event-1',
+          'rideId': 'ride-1',
+          'memberId': 'member-2',
+          'type': 'sos',
+          'status': 'resolved',
+          'createdAt': '2026-09-21T02:59:00Z',
+        },
+      });
+      final api = RideApi(client);
+
+      final result = await api.acknowledgeEvent(
+        'ride-1',
+        'event-1',
+        acknowledgedAt: DateTime.utc(2026, 9, 21, 3),
+      );
+
+      expect(result.event.isOpen, isFalse);
+      expect(result.acknowledgement, isNull);
+    },
+  );
 
   test('requests fastest SOS route with receiver sample', () async {
     final client = FakeRideApiClient({
