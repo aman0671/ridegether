@@ -17,6 +17,12 @@ class ShowSosRider extends RideAlertAction {
   final String eventId;
 }
 
+/// The car already ran its own accidental-activation confirmation; only the
+/// phone can reach [RideApi] and the latest location/route progress.
+class RequestSos extends RideAlertAction {
+  const RequestSos();
+}
+
 class SelectMessagePreset extends RideAlertAction {
   const SelectMessagePreset(this.presetCode);
   final String presetCode;

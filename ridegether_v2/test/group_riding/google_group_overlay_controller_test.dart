@@ -474,6 +474,33 @@ void main() {
       expect(map.unregistered, hasLength(1));
     },
   );
+
+  test('a second overlay for the Android Auto surface stays independent of the phone overlay', () async {
+    final phoneMap = _FakeMap();
+    final autoMap = _FakeMap();
+    final phoneOverlay = GoogleGroupOverlayController(
+      map: phoneMap,
+      myMemberId: 'me',
+      render: (state) async =>
+          ByteData.sublistView(Uint8List.fromList([1, 2, 3])),
+    );
+    final autoOverlay = GoogleGroupOverlayController(
+      map: autoMap,
+      myMemberId: 'me',
+      render: (state) async =>
+          ByteData.sublistView(Uint8List.fromList([1, 2, 3])),
+    );
+
+    await phoneOverlay.apply([marker('me', 12), marker('other', 13)]);
+    await autoOverlay.apply([marker('me', 12), marker('other', 13)]);
+    expect(phoneMap.added, hasLength(1));
+    expect(autoMap.added, hasLength(1));
+
+    // Detaching (clearing) the car's overlay must never touch the phone's.
+    await autoOverlay.clear();
+    expect(autoMap.activeMarkers, isEmpty);
+    expect(phoneMap.activeMarkers, hasLength(1));
+  });
 }
 
 class _FakeMap implements GroupMarkerMap {

@@ -220,6 +220,15 @@ class NavigationSessionController {
 
   void markArrived() => _setStatus(NavigationStatus.arrived);
 
+  /// Ends turn-by-turn guidance for this rider only; the ride and its alerts
+  /// continue. Used by the Android Auto "End navigation" action, which must
+  /// never end the group ride (see docs/superpowers/specs/2026-09-21-android-auto-ride-alerts-design.md).
+  Future<void> stopGuidance() async {
+    if (_disposed) return;
+    await _navigationService.stopGuidance();
+    _setStatus(NavigationStatus.arrived);
+  }
+
   Future<void> setAudioMuted(bool muted) async {
     if (_disposed) throw StateError('Navigation has already stopped.');
     final audio = _navigationService is NavigationAudioController

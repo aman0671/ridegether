@@ -135,6 +135,7 @@ class AndroidRideAlertPlatform implements RideAlertPlatform {
         map['eventId'] is String
             ? ShowSosRider(map['eventId'] as String)
             : null,
+      'requestSos' => const RequestSos(),
       'selectPreset' =>
         map['presetCode'] is String
             ? SelectMessagePreset(map['presetCode'] as String)

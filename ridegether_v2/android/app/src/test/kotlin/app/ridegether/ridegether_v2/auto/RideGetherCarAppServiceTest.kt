@@ -31,6 +31,44 @@ class RideGetherCarAppServiceTest {
         val muted = RideGetherActionStripSpec.actions(navigationAudioMuted = true)
         assertEquals("Unmute", muted[2].title)
     }
+
+    @Test
+    fun `message presets match the phone's ten presets in the same order`() {
+        val codes = RideGetherMessagePresets.all.map { it.code }
+        assertEquals(
+            listOf(
+                "slow_down",
+                "stopping",
+                "break_5",
+                "break_10",
+                "fuel_stop",
+                "restroom_stop",
+                "food_water",
+                "mechanical_issue",
+                "all_good",
+                "call_when_safe",
+            ),
+            codes,
+        )
+        assertEquals("Slow down", RideGetherMessagePresets.all.first().label)
+        assertEquals("Call me when safe", RideGetherMessagePresets.all.last().label)
+    }
+
+    @Test
+    fun `voice reply text is trimmed and blank transcripts are rejected`() {
+        assertEquals("Hello there", RideGetherVoiceReplyValidation.sanitize("  Hello there  "))
+        assertNull(RideGetherVoiceReplyValidation.sanitize(""))
+        assertNull(RideGetherVoiceReplyValidation.sanitize("   "))
+        assertNull(RideGetherVoiceReplyValidation.sanitize(null))
+    }
+
+    @Test
+    fun `voice reply text over 120 characters is rejected, exactly 120 is accepted`() {
+        val atLimit = "a".repeat(120)
+        val overLimit = "a".repeat(121)
+        assertEquals(atLimit, RideGetherVoiceReplyValidation.sanitize(atLimit))
+        assertNull(RideGetherVoiceReplyValidation.sanitize(overLimit))
+    }
 }
 
 

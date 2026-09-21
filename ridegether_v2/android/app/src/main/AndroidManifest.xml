@@ -49,6 +49,9 @@
         <receiver
             android:name=".alerts.RideAlertActionReceiver"
             android:exported="false" />
+        <receiver
+            android:name=".auto.RideGetherVoiceReplyReceiver"
+            android:exported="false" />
         <service
             android:name=".auto.RideGetherCarAppService"
             android:exported="true">

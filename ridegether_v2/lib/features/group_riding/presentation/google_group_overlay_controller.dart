@@ -47,6 +47,37 @@ class GoogleNavigationGroupMarkerMap implements GroupMarkerMap {
       navigation.unregisterImage(image);
 }
 
+/// Projects rider markers onto the Android Auto/CarPlay map. Image registration is
+/// global to the plugin, so it reuses the same `registerBitmapImage`/`unregisterImage`
+/// calls as the phone map; only marker add/update/remove target the auto surface.
+class GoogleAutoGroupMarkerMap implements GroupMarkerMap {
+  GoogleAutoGroupMarkerMap(this._controller);
+
+  final GoogleMapsAutoViewController _controller;
+
+  @override
+  Future<List<Marker>> addMarkers(List<MarkerOptions> options) async =>
+      (await _controller.addMarkers(options)).whereType<Marker>().toList();
+
+  @override
+  Future<List<Marker>> updateMarkers(List<Marker> markers) async =>
+      (await _controller.updateMarkers(markers)).whereType<Marker>().toList();
+
+  @override
+  Future<void> removeMarkers(List<Marker> markers) =>
+      _controller.removeMarkers(markers);
+
+  @override
+  Future<ImageDescriptor> registerImage(
+    ByteData image, {
+    required double imagePixelRatio,
+  }) => registerBitmapImage(bitmap: image, imagePixelRatio: imagePixelRatio);
+
+  @override
+  Future<void> unregisterImage(ImageDescriptor image) =>
+      navigation.unregisterImage(image);
+}
+
 /// Owns registered bitmap images and exactly one native marker for each rider.
 class GoogleGroupOverlayController {
   GoogleGroupOverlayController({

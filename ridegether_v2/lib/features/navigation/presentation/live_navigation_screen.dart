@@ -30,6 +30,7 @@ import '../../rides/domain/ride_member.dart';
 import '../../ride_events/domain/ride_event.dart';
 import '../../ride_alerts/application/ride_alert_coordinator.dart';
 import '../../ride_alerts/application/ride_alert_platform.dart';
+import '../../ride_alerts/infrastructure/android_auto_ride_projection.dart';
 
 typedef LiveChannelFactory = RealtimeRideChannel Function({
   required String rideId,
@@ -61,6 +62,9 @@ typedef NavigationHostBuilder = Widget Function(
   String? mapId,
   ValueChanged<GoogleNavigationViewController> onViewCreated,
 );
+
+/// Shared by the phone's custom-message field and the car's voice-reply rule.
+const _customMessageMaxLength = 120;
 
 typedef LiveAuthStateStreamFactory = Stream<AuthState> Function();
 
@@ -141,6 +145,9 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   RideAlertCoordinator? _alertCoordinator;
   StreamSubscription<RideAlertState>? _alertStateSubscription;
   StreamSubscription<RideAlertAction>? _alertActionSubscription;
+  GoogleMapsAutoViewController? _autoController;
+  AndroidAutoRideProjection? _autoProjection;
+  bool _carAvailable = false;
   final _eventsById = <String, RideEvent>{};
   List<RiderMarkerState> _lastMarkerStates = const [];
   bool _eventActionPending = false;
@@ -172,6 +179,24 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   void initState() {
     super.initState();
     _mergeRideEvents(widget.events, notify: false);
+    if (widget.alertPlatform != null) {
+      try {
+        final autoController = GoogleMapsAutoViewController();
+        _autoController = autoController;
+        autoController.listenForAutoScreenAvailibilityChangedEvent((event) {
+          _carAvailable = event.isAvailable;
+          if (event.isAvailable) {
+            unawaited(_autoProjection?.attach());
+          } else {
+            unawaited(_autoProjection?.detach());
+          }
+        });
+      } catch (error) {
+        // No Android Auto/CarPlay host platform is registered (e.g. widget
+        // tests, or a device without the plugin). Phone alerts still work.
+        debugPrint('Android Auto surface unavailable: $error');
+      }
+    }
     final authStates =
         widget.authStateStreamFactory?.call() ??
         widget.supabaseClient?.auth.onAuthStateChange;
@@ -474,6 +499,20 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
             platform: alertPlatform,
           );
     _alertCoordinator = coordinator;
+    final autoController = _autoController;
+    final autoProjection = coordinator == null || autoController == null
+        ? null
+        : AndroidAutoRideProjection(
+            coordinator: coordinator,
+            carSurface: GoogleMapsAndroidAutoCarSurface(autoController),
+            markerMap: GoogleAutoGroupMarkerMap(autoController),
+            myMemberId: values.memberId,
+            render: _renderMarker,
+          );
+    _autoProjection = autoProjection;
+    if (autoProjection != null && _carAvailable) {
+      unawaited(autoProjection.attach());
+    }
     _rideEventSubscription = channel.events.listen((event) {
       _mergeRideEvents([event]);
       unawaited(coordinator?.mergeEvents([event]));
@@ -541,11 +580,11 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       members: values.members,
       snapshots: values.snapshots,
     );
-    unawaited(
-      _alertCoordinator?.updateMemberNames({
-        for (final member in values.members) member.id: member.displayName,
-      }),
-    );
+    final names = {
+      for (final member in values.members) member.id: member.displayName,
+    };
+    unawaited(_alertCoordinator?.updateMemberNames(names));
+    unawaited(_autoProjection?.updateMemberNames(names));
   }
 
   void _mergeRideEvents(Iterable<RideEvent> events, {bool notify = true}) {
@@ -587,24 +626,22 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
   void _applyDecoratedMarkers() {
+    if (_lastMarkerStates.isEmpty) return;
     final overlay = _overlay;
-    if (overlay == null || _lastMarkerStates.isEmpty) return;
     final sosMembers = _openSosMemberIds;
-    unawaited(
-      overlay
-          .apply(
-            _lastMarkerStates
-                .map(
-                  (state) => state.copyWith(
-                    isSos: sosMembers.contains(state.memberId),
-                  ),
-                )
-                .toList(),
-          )
-          .catchError((Object error) {
-            _setGroupError('Live rider markers are unavailable.');
-          }),
-    );
+    final decorated = _lastMarkerStates
+        .map(
+          (state) => state.copyWith(isSos: sosMembers.contains(state.memberId)),
+        )
+        .toList();
+    if (overlay != null) {
+      unawaited(
+        overlay.apply(decorated).catchError((Object error) {
+          _setGroupError('Live rider markers are unavailable.');
+        }),
+      );
+    }
+    unawaited(_autoProjection?.updateMarkers(decorated));
   }
 
   Future<void> _queueRecoveryAfterSubscribe(int generation) {
@@ -777,28 +814,32 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       builder: (_) => const _SosHoldDialog(),
     );
     if (confirmed != true || !mounted) return;
-    await _runEventAction(() async {
-      final progress = _latestProgressSample;
-      final event = await widget.rideApi!.createSos(
-        rideId: widget.rideId!,
-        eventId: _newEventId(),
-        latitude: progress?.location.latitude,
-        longitude: progress?.location.longitude,
-        accuracyM: progress?.location.accuracyM,
-        routeProgressM: progress?.routeProgressM,
-        routeVersion: progress?.routeVersion,
-      );
-      _mergeRideEvents([event]);
-      unawaited(_alertCoordinator?.mergeEvents([event]));
-      await widget.sessionController?.refresh();
-      if (mounted) {
-        HapticFeedback.heavyImpact();
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('SOS sent to your ride group.')),
-        );
-      }
-    });
+    await _sendSos();
   }
+
+  /// Shared by the phone's hold-to-confirm dialog and the car's own two-step
+  /// confirmation, which never re-confirms on the phone.
+  Future<void> _sendSos() => _runEventAction(() async {
+    final progress = _latestProgressSample;
+    final event = await widget.rideApi!.createSos(
+      rideId: widget.rideId!,
+      eventId: _newEventId(),
+      latitude: progress?.location.latitude,
+      longitude: progress?.location.longitude,
+      accuracyM: progress?.location.accuracyM,
+      routeProgressM: progress?.routeProgressM,
+      routeVersion: progress?.routeVersion,
+    );
+    _mergeRideEvents([event]);
+    unawaited(_alertCoordinator?.mergeEvents([event]));
+    await widget.sessionController?.refresh();
+    if (mounted) {
+      HapticFeedback.heavyImpact();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('SOS sent to your ride group.')),
+      );
+    }
+  });
 
   Future<void> _showMessageComposer() async {
     if (_eventActionPending ||
@@ -813,24 +854,28 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       builder: (_) => const _MessageComposerSheet(),
     );
     if (selection == null || !mounted) return;
-    await _runEventAction(() async {
-      final event = await widget.rideApi!.createMessage(
-        rideId: widget.rideId!,
-        eventId: _newEventId(),
-        presetCode: selection.presetCode,
-        text: selection.text,
-      );
-      _mergeRideEvents([event]);
-      unawaited(_alertCoordinator?.mergeEvents([event]));
-      await widget.sessionController?.refresh();
-      if (mounted) {
-        HapticFeedback.mediumImpact();
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Message sent to the group.')),
-        );
-      }
-    });
+    await _sendMessage(presetCode: selection.presetCode, text: selection.text);
   }
+
+  /// Shared by the phone composer sheet and car-originated preset/voice actions.
+  Future<void> _sendMessage({String? presetCode, String? text}) =>
+      _runEventAction(() async {
+        final event = await widget.rideApi!.createMessage(
+          rideId: widget.rideId!,
+          eventId: _newEventId(),
+          presetCode: presetCode,
+          text: text,
+        );
+        _mergeRideEvents([event]);
+        unawaited(_alertCoordinator?.mergeEvents([event]));
+        await widget.sessionController?.refresh();
+        if (mounted) {
+          HapticFeedback.mediumImpact();
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Message sent to the group.')),
+          );
+        }
+      });
 
   Future<void> _acknowledgeSos(RideEvent event) {
     final coordinator = _alertCoordinator;
@@ -861,13 +906,19 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         .firstOrNull;
     final latitude = event.latitude ?? marker?.latitude;
     final longitude = event.longitude ?? marker?.longitude;
-    final map = _mapController;
-    if (latitude == null || longitude == null || map == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('This rider’s location is unavailable.')),
-      );
+    if (latitude == null || longitude == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('This rider’s location is unavailable.'),
+          ),
+        );
+      }
       return;
     }
+    unawaited(_autoProjection?.focusRider(latitude, longitude));
+    final map = _mapController;
+    if (map == null) return;
     try {
       await map.animateCamera(
         CameraUpdate.newLatLngZoom(
@@ -886,11 +937,29 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     }
   }
 
-  /// Native "show rider" notification taps arrive here while the app is foregrounded.
+  /// Native "show rider" notification taps arrive here while the app is
+  /// foregrounded, as do all Android Auto action-strip/preset/voice actions.
   void _handleAlertAction(RideAlertAction action) {
     if (action is ShowSosRider) {
       final event = _eventsById[action.eventId];
       if (event != null) unawaited(_viewSosRider(event));
+    } else if (action is RequestSos) {
+      if (!_eventActionPending &&
+          widget.rideApi != null &&
+          widget.rideId != null) {
+        unawaited(_sendSos());
+      }
+    } else if (action is SelectMessagePreset) {
+      unawaited(_sendMessage(presetCode: action.presetCode));
+    } else if (action is SubmitVoiceText) {
+      final text = action.text.trim();
+      if (text.isNotEmpty && text.length <= _customMessageMaxLength) {
+        unawaited(_sendMessage(text: text));
+      }
+    } else if (action is ToggleNavigationAudio) {
+      unawaited(_toggleNavigationAudio());
+    } else if (action is EndNavigation) {
+      unawaited(_controller?.stopGuidance());
     }
   }
 
@@ -1137,6 +1206,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     final alertCoordinator = _alertCoordinator;
     final alertStates = _alertStateSubscription;
     final alertActions = _alertActionSubscription;
+    final autoProjection = _autoProjection;
     _publisher = null;
     _channel = null;
     _groupController = null;
@@ -1150,6 +1220,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _alertCoordinator = null;
     _alertStateSubscription = null;
     _alertActionSubscription = null;
+    _autoProjection = null;
     _lastMarkerStates = const [];
     late final Future<void> teardown;
     teardown =
@@ -1177,6 +1248,13 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
           unawaited(rideAcknowledgements?.cancel());
           unawaited(alertStates?.cancel());
           unawaited(alertActions?.cancel());
+          if (autoProjection != null) {
+            try {
+              await autoProjection.dispose();
+            } catch (error) {
+              debugPrint('Android Auto projection teardown failed: $error');
+            }
+          }
           if (alertCoordinator != null) {
             try {
               // Explicit leave/end clears durable recovery; any other teardown preserves it.
@@ -1605,7 +1683,7 @@ class _MessageComposerSheetState extends State<_MessageComposerSheet> {
             TextField(
               key: const Key('customMessageField'),
               controller: _controller,
-              maxLength: 120,
+              maxLength: _customMessageMaxLength,
               maxLines: 3,
               textCapitalization: TextCapitalization.sentences,
               decoration: const InputDecoration(

@@ -1,10 +1,13 @@
 package app.ridegether.ridegether_v2.auto
 
 import android.content.Context
+import androidx.car.app.AppManager
 import androidx.car.app.CarContext
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.Alert
 import androidx.car.app.model.CarIcon
+import androidx.car.app.model.CarText
 import androidx.car.app.model.DateTimeWithZone
 import androidx.car.app.model.Distance
 import androidx.car.app.model.Template
@@ -64,16 +67,36 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
                                     ),
                             ),
                         navigationAudioMuted = navigationAudioMuted,
-                        // SOS confirmation and the message preset list are added by the
-                        // Android Auto messages/SOS task; this task only wires the action strip.
-                        onSos = {},
-                        onMessage = {},
+                        onSos = {
+                            screenManager.push(
+                                RideGetherSosConfirmScreen(carContext) {
+                                    dispatch(mapOf("type" to "requestSos"))
+                                }
+                            )
+                        },
+                        onMessage = {
+                            screenManager.push(
+                                RideGetherMessageScreen(
+                                    carContext,
+                                    onPresetSelected = { code ->
+                                        dispatch(mapOf("type" to "selectPreset", "presetCode" to code))
+                                    },
+                                    onCustomRequested = { RideGetherVoiceReplyPrompt.show(carContext) },
+                                )
+                            )
+                        },
                         onToggleAudio = {
                             navigationAudioMuted = !navigationAudioMuted
                             dispatch(mapOf("type" to "toggleNavigationAudio"))
                             invalidate()
                         },
-                        onEndNavigation = { dispatch(mapOf("type" to "endNavigation")) },
+                        onEndNavigation = {
+                            // Guidance stops on the phone too (shared navigator); reflect a
+                            // non-guiding map immediately rather than waiting for NavInfo to stop.
+                            latestNavInfo = null
+                            dispatch(mapOf("type" to "endNavigation"))
+                            invalidate()
+                        },
                     )
                 )
                 .setMapActionStrip(ActionStrip.Builder().addAction(Action.PAN).build())
@@ -119,6 +142,70 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
         RideAlertBridge.current()?.dispatchAction(action)
     }
 
+    /** Custom events sent from Flutter via `sendCustomNavigationAutoEvent`. */
+    override fun onCustomNavigationAutoEventFromFlutter(event: String, data: Any) {
+        val map = data as? Map<*, *> ?: return
+        val appManager = carContext.getCarService(AppManager::class.java)
+        when (event) {
+            "showSos" -> appManager.showAlert(buildSosAlert(map))
+            "resolveSos" -> {
+                val eventId = map["eventId"] as? String ?: return
+                appManager.dismissAlert(sosAlertId(eventId))
+            }
+            "showMessage" -> appManager.showAlert(buildMessageAlert(map))
+        }
+    }
+
+    private fun buildSosAlert(map: Map<*, *>): Alert {
+        val eventId = map["eventId"] as? String ?: ""
+        val senderName = map["senderName"] as? String ?: "Rider"
+        val acknowledged = map["acknowledged"] as? Boolean ?: false
+        val pendingSync = map["pendingSync"] as? Boolean ?: false
+        val locationLabel = map["locationLabel"] as? String ?: ""
+        val routeLabel = map["routeLabel"] as? String ?: ""
+        val subtitle =
+            if (pendingSync) "Acknowledged — waiting to sync" else "$routeLabel • $locationLabel"
+        val builder =
+            Alert.Builder(
+                    sosAlertId(eventId),
+                    CarText.create("SOS — $senderName"),
+                    Alert.DURATION_SHOW_INDEFINITELY.toLong(),
+                )
+                .setSubtitle(CarText.create(subtitle))
+                .addAction(
+                    Action.Builder()
+                        .setTitle("Show rider")
+                        .setOnClickListener {
+                            RideAlertBridge.current()
+                                ?.dispatchAction(mapOf("type" to "showRider", "eventId" to eventId))
+                        }
+                        .build()
+                )
+        if (!acknowledged) {
+            builder.addAction(
+                Action.Builder()
+                    .setTitle("Acknowledge")
+                    .setOnClickListener {
+                        RideAlertBridge.current()
+                            ?.dispatchAction(mapOf("type" to "acknowledge", "eventId" to eventId))
+                    }
+                    .build()
+            )
+        }
+        return builder.build()
+    }
+
+    private fun buildMessageAlert(map: Map<*, *>): Alert {
+        val eventId = map["eventId"] as? String ?: ""
+        val sender = map["sender"] as? String ?: "Rider"
+        val text = map["text"] as? String ?: ""
+        return Alert.Builder(eventId.hashCode(), CarText.create(sender), MESSAGE_ALERT_DURATION_MS)
+            .setSubtitle(CarText.create(text))
+            .build()
+    }
+
+    private fun sosAlertId(eventId: String): Int = eventId.hashCode()
+
     companion object {
         /** Builds the real, host-facing action strip from the pure [RideGetherActionStripSpec]. */
         fun buildActionStrip(
@@ -148,6 +235,8 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
             }
             return builder.build()
         }
+
+        const val MESSAGE_ALERT_DURATION_MS = 10_000L
     }
 }
 
