@@ -37,13 +37,15 @@ function coordinateWaypoint(point: LatLng): Record<string, unknown> {
   };
 }
 
-/** Converts a Routes API duration string such as "1234s" into whole seconds. */
+/** Converts a Routes API protobuf Duration to whole seconds, rounding up so
+ * the integer ETA never understates a fractional duration. */
 export function parseDurationSeconds(duration: string): number {
-  const match = /^(\d+)s$/.exec(duration.trim());
+  const match = /^(\d+)(?:\.(\d{1,9}))?s$/.exec(duration.trim());
   if (!match) {
     throw new Error(`Invalid duration format: ${duration}`);
   }
-  return Number.parseInt(match[1], 10);
+  const wholeSeconds = Number.parseInt(match[1], 10);
+  return wholeSeconds + (/[1-9]/.test(match[2] ?? "") ? 1 : 0);
 }
 
 export async function computeFastestRouteSummary(

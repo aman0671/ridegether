@@ -103,6 +103,12 @@ Deno.test('parseDurationSeconds converts "1234s" to 1234', () => {
   assertEquals(parseDurationSeconds("1234s"), 1234);
 });
 
+Deno.test("parseDurationSeconds rounds fractional seconds up", () => {
+  assertEquals(parseDurationSeconds("3.5s"), 4);
+  assertEquals(parseDurationSeconds("3.000000001s"), 4);
+  assertEquals(parseDurationSeconds("3.000000000s"), 3);
+});
+
 Deno.test("parseDurationSeconds rejects a non-seconds duration string", () => {
   assertEquals(
     (() => {
