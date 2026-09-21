@@ -247,6 +247,9 @@ class RideAlertService : Service() {
     }
 
     private fun createChannels() {
+        // NotificationChannel requires API 26; minSdk is 24, so pre-O devices skip channel
+        // creation entirely (their notifications use the legacy Notification.Builder priority).
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val messages =
             NotificationChannel(CHANNEL_MESSAGES, "Ride messages", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "One-shot chime for ordinary ride messages."

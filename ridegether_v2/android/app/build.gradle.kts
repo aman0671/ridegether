@@ -53,6 +53,12 @@ android {
             proguardFiles("proguard-rules.pro")
         }
     }
+
+    lint {
+        // local.properties is git-ignored, machine-generated, and never shipped; its Windows
+        // path escaping is not something the project can or should "fix".
+        disable += "PropertyEscape"
+    }
 }
 
 kotlin {
