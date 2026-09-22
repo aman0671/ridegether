@@ -611,7 +611,7 @@ void main() {
     await tester.tap(find.byKey(const Key('navigationAudioButton')));
     await _pumpUntil(tester, () => navigation.mutedValues.isNotEmpty);
 
-    expect(navigation.mutedValues, [true]);
+    expect(navigation.mutedValues.last, isFalse);
     expect(platform.commands, before);
 
     await _finish(tester);

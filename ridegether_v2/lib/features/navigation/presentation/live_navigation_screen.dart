@@ -179,8 +179,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   bool _disposed = false;
   bool _signedOut = false;
   bool _authRecoveryPending = false;
-  bool _navigationAudioMuted = false;
-  bool _updatingNavigationAudio = false;
+  bool _navigationAudioMuted = true;
+  bool _requestedNavigationAudioMuted = true;
   bool _safetyNoticeShown = false;
   int _authGeneration = 0;
   StreamSubscription<AuthState>? _authSubscription;
@@ -266,6 +266,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
           widget.permissionService ??
           LocationPermissionService.permissionHandler(),
       route: widget.route,
+      initialAudioMuted: _navigationAudioMuted,
     );
     _controller = controller;
     _controllerReady.complete(controller);
@@ -301,13 +302,6 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     try {
       await controller.start();
       _showRouteSafetyNotice();
-      if (_navigationAudioMuted) {
-        try {
-          await controller.setAudioMuted(true);
-        } catch (error) {
-          debugPrint('Navigation audio restore failed: $error');
-        }
-      }
     } catch (error) {
       if (mounted) {
         setState(() {
@@ -1081,24 +1075,24 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   }
 
   Future<void> _toggleNavigationAudio() async {
-    if (_updatingNavigationAudio) return;
     final controller = _controller;
     if (controller == null) return;
-    final muted = !_navigationAudioMuted;
-    setState(() => _updatingNavigationAudio = true);
+    final muted = !_requestedNavigationAudioMuted;
+    _requestedNavigationAudioMuted = muted;
     try {
       await controller.setAudioMuted(muted);
-      if (mounted) setState(() => _navigationAudioMuted = muted);
+      if (!mounted || !identical(_controller, controller)) return;
       await _autoProjection?.updateNavigationAudioMuted(muted);
+      if (!mounted || !identical(_controller, controller)) return;
+      setState(() => _navigationAudioMuted = muted);
     } catch (error) {
       debugPrint('Navigation audio update failed: $error');
       if (mounted) {
+        _requestedNavigationAudioMuted = _navigationAudioMuted;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not update navigation audio.')),
         );
       }
-    } finally {
-      if (mounted) setState(() => _updatingNavigationAudio = false);
     }
   }
 
@@ -1635,9 +1629,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                         ? 'Unmute navigation'
                         : 'Mute navigation',
                     isActive: _navigationAudioMuted,
-                    onPressed: showMap && !_updatingNavigationAudio
-                        ? _toggleNavigationAudio
-                        : null,
+                    onPressed: showMap ? _toggleNavigationAudio : null,
                     icon: Icons.volume_up,
                     activeIcon: Icons.volume_off,
                   ),

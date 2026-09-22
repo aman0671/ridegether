@@ -62,6 +62,24 @@ class _FakeNavigationService implements NavigationService {
   }
 }
 
+class _AudioNavigationService extends _FakeNavigationService
+    implements NavigationAudioController {
+  final mutedValues = <bool>[];
+  final audioGates = <Completer<void>>[];
+  bool failNextAudio = false;
+
+  @override
+  Future<void> setAudioMuted(bool muted) async {
+    calls.add('audio:$muted');
+    mutedValues.add(muted);
+    if (failNextAudio) {
+      failNextAudio = false;
+      throw StateError('audio failed');
+    }
+    if (audioGates.isNotEmpty) await audioGates.removeAt(0).future;
+  }
+}
+
 const route = CanonicalRoute(
   version: 7,
   routeToken: 'route-token',
@@ -300,5 +318,74 @@ void main() {
       'stop',
       'dispose',
     ]);
+  });
+
+  test('applies the ride audio choice after every guidance start', () async {
+    final audioService = _AudioNavigationService();
+    final audioController = NavigationSessionController(
+      navigationService: audioService,
+      permissionService: LocationPermissionService(_GrantedPermissions()),
+      route: route,
+    );
+    final start = audioController.start();
+    await settle();
+    audioService.locations.add(
+      const NavigationLocation(latitude: 0, longitude: 0.001),
+    );
+    await start;
+
+    expect(audioService.calls, containsAllInOrder(['start', 'audio:true']));
+    await audioController.setAudioMuted(false);
+
+    for (var i = 0; i < 3; i++) {
+      audioService.locations.add(
+        NavigationLocation(latitude: 0.001, longitude: 0.003 + i * 0.0002),
+      );
+      await settle();
+    }
+    await settle();
+    expect(
+      audioService.calls,
+      containsAllInOrder(['rejoin:7', 'start', 'audio:false']),
+    );
+    await audioController.dispose();
+  });
+
+  test('rapid audio requests finish in order with the last value winning', () async {
+    final audioService = _AudioNavigationService();
+    final audioController = NavigationSessionController(
+      navigationService: audioService,
+      permissionService: LocationPermissionService(_GrantedPermissions()),
+      route: route,
+      initialAudioMuted: false,
+    );
+    final firstGate = Completer<void>();
+    audioService.audioGates.add(firstGate);
+
+    final first = audioController.setAudioMuted(true);
+    final second = audioController.setAudioMuted(false);
+    await settle();
+    expect(audioService.mutedValues, [true]);
+    firstGate.complete();
+    await first;
+    await second;
+
+    expect(audioService.mutedValues, [true, false]);
+    expect(audioController.desiredAudioMuted, isFalse);
+    await audioController.dispose();
+  });
+
+  test('native audio failure leaves the ride choice unchanged', () async {
+    final audioService = _AudioNavigationService()..failNextAudio = true;
+    final audioController = NavigationSessionController(
+      navigationService: audioService,
+      permissionService: LocationPermissionService(_GrantedPermissions()),
+      route: route,
+      initialAudioMuted: false,
+    );
+
+    await expectLater(audioController.setAudioMuted(true), throwsStateError);
+    expect(audioController.desiredAudioMuted, isFalse);
+    await audioController.dispose();
   });
 }

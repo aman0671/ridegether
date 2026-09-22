@@ -475,13 +475,13 @@ void main() {
 
     await tester.tap(find.byKey(const Key('navigationAudioButton')));
     await tester.pumpAndSettle();
-    expect(navigation.mutedValues, [true]);
-    expect(find.byIcon(Icons.volume_off), findsOneWidget);
+    expect(navigation.mutedValues, [true, false]);
+    expect(find.byIcon(Icons.volume_up), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('navigationAudioButton')));
     await tester.pumpAndSettle();
-    expect(navigation.mutedValues, [true, false]);
-    expect(find.byIcon(Icons.volume_up), findsOneWidget);
+    expect(navigation.mutedValues, [true, false, true]);
+    expect(find.byIcon(Icons.volume_off), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump();

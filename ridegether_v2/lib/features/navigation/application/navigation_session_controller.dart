@@ -14,10 +14,12 @@ class NavigationSessionController {
     required this._navigationService,
     required this._permissionService,
     required CanonicalRoute route,
+    bool initialAudioMuted = true,
     this.deviationThresholdM = 60,
     this.requiredDeviationSamples = 3,
     this.requiredRejoinSamples = 3,
   }) : _route = route,
+       _desiredAudioMuted = initialAudioMuted,
        _canonicalPolyline = decodeEncodedPolyline(route.encodedPolyline);
 
   final NavigationService _navigationService;
@@ -47,11 +49,14 @@ class NavigationSessionController {
   bool _transitionInProgress = false;
   bool _disposed = false;
   Future<void>? _startOperation;
+  Future<void> _audioUpdateTail = Future<void>.value();
+  bool _desiredAudioMuted;
 
   NavigationStatus get currentStatus => _currentStatus;
   Stream<NavigationStatus> get statuses => _statusController.stream;
   Stream<NavigationProgressSample> get progressSamples =>
       _progressSamplesController.stream;
+  bool get desiredAudioMuted => _desiredAudioMuted;
 
   Future<void> start() => _startOperation ??= _start();
 
@@ -98,6 +103,7 @@ class NavigationSessionController {
         await _navigationService.stopGuidance();
         return;
       }
+      await _applyDesiredAudio();
       _guidanceStarted = true;
       _setStatus(NavigationStatus.onRoute);
     } catch (_) {
@@ -181,6 +187,7 @@ class NavigationSessionController {
         await _navigationService.stopGuidance();
         return;
       }
+      await _applyDesiredAudio();
       if (!_disposed) {
         _setStatus(NavigationStatus.rejoining);
       }
@@ -223,6 +230,7 @@ class NavigationSessionController {
         await _navigationService.stopGuidance();
         return;
       }
+      await _applyDesiredAudio();
       _lastGoodProjection = projection;
       if (!_disposed) {
         _setStatus(NavigationStatus.onRoute);
@@ -251,15 +259,30 @@ class NavigationSessionController {
     await _navigationService.stopGuidance();
   }
 
-  Future<void> setAudioMuted(bool muted) async {
-    if (_disposed) throw StateError('Navigation has already stopped.');
+  Future<void> _applyDesiredAudio() async {
     final audio = _navigationService is NavigationAudioController
         ? _navigationService as NavigationAudioController
         : null;
-    if (audio == null) {
-      throw UnsupportedError('Navigation audio controls are unavailable.');
-    }
-    await audio.setAudioMuted(muted);
+    if (audio != null) await audio.setAudioMuted(_desiredAudioMuted);
+  }
+
+  Future<void> setAudioMuted(bool muted) {
+    final completer = Completer<void>();
+    _audioUpdateTail = _audioUpdateTail.then((_) async {
+      if (_disposed) throw StateError('Navigation has already stopped.');
+      final audio = _navigationService is NavigationAudioController
+          ? _navigationService as NavigationAudioController
+          : null;
+      if (audio == null) {
+        throw UnsupportedError('Navigation audio controls are unavailable.');
+      }
+      await audio.setAudioMuted(muted);
+      _desiredAudioMuted = muted;
+      completer.complete();
+    }).catchError((Object error, StackTrace stackTrace) {
+      if (!completer.isCompleted) completer.completeError(error, stackTrace);
+    });
+    return completer.future;
   }
 
   void _setStatus(NavigationStatus status) {
