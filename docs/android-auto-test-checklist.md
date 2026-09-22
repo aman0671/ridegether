@@ -121,7 +121,33 @@ Start the DHU, connect one phone with an active ride, and verify:
 - [ ] Disconnecting the car mid-alert leaves the phone's own alerts/audio completely unaffected; reconnecting shows current alerts again without replaying past audio.
 - [ ] No crash across repeated connect/disconnect cycles.
 
-## 5. Release readiness notes
+## 5. Physical vehicle/head-unit distribution gate
+
+Do not use a directly sideloaded APK to decide whether the navigation app is
+discoverable on a real vehicle/head unit. Android's official testing guidance
+requires real-vehicle apps to be installed from a trusted source such as Google
+Play. Android Auto's **Allow unknown sources** developer option does not apply
+to Android for Cars App Library apps. It can still expose messaging
+notifications, which explains why a sideloaded RideGether build can show **“No
+new messages during this drive”** without exposing its navigation template.
+
+Official reference:
+<https://developer.android.com/training/cars/testing#test-real-vehicles>
+
+- [ ] Complete DHU discovery, service/session creation, map, and template checks
+  before preparing a physical-display build.
+- [ ] Configure an upload key and Play App Signing.
+- [ ] Upload the test build through Play Internal App Sharing or an Internal Test
+  Track; production rollout is not required.
+- [ ] Add the Play-delivered build certificate SHA-1 to the Android-restricted
+  Google Maps/Navigation API key.
+- [ ] Install the build from the Play-generated link/account, then reconnect
+  Android Auto and verify RideGether appears as a navigation app.
+- [ ] Only if the trusted build fails, capture ADB logs for
+  `RideGetherCarAppService`, `RideGetherCarSession`,
+  `RideGetherNavigationScreen`, and AndroidX Car App host validation.
+
+## 6. Release readiness notes
 
 - **Android Auto navigation support in the Google Navigation SDK is a Preview
   capability.** The stable Android for Cars App Library (already vendored by
@@ -145,7 +171,7 @@ Start the DHU, connect one phone with an active ride, and verify:
 - **Signing**: release builds currently sign with the debug keystore
   (tracked in `docs/next-steps.md`'s existing Play-publishing step); a private
   upload keystore must be created before any real Play Console upload.
-- **Actual device/DHU versions, and the outcomes of sections 2–4 above, should
+- **Actual device/DHU versions, and the outcomes of sections 2–5 above, should
   be recorded here once run** — this checklist intentionally has no results
   filled in for those sections because they require real Supabase credentials,
   physical devices, and the DHU, none of which are available in this

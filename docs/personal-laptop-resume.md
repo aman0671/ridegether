@@ -252,6 +252,20 @@ Install Android SDK Platform 36, Build Tools 36.0.0, Platform Tools, command-lin
 tools, and NDK 28.2.13676358 from Android Studio's SDK Manager. Platform 35 may
 also remain installed for plugin compatibility. Do not point Gradle at JDK 25.
 
+The source laptop did not have the Android Auto Desktop Head Unit installed. On
+the personal laptop, select **Android Auto Desktop Head Unit Emulator** under
+Android Studio → SDK Manager → SDK Tools. For a USB-connected phone:
+
+1. enable Android Auto developer mode on the phone;
+2. choose **Start head unit server** in Android Auto's developer menu;
+3. run `adb forward tcp:5277 tcp:5277`;
+4. launch `%LOCALAPPDATA%\Android\Sdk\extras\google\auto\desktop-head-unit.exe`;
+5. start RideGether navigation on the phone, then open RideGether in DHU while
+   capturing `adb logcat`.
+
+DHU accepts the local development workflow. The real motorcycle display test
+must use a Play Internal App Sharing or Internal Test Track installation.
+
 ## 5. Files that control dependency versions
 
 Do not regenerate or casually edit these during setup:
@@ -268,7 +282,8 @@ Do not regenerate or casually edit these during setup:
   modified navigation plugin; do not replace it with pub.dev;
 - `ridegether_v2/supabase/functions/ride-api-v2/` — active Edge Function;
 - `ridegether_v2/supabase/migrations/` — database history;
-- `docs/personal-laptop-handoff.md` — product state and Android Auto failure;
+- `docs/personal-laptop-handoff.md` — product state and Android Auto
+  physical-host finding;
 - `docs/pre-play-release-test-checklist.md` — release validation matrix;
 - `docs/android-auto-test-checklist.md` — Android Auto validation sequence.
 
@@ -384,12 +399,21 @@ the themed phone UI.
 
 Phone testing was working on two Android devices.
 
-The immediate engineering task is the physical Android Auto issue documented in
-`docs/personal-laptop-handoff.md`: RideGether appears as a messaging surface
-showing “No new messages during this drive,” while the expected navigation map
-and actions are absent. Capture ADB logs while attaching Android Auto, identify
-which service/session the host opens, and add a regression test before changing
-the manifest or templates.
+The physical Android Auto symptom is now explained: the APK was sideloaded, but
+real vehicle/head-unit testing of an Android for Cars App Library app requires a
+trusted install source such as Google Play. Android Auto's **Allow unknown
+sources** option does not apply to Car App Library apps, while messaging
+notifications can still appear. That is why the display showed “No new messages
+during this drive” rather than RideGether's navigation template. The packaged
+APK was separately verified to contain the navigation service, category,
+descriptor, and permissions.
+
+The immediate engineering task is to run the sideloaded build in the Desktop
+Head Unit. After DHU passes, configure Play signing and distribute an internal
+test build for the physical motorcycle display. Register the Play-delivered
+certificate SHA-1 on the restricted Android Google key before testing. Capture
+service/session logs and change production code only if DHU or that trusted
+build still fails.
 
 After Android Auto works:
 

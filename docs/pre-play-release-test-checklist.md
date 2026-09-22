@@ -27,6 +27,7 @@ choice is saved for a later ride or app launch.
 | GPS + SOS | GPS loss/recovery does not stop an active SOS alarm or change Message sound behavior | Receive | Trigger | Observe | Automated pass; device pending | Phone ride-alert integration tests |
 | Group ride | Rider markers, join code, Message/Break, SOS acknowledgement, leave, and end ride have no regressions | Required | Required | Observe | Automated partial; device pending | Full Flutter suite |
 | Android Auto | Mute/unmute converges with phone; navigation, rider markers, Message, SOS, and End navigation remain correct | Observe | — | Required | Pending DHU/device test | `docs/android-auto-test-checklist.md` |
+| Android Auto install source | Real head unit discovers the navigation app only from a Play trusted source; notification-only surface is not counted as app discovery | Observe | — | Required | Root cause identified; Play internal build pending | Official Android for Cars testing guidance |
 | Tablet | Visual layout review on Galaxy tablet | — | — | — | Deferred | Requested for later |
 | Backend | Deploy only `ride-api-v2` with JWT verification and smoke-test live autocomplete bias | — | — | — | Blocked: Supabase CLI, Node, npm, and npx are not installed | Local function tests passed; live deployment not attempted |
 | Release APK | Build diagnostic release APK and record SHA-256 | Installed and launched | — | — | Pass on Phone A | ARM64 APK installed with app data preserved; process/activity remained running |

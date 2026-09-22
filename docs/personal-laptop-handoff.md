@@ -60,34 +60,41 @@ The pre-Play work is documented in
 `docs/pre-play-release-test-checklist.md`. The broader roadmap is in
 `docs/next-steps.md`.
 
-## Newly observed Android Auto issue
+## Android Auto physical-display finding
 
-Physical motorcycle display evidence on 2026-09-22 shows RideGether opening an
-Android Auto message-style surface with the text **“No new messages during this
-drive”** and a microphone action. The expected RideGether navigation map,
-guidance, rider markers, and four ride actions are absent.
+Physical motorcycle display evidence on 2026-09-22 shows RideGether's
+notification surface with the text **“No new messages during this drive”** and
+a microphone action. This is not RideGether's `NavigationTemplate`.
 
-Treat this as an undiagnosed Android Auto integration issue. The screenshot
-alone does not prove whether Android Auto selected the messaging entry point,
-the navigation `CarAppService` failed to attach, the active ride/navigation
-state was unavailable to the car host, or the host cached an older manifest.
+The packaged release APK was inspected with `aapt2`. It contains the exported
+`RideGetherCarAppService`, `androidx.car.app.CarAppService` action,
+`androidx.car.app.category.NAVIGATION` category, automotive descriptor,
+navigation-template permission, and surface permission. Those declarations
+match the Google Navigation Flutter 0.11.1 example closely enough for host
+discovery.
 
-First debugging pass on the personal laptop:
+The actual blocker is the install source. Android's official testing guidance
+says apps tested in real vehicles must come from a trusted source such as
+Google Play. Android Auto's **Allow unknown sources** developer option does not
+apply to apps built with the Android for Cars App Library, although it does
+apply to messaging notifications. The sideloaded RideGether APK is therefore
+hidden as a navigation app on the physical host while its notification surface
+can still appear. See
+<https://developer.android.com/training/cars/testing#test-real-vehicles>.
 
-1. Install the same fresh ARM64 build on the phone and clear Android Auto's app
-   cache/host connection only if needed for a controlled clean test.
-2. Connect ADB before attaching Android Auto and capture logs for
-   `app.ridegether.mobile`, `CarAppService`, `GoogleMapsCarAppService`,
-   `AndroidAutoRideProjection`, and AndroidX Car App host/session callbacks.
-3. Confirm the phone is already in an active ride with Navigation SDK guidance
-   running before opening RideGether on the motorcycle display.
-4. Inspect the installed manifest and host discovery to confirm the navigation
-   car service, category metadata, permissions, and intent filters are present.
-5. Determine which service/session Android Auto actually launches. Do not alter
-   templates or manifest declarations until logs identify the selected entry
-   point and attach failure.
-6. Add a regression test for the diagnosed lifecycle/entry-point failure before
-   changing production code, then repeat the real motorcycle-display test.
+Continue validation in this order:
+
+1. Use the Desktop Head Unit for local sideloaded development and verify that
+   `RideGetherCarAppService`, `RideGetherCarSession`, and
+   `RideGetherNavigationScreen` are created and render the map/template.
+2. Configure Play App Signing and an upload key, then distribute a build through
+   Play Internal App Sharing or an Internal Test Track for the real motorcycle
+   display. Production rollout is not required for this test.
+3. Add the certificate SHA-1 used to sign the Play-delivered test build to the
+   Android-restricted Google Maps/Navigation API key before testing navigation.
+4. If DHU or the trusted Play build still fails, capture ADB logs for the car
+   service/session/surface lifecycle and add a regression test for that specific
+   failure before changing production code.
 
 Existing Android Auto architecture and validation expectations are recorded in
 `docs/android-auto-test-checklist.md` and
@@ -119,7 +126,8 @@ cd ridegether_v2
 
 ## Remaining gates before Google Play
 
-1. Diagnose and fix the Android Auto physical-display issue above.
+1. Validate Android Auto through DHU, then through a trusted Play internal
+   distribution on the physical motorcycle display.
 2. Deploy the latest `ride-api-v2` Edge Function with JWT verification enabled,
    then smoke-test the nearby autocomplete bias. The corporate machine lacks
    Node, npm, npx, and the Supabase CLI, so this was not deployed there.
