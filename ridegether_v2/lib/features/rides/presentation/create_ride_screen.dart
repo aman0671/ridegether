@@ -10,6 +10,9 @@ import '../../group_riding/data/rider_avatar_repository.dart';
 import '../../group_riding/presentation/avatar_picker_field.dart';
 import '../application/ride_session_controller.dart';
 import '../../../core/api/api_failure.dart';
+import '../../../core/theme/ride_gether_colors.dart';
+import '../../../core/widgets/ambient_background.dart';
+import '../../../core/widgets/brand_gradient_button.dart';
 import '../data/ride_api.dart';
 
 String _generateSessionToken() {
@@ -140,87 +143,95 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Create Ride')),
-      body: ListenableBuilder(
-        listenable: widget.sessionController,
-        builder: (context, _) {
-          final state = widget.sessionController.state;
-          final isLoading = state.status == RideSessionStatus.loading;
-          return Padding(
-            padding: const EdgeInsets.all(16),
-            child: ListView(
-              children: [
-                TextField(
-                  key: const Key('createDisplayNameField'),
-                  controller: _displayNameController,
-                  decoration: const InputDecoration(labelText: 'Display name'),
-                  onChanged: (_) => setState(() {}),
-                ),
-                if (widget.avatarRepository != null) ...[
+      body: AmbientBackground(
+        child: ListenableBuilder(
+          listenable: widget.sessionController,
+          builder: (context, _) {
+            final state = widget.sessionController.state;
+            final isLoading = state.status == RideSessionStatus.loading;
+            return Padding(
+              padding: const EdgeInsets.all(16),
+              child: ListView(
+                children: [
+                  TextField(
+                    key: const Key('createDisplayNameField'),
+                    controller: _displayNameController,
+                    decoration: const InputDecoration(
+                      labelText: 'Display name',
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                  if (widget.avatarRepository != null) ...[
+                    const SizedBox(height: 16),
+                    AvatarPickerField(repository: widget.avatarRepository!),
+                    if (_avatarError != null)
+                      Text(
+                        _avatarError!,
+                        key: const Key('avatarUploadError'),
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                  ],
                   const SizedBox(height: 16),
-                  AvatarPickerField(repository: widget.avatarRepository!),
-                  if (_avatarError != null)
+                  _PlaceAutocompleteField(
+                    key: const Key('createOriginField'),
+                    label: 'Origin',
+                    rideApi: widget.rideApi,
+                    selectedPlace: _origin,
+                    onSelected: (place) => setState(() {
+                      _origin = place;
+                      _locationError = null;
+                    }),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      key: const Key('useCurrentLocationButton'),
+                      onPressed: _isLocating ? null : _useCurrentLocation,
+                      icon: _isLocating
+                          ? const SizedBox.square(
+                              dimension: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.my_location),
+                      label: const Text('Use current location'),
+                    ),
+                  ),
+                  if (_locationError != null)
                     Text(
-                      _avatarError!,
-                      key: const Key('avatarUploadError'),
+                      _locationError!,
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.error,
                       ),
                     ),
-                ],
-                const SizedBox(height: 16),
-                _PlaceAutocompleteField(
-                  key: const Key('createOriginField'),
-                  label: 'Origin',
-                  rideApi: widget.rideApi,
-                  selectedPlace: _origin,
-                  onSelected: (place) => setState(() {
-                    _origin = place;
-                    _locationError = null;
-                  }),
-                ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    key: const Key('useCurrentLocationButton'),
-                    onPressed: _isLocating ? null : _useCurrentLocation,
-                    icon: _isLocating
-                        ? const SizedBox.square(
-                            dimension: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.my_location),
-                    label: const Text('Use current location'),
-                  ),
-                ),
-                if (_locationError != null)
-                  Text(
-                    _locationError!,
-                    style: const TextStyle(color: Colors.red),
-                  ),
-                const SizedBox(height: 16),
-                _PlaceAutocompleteField(
-                  key: const Key('createDestinationField'),
-                  label: 'Destination',
-                  rideApi: widget.rideApi,
-                  selectedPlace: _destination,
-                  onSelected: (place) => setState(() => _destination = place),
-                ),
-                const SizedBox(height: 24),
-                ElevatedButton(
-                  onPressed: !isLoading && _canCreate ? _create : null,
-                  child: const Text('Create Ride'),
-                ),
-                if (state.status == RideSessionStatus.error) ...[
                   const SizedBox(height: 16),
-                  Text(
-                    state.errorMessage ?? '',
-                    style: const TextStyle(color: Colors.red),
+                  _PlaceAutocompleteField(
+                    key: const Key('createDestinationField'),
+                    label: 'Destination',
+                    rideApi: widget.rideApi,
+                    selectedPlace: _destination,
+                    onSelected: (place) => setState(() => _destination = place),
                   ),
+                  const SizedBox(height: 24),
+                  BrandGradientButton(
+                    label: 'Create Ride',
+                    onPressed: !isLoading && _canCreate ? _create : null,
+                  ),
+                  if (state.status == RideSessionStatus.error) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      state.errorMessage ?? '',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ],
                 ],
-              ],
-            ),
-          );
-        },
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -339,11 +350,24 @@ class _PlaceAutocompleteFieldState extends State<_PlaceAutocompleteField> {
           ),
           onChanged: _onChanged,
         ),
-        for (final suggestion in _suggestions)
-          ListTile(
-            dense: true,
-            title: Text(suggestion.description),
-            onTap: () => _select(suggestion),
+        if (_suggestions.isNotEmpty)
+          Card(
+            margin: const EdgeInsets.only(top: 4),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final (index, suggestion) in _suggestions.indexed) ...[
+                  if (index > 0)
+                    Divider(height: 1, color: RideGetherColors.borderSubtle),
+                  ListTile(
+                    dense: true,
+                    title: Text(suggestion.description),
+                    onTap: () => _select(suggestion),
+                  ),
+                ],
+              ],
+            ),
           ),
       ],
     );

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:ridegether_v2/app.dart';
 import 'package:ridegether_v2/core/navigation/app_router.dart';
+import 'package:ridegether_v2/core/widgets/brand_gradient_button.dart';
 import 'package:ridegether_v2/features/group_riding/data/rider_avatar_repository.dart';
 import 'package:ridegether_v2/features/group_riding/presentation/avatar_picker_field.dart';
 import 'package:ridegether_v2/features/navigation/application/current_location_provider.dart';
@@ -411,7 +412,7 @@ void main() {
     await tester.pumpAndSettle();
     await fillCreateForm(tester);
 
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Create Ride'));
+    await tester.tap(find.widgetWithText(BrandGradientButton, 'Create Ride'));
     await tester.pumpAndSettle();
 
     expect(
@@ -503,7 +504,7 @@ void main() {
     await tester.pumpAndSettle();
     await fillCreateForm(tester);
 
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Create Ride'));
+    await tester.tap(find.widgetWithText(BrandGradientButton, 'Create Ride'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 

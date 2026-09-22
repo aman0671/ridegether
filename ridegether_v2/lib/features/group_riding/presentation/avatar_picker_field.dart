@@ -86,18 +86,31 @@ class _AvatarPickerFieldState extends State<AvatarPickerField> {
         ),
         const SizedBox(height: 8),
         if (_preview != null) ...[
-          ClipOval(
-            child: Image.memory(
-              _preview!,
-              key: const Key('avatarPreview'),
-              width: 72,
-              height: 72,
-              fit: BoxFit.cover,
-              errorBuilder: (context, error, stackTrace) =>
-                  const SizedBox.square(
-                    dimension: 72,
-                    child: Icon(Icons.person),
-                  ),
+          Container(
+            width: 78,
+            height: 78,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: Theme.of(context).colorScheme.primary,
+                width: 2,
+              ),
+            ),
+            child: Center(
+              child: ClipOval(
+                child: Image.memory(
+                  _preview!,
+                  key: const Key('avatarPreview'),
+                  width: 72,
+                  height: 72,
+                  fit: BoxFit.cover,
+                  errorBuilder: (context, error, stackTrace) =>
+                      const SizedBox.square(
+                        dimension: 72,
+                        child: Icon(Icons.person),
+                      ),
+                ),
+              ),
             ),
           ),
           TextButton.icon(

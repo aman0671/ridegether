@@ -6,6 +6,8 @@ import 'package:go_router/go_router.dart';
 import '../../../app.dart';
 import '../../group_riding/data/rider_avatar_repository.dart';
 import '../../group_riding/presentation/avatar_picker_field.dart';
+import '../../../core/widgets/ambient_background.dart';
+import '../../../core/widgets/brand_gradient_button.dart';
 import '../application/ride_session_controller.dart';
 
 class JoinRideScreen extends StatefulWidget {
@@ -77,53 +79,59 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Join Ride')),
-      body: ListenableBuilder(
-        listenable: widget.sessionController,
-        builder: (context, _) {
-          final state = widget.sessionController.state;
-          final isLoading = state.status == RideSessionStatus.loading;
-          return Padding(
-            padding: const EdgeInsets.all(16),
-            child: ListView(
-              children: [
-                TextField(
-                  key: const Key('joinCodeField'),
-                  controller: _codeController,
-                  decoration: const InputDecoration(labelText: 'Ride code'),
-                ),
-                TextField(
-                  key: const Key('joinDisplayNameField'),
-                  controller: _displayNameController,
-                  decoration: const InputDecoration(labelText: 'Display name'),
-                ),
-                if (widget.avatarRepository != null) ...[
+      body: AmbientBackground(
+        child: ListenableBuilder(
+          listenable: widget.sessionController,
+          builder: (context, _) {
+            final state = widget.sessionController.state;
+            final isLoading = state.status == RideSessionStatus.loading;
+            return Padding(
+              padding: const EdgeInsets.all(16),
+              child: ListView(
+                children: [
+                  TextField(
+                    key: const Key('joinCodeField'),
+                    controller: _codeController,
+                    decoration: const InputDecoration(labelText: 'Ride code'),
+                  ),
+                  TextField(
+                    key: const Key('joinDisplayNameField'),
+                    controller: _displayNameController,
+                    decoration: const InputDecoration(
+                      labelText: 'Display name',
+                    ),
+                  ),
+                  if (widget.avatarRepository != null) ...[
+                    const SizedBox(height: 16),
+                    AvatarPickerField(repository: widget.avatarRepository!),
+                    if (_avatarError != null)
+                      Text(
+                        _avatarError!,
+                        key: const Key('avatarUploadError'),
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                  ],
                   const SizedBox(height: 16),
-                  AvatarPickerField(repository: widget.avatarRepository!),
-                  if (_avatarError != null)
+                  BrandGradientButton(
+                    label: 'Join',
+                    onPressed: isLoading ? null : _join,
+                  ),
+                  if (state.status == RideSessionStatus.error) ...[
+                    const SizedBox(height: 16),
                     Text(
-                      _avatarError!,
-                      key: const Key('avatarUploadError'),
+                      state.errorMessage ?? '',
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.error,
                       ),
                     ),
+                  ],
                 ],
-                const SizedBox(height: 16),
-                ElevatedButton(
-                  onPressed: isLoading ? null : _join,
-                  child: const Text('Join'),
-                ),
-                if (state.status == RideSessionStatus.error) ...[
-                  const SizedBox(height: 16),
-                  Text(
-                    state.errorMessage ?? '',
-                    style: const TextStyle(color: Colors.red),
-                  ),
-                ],
-              ],
-            ),
-          );
-        },
+              ),
+            );
+          },
+        ),
       ),
     );
   }

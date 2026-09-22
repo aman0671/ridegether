@@ -1,27 +1,61 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/theme/ride_gether_colors.dart';
+import '../../../core/theme/ride_gether_spacing.dart';
+import '../../../core/widgets/ambient_background.dart';
+import '../../../core/widgets/brand_gradient_button.dart';
+
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('RideGether')),
-      body: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ElevatedButton(
-              onPressed: () => context.go('/create'),
-              child: const Text('Create Ride'),
+      body: AmbientBackground(
+        child: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: RideGetherSpacing.screenMarginPhone,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // A single Text.rich so the plain string "RideGether" still
+                  // matches find.text('RideGether') in existing smoke tests.
+                  Text.rich(
+                    TextSpan(
+                      style: Theme.of(context).textTheme.displayLarge,
+                      children: const [
+                        TextSpan(text: 'Ride'),
+                        TextSpan(
+                          text: 'Gether',
+                          style: TextStyle(color: RideGetherColors.accentSolid),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: RideGetherSpacing.xxxl),
+                  SizedBox(
+                    width: double.infinity,
+                    child: BrandGradientButton(
+                      label: 'Create Ride',
+                      onPressed: () => context.go('/create'),
+                    ),
+                  ),
+                  const SizedBox(height: RideGetherSpacing.lg),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton(
+                      onPressed: () => context.go('/join'),
+                      child: const Text('Join Ride'),
+                    ),
+                  ),
+                ],
+              ),
             ),
-            const SizedBox(height: 16),
-            OutlinedButton(
-              onPressed: () => context.go('/join'),
-              child: const Text('Join Ride'),
-            ),
-          ],
+          ),
         ),
       ),
     );
