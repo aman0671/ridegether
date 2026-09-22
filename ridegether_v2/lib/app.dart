@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import 'core/theme/ride_gether_theme.dart';
 import 'features/opening/presentation/opening_experience.dart';
 
 class RideGetherApp extends StatefulWidget {
@@ -38,6 +39,7 @@ class _RideGetherAppState extends State<RideGetherApp> {
   Widget build(BuildContext context) {
     return MaterialApp.router(
       title: 'RideGether',
+      theme: rideGetherTheme,
       routerConfig: widget.router,
       scaffoldMessengerKey: RideGetherApp.messengerKey,
       builder: (context, child) {
