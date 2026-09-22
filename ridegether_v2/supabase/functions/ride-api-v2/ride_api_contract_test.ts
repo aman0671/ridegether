@@ -17,6 +17,7 @@ import type {
   FastestRouteSummary,
   LatLng,
   PlaceDetails,
+  PlaceSearchBias,
   PlaceSuggestion,
   RouteCandidate,
   TravelMode,
@@ -59,6 +60,12 @@ class FakeRideApiDeps implements RideApiDeps {
     destination: LatLng;
     travelMode: TravelMode;
   }> = [];
+  placeSearchCalls: Array<{
+    input: string;
+    sessionToken: string;
+    bias?: PlaceSearchBias;
+  }> = [];
+  placeDetailsCalls: Array<{ placeId: string; sessionToken: string }> = [];
 
   private newId(prefix: string): string {
     return `${prefix}-${this.nextId++}`;
@@ -386,16 +393,19 @@ class FakeRideApiDeps implements RideApiDeps {
   }
 
   searchPlaces(
-    _input: string,
-    _sessionToken: string,
+    input: string,
+    sessionToken: string,
+    bias?: PlaceSearchBias,
   ): Promise<PlaceSuggestion[]> {
+    this.placeSearchCalls.push({ input, sessionToken, bias });
     return Promise.resolve([]);
   }
 
   getPlaceDetails(
     placeId: string,
-    _sessionToken: string,
+    sessionToken: string,
   ): Promise<PlaceDetails> {
+    this.placeDetailsCalls.push({ placeId, sessionToken });
     return Promise.resolve({ placeId, name: "Fake place", lat: 0, lng: 0 });
   }
 
@@ -433,6 +443,79 @@ class FakeRideApiDeps implements RideApiDeps {
     return this.nowIso;
   }
 }
+
+Deno.test("place search forwards a valid soft bias and session token", async () => {
+  const deps = new FakeRideApiDeps();
+  const result = await handleRideApiAction(deps, { userId: "user-1" }, {
+    action: "place_search",
+    input: "MG Road",
+    sessionToken: "session-1",
+    latitude: 12.9716,
+    longitude: 77.5946,
+  });
+
+  assertEquals(result, { suggestions: [] });
+  assertEquals(deps.placeSearchCalls, [{
+    input: "MG Road",
+    sessionToken: "session-1",
+    bias: { latitude: 12.9716, longitude: 77.5946 },
+  }]);
+});
+
+Deno.test("place search omits bias when both coordinates are absent", async () => {
+  const deps = new FakeRideApiDeps();
+  await handleRideApiAction(deps, { userId: "user-1" }, {
+    action: "place_search",
+    input: "MG Road",
+    sessionToken: "session-1",
+  });
+
+  assertEquals(deps.placeSearchCalls, [{
+    input: "MG Road",
+    sessionToken: "session-1",
+    bias: undefined,
+  }]);
+});
+
+for (
+  const [name, latitude, longitude] of [
+    ["latitude only", 12.9, undefined],
+    ["longitude only", undefined, 77.6],
+    ["non-numeric latitude", "12.9", 77.6],
+    ["non-finite latitude", Number.NaN, 77.6],
+    ["latitude too low", -90.1, 77.6],
+    ["latitude too high", 90.1, 77.6],
+    ["longitude too low", 12.9, -180.1],
+    ["longitude too high", 12.9, 180.1],
+  ] as const
+) {
+  Deno.test(`place search rejects ${name}`, async () => {
+    const deps = new FakeRideApiDeps();
+    const result = await handleRideApiAction(deps, { userId: "user-1" }, {
+      action: "place_search",
+      input: "MG Road",
+      sessionToken: "session-1",
+      latitude,
+      longitude,
+    });
+    assertEquals(result, { error: "invalid_location_bias" });
+    assertEquals(deps.placeSearchCalls, []);
+  });
+}
+
+Deno.test("place details keeps the autocomplete session token", async () => {
+  const deps = new FakeRideApiDeps();
+  await handleRideApiAction(deps, { userId: "user-1" }, {
+    action: "place_details",
+    placeId: "place-1",
+    sessionToken: "session-1",
+  });
+
+  assertEquals(deps.placeDetailsCalls, [{
+    placeId: "place-1",
+    sessionToken: "session-1",
+  }]);
+});
 
 const candidate = {
   routeToken: "token-1",

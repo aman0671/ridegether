@@ -7,6 +7,11 @@ export type PlaceSuggestion = {
   description: string;
 };
 
+export type PlaceSearchBias = {
+  latitude: number;
+  longitude: number;
+};
+
 export type PlaceDetails = {
   placeId: string;
   name: string;
@@ -103,9 +108,19 @@ export async function computeFastestRouteSummary(
 export async function searchPlaces(
   input: string,
   sessionToken: string,
+  bias: PlaceSearchBias | undefined,
   apiKey: string,
   fetchImpl: FetchLike = fetch,
 ): Promise<PlaceSuggestion[]> {
+  const body: Record<string, unknown> = { input, sessionToken };
+  if (bias) {
+    body.locationBias = {
+      circle: {
+        center: bias,
+        radius: 50000,
+      },
+    };
+  }
   const response = await fetchImpl(
     "https://places.googleapis.com/v1/places:autocomplete",
     {
@@ -114,7 +129,7 @@ export async function searchPlaces(
         "Content-Type": "application/json",
         "X-Goog-Api-Key": apiKey,
       },
-      body: JSON.stringify({ input, sessionToken }),
+      body: JSON.stringify(body),
     },
   );
   if (!response.ok) {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -26,6 +27,33 @@ class FakeCurrentLocationProvider implements CurrentLocationProvider {
     calls++;
     return const DeviceLocation(latitude: 28.6139, longitude: 77.2090);
   }
+}
+
+class PendingCurrentLocationProvider implements CurrentLocationProvider {
+  final completer = Completer<DeviceLocation>();
+  var calls = 0;
+
+  @override
+  Future<DeviceLocation> getCurrentLocation() {
+    calls++;
+    return completer.future;
+  }
+}
+
+class FailingCurrentLocationProvider implements CurrentLocationProvider {
+  @override
+  Future<DeviceLocation> getCurrentLocation() => Future.error(
+    const CurrentLocationException('Location unavailable'),
+  );
+}
+
+class SequencedCurrentLocationProvider implements CurrentLocationProvider {
+  SequencedCurrentLocationProvider(this.locations);
+  final List<DeviceLocation> locations;
+  var calls = 0;
+
+  @override
+  Future<DeviceLocation> getCurrentLocation() async => locations[calls++];
 }
 
 class SearchFailureClient implements RideApiClient {
@@ -803,8 +831,159 @@ void main() {
     await tester.tap(find.byKey(const Key('useCurrentLocationButton')));
     await tester.pumpAndSettle();
 
-    expect(locationProvider.calls, 1);
+    expect(locationProvider.calls, 2);
     expect(find.text('Current location'), findsOneWidget);
+  });
+
+  testWidgets('Create starts location lookup without blocking text entry', (
+    tester,
+  ) async {
+    final provider = PendingCurrentLocationProvider();
+    final client = AvatarFlowClient();
+    final api = RideApi(client);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CreateRideScreen(
+          rideApi: api,
+          sessionController: RideSessionController(api),
+          currentLocationProvider: provider,
+        ),
+      ),
+    );
+
+    final destination = find.descendant(
+      of: find.byKey(const Key('createDestinationField')),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(destination, 'Delhi');
+
+    expect(provider.calls, 1);
+    expect(find.text('Delhi'), findsOneWidget);
+    provider.completer.complete(
+      const DeviceLocation(latitude: 28.6139, longitude: 77.2090),
+    );
+    await tester.pump();
+  });
+
+  testWidgets('place searches use the available device-location bias', (
+    tester,
+  ) async {
+    final client = AvatarFlowClient();
+    final api = RideApi(client);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CreateRideScreen(
+          rideApi: api,
+          sessionController: RideSessionController(api),
+          currentLocationProvider: FakeCurrentLocationProvider(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.enterText(
+      find.descendant(
+        of: find.byKey(const Key('createDestinationField')),
+        matching: find.byType(TextField),
+      ),
+      'Delhi',
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump();
+
+    final search = client.calls.lastWhere((call) => call['action'] == 'place_search');
+    expect(search['latitude'], 28.6139);
+    expect(search['longitude'], 77.2090);
+  });
+
+  testWidgets('Use current location refreshes the later search bias', (
+    tester,
+  ) async {
+    final provider = SequencedCurrentLocationProvider(const [
+      DeviceLocation(latitude: 10, longitude: 20),
+      DeviceLocation(latitude: 28.6139, longitude: 77.2090),
+    ]);
+    final client = AvatarFlowClient();
+    final api = RideApi(client);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CreateRideScreen(
+          rideApi: api,
+          sessionController: RideSessionController(api),
+          currentLocationProvider: provider,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('useCurrentLocationButton')));
+    await tester.pump();
+    await tester.enterText(
+      find.descendant(
+        of: find.byKey(const Key('createDestinationField')),
+        matching: find.byType(TextField),
+      ),
+      'Delhi',
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump();
+
+    final search = client.calls.lastWhere((call) => call['action'] == 'place_search');
+    expect(provider.calls, 2);
+    expect(search['latitude'], 28.6139);
+    expect(search['longitude'], 77.2090);
+  });
+
+  testWidgets('location lookup failure leaves unbiased search usable', (
+    tester,
+  ) async {
+    final client = AvatarFlowClient();
+    final api = RideApi(client);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CreateRideScreen(
+          rideApi: api,
+          sessionController: RideSessionController(api),
+          currentLocationProvider: FailingCurrentLocationProvider(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.enterText(
+      find.descendant(
+        of: find.byKey(const Key('createOriginField')),
+        matching: find.byType(TextField),
+      ),
+      'Delhi',
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump();
+
+    final search = client.calls.lastWhere((call) => call['action'] == 'place_search');
+    expect(search.containsKey('latitude'), isFalse);
+    expect(search.containsKey('longitude'), isFalse);
+    expect(find.text('Delhi result'), findsOneWidget);
+  });
+
+  testWidgets('late best-effort location result is ignored after disposal', (
+    tester,
+  ) async {
+    final provider = PendingCurrentLocationProvider();
+    final api = RideApi(AvatarFlowClient());
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CreateRideScreen(
+          rideApi: api,
+          sessionController: RideSessionController(api),
+          currentLocationProvider: provider,
+        ),
+      ),
+    );
+    await tester.pumpWidget(const SizedBox());
+    provider.completer.complete(
+      const DeviceLocation(latitude: 28.6139, longitude: 77.2090),
+    );
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
   });
   testWidgets('place search failures are visible and recoverable', (
     tester,

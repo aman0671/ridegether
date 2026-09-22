@@ -181,13 +181,20 @@ class RideApi implements LiveStateSnapshotPublisher {
 
   Future<List<PlaceSuggestion>> searchPlaces(
     String input,
-    String sessionToken,
-  ) async {
-    final data = await _invoke({
+    String sessionToken, {
+    double? biasLatitude,
+    double? biasLongitude,
+  }) async {
+    final body = <String, dynamic>{
       'action': 'place_search',
       'input': input,
       'sessionToken': sessionToken,
-    });
+    };
+    if (biasLatitude != null && biasLongitude != null) {
+      body['latitude'] = biasLatitude;
+      body['longitude'] = biasLongitude;
+    }
+    final data = await _invoke(body);
     return (data['suggestions'] as List)
         .map(
           (e) => (

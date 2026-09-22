@@ -47,6 +47,8 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
   PlaceDetails? _origin;
   PlaceDetails? _destination;
   bool _isLocating = false;
+  double? _biasLatitude;
+  double? _biasLongitude;
   String? _locationError;
   String? _avatarError;
 
@@ -55,6 +57,37 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
       _origin != null &&
       _destination != null;
 
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_captureLocationBias());
+  }
+
+  CurrentLocationProvider get _locationProvider =>
+      widget.currentLocationProvider ??
+      const GeolocatorCurrentLocationProvider();
+
+  bool _isValidLocation(DeviceLocation location) =>
+      location.latitude.isFinite &&
+      location.longitude.isFinite &&
+      location.latitude >= -90 &&
+      location.latitude <= 90 &&
+      location.longitude >= -180 &&
+      location.longitude <= 180;
+
+  Future<void> _captureLocationBias() async {
+    try {
+      final location = await _locationProvider.getCurrentLocation();
+      if (!mounted || !_isValidLocation(location)) return;
+      setState(() {
+        _biasLatitude = location.latitude;
+        _biasLongitude = location.longitude;
+      });
+    } catch (_) {
+      // Nearby results are an enhancement. Search remains available without it.
+    }
+  }
+
   Future<void> _useCurrentLocation() async {
     if (_isLocating) return;
     setState(() {
@@ -62,12 +95,16 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
       _locationError = null;
     });
     try {
-      final location =
-          await (widget.currentLocationProvider ??
-                  const GeolocatorCurrentLocationProvider())
-              .getCurrentLocation();
+      final location = await _locationProvider.getCurrentLocation();
       if (!mounted) return;
+      if (!_isValidLocation(location)) {
+        throw const CurrentLocationException(
+          'Could not get your current location. Please try again.',
+        );
+      }
       setState(() {
+        _biasLatitude = location.latitude;
+        _biasLongitude = location.longitude;
         _origin = (
           placeId: '',
           name: 'Current location',
@@ -188,6 +225,8 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
                   label: 'Origin',
                   rideApi: widget.rideApi,
                   selectedPlace: _origin,
+                  biasLatitude: _biasLatitude,
+                  biasLongitude: _biasLongitude,
                   onSelected: (place) => setState(() {
                     _origin = place;
                     _locationError = null;
@@ -220,6 +259,8 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
                   label: 'Destination',
                   rideApi: widget.rideApi,
                   selectedPlace: _destination,
+                  biasLatitude: _biasLatitude,
+                  biasLongitude: _biasLongitude,
                   onSelected: (place) => setState(() => _destination = place),
                 ),
                 const SizedBox(height: RideGetherSpacing.xxl),
@@ -268,12 +309,16 @@ class _PlaceAutocompleteField extends StatefulWidget {
     required this.rideApi,
     required this.selectedPlace,
     required this.onSelected,
+    this.biasLatitude,
+    this.biasLongitude,
   });
 
   final String label;
   final RideApi rideApi;
   final PlaceDetails? selectedPlace;
   final ValueChanged<PlaceDetails?> onSelected;
+  final double? biasLatitude;
+  final double? biasLongitude;
 
   @override
   State<_PlaceAutocompleteField> createState() =>
@@ -325,6 +370,8 @@ class _PlaceAutocompleteFieldState extends State<_PlaceAutocompleteField> {
         final suggestions = await widget.rideApi.searchPlaces(
           input,
           _sessionToken,
+          biasLatitude: widget.biasLatitude,
+          biasLongitude: widget.biasLongitude,
         );
         if (mounted && revision == _revision) {
           setState(() => _suggestions = suggestions);

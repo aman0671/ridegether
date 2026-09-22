@@ -207,6 +207,32 @@ void main() {
     expect(suggestions, [(placeId: 'p1', description: '221B Baker Street')]);
   });
 
+  test('searchPlaces sends a current-location bias only when complete', () async {
+    final client = FakeRideApiClient({'suggestions': <dynamic>[]});
+    final api = RideApi(client);
+
+    await api.searchPlaces(
+      'MG Road',
+      'session-1',
+      biasLatitude: 12.9716,
+      biasLongitude: 77.5946,
+    );
+    expect(client.lastBody, {
+      'action': 'place_search',
+      'input': 'MG Road',
+      'sessionToken': 'session-1',
+      'latitude': 12.9716,
+      'longitude': 77.5946,
+    });
+
+    await api.searchPlaces('MG Road', 'session-2');
+    expect(client.lastBody, {
+      'action': 'place_search',
+      'input': 'MG Road',
+      'sessionToken': 'session-2',
+    });
+  });
+
   test('getPlaceDetails parses a place', () async {
     final client = FakeRideApiClient({
       'place': {

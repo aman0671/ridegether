@@ -231,6 +231,7 @@ Deno.test("searchPlaces maps place predictions to suggestions", async () => {
   const suggestions = await searchPlaces(
     "Baker",
     "session-1",
+    undefined,
     "test-key",
     fetchImpl,
   );
@@ -239,6 +240,50 @@ Deno.test("searchPlaces maps place predictions to suggestions", async () => {
     placeId: "p1",
     description: "221B Baker Street",
   }]);
+});
+
+Deno.test("searchPlaces adds a 50 km soft location bias when supplied", async () => {
+  let requestBody: Record<string, unknown> = {};
+  const fetchImpl = ((_input, init) => {
+    requestBody = JSON.parse(String(init?.body));
+    return Promise.resolve(new Response(JSON.stringify({ suggestions: [] })));
+  }) as typeof fetch;
+
+  await searchPlaces(
+    "MG Road",
+    "session-1",
+    { latitude: 12.9716, longitude: 77.5946 },
+    "test-key",
+    fetchImpl,
+  );
+
+  assertEquals(requestBody, {
+    input: "MG Road",
+    sessionToken: "session-1",
+    locationBias: {
+      circle: {
+        center: { latitude: 12.9716, longitude: 77.5946 },
+        radius: 50000,
+      },
+    },
+  });
+  assertEquals("includedRegionCodes" in requestBody, false);
+  assertEquals("locationRestriction" in requestBody, false);
+});
+
+Deno.test("searchPlaces omits all geographic filters without a bias", async () => {
+  let requestBody: Record<string, unknown> = {};
+  const fetchImpl = ((_input, init) => {
+    requestBody = JSON.parse(String(init?.body));
+    return Promise.resolve(new Response(JSON.stringify({ suggestions: [] })));
+  }) as typeof fetch;
+
+  await searchPlaces("MG Road", "session-1", undefined, "test-key", fetchImpl);
+
+  assertEquals(requestBody, { input: "MG Road", sessionToken: "session-1" });
+  assertEquals("locationBias" in requestBody, false);
+  assertEquals("includedRegionCodes" in requestBody, false);
+  assertEquals("locationRestriction" in requestBody, false);
 });
 
 Deno.test("getPlace rejects a response missing location", async () => {

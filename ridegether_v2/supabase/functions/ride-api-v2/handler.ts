@@ -5,6 +5,7 @@ import {
   getPlace,
   type LatLng,
   type PlaceDetails,
+  type PlaceSearchBias,
   type PlaceSuggestion,
   type RouteCandidate,
   searchPlaces,
@@ -228,7 +229,11 @@ export interface RideApiDeps {
   startRide(rideId: string, userId: string): Promise<RideRecord>;
   endRide(rideId: string, userId: string): Promise<RideRecord>;
   leaveRide(rideId: string, userId: string): Promise<void>;
-  searchPlaces(input: string, sessionToken: string): Promise<PlaceSuggestion[]>;
+  searchPlaces(
+    input: string,
+    sessionToken: string,
+    bias?: PlaceSearchBias,
+  ): Promise<PlaceSuggestion[]>;
   getPlaceDetails(placeId: string, sessionToken: string): Promise<PlaceDetails>;
   computeRouteCandidates(
     origin: PlaceDetails,
@@ -934,7 +939,24 @@ async function handlePlaceSearch(
   const input = asNonEmptyString(body.input);
   const sessionToken = asNonEmptyString(body.sessionToken);
   if (!input || !sessionToken) return { suggestions: [] };
-  const suggestions = await deps.searchPlaces(input, sessionToken);
+  const hasLatitude = Object.hasOwn(body, "latitude");
+  const hasLongitude = Object.hasOwn(body, "longitude");
+  let bias: PlaceSearchBias | undefined;
+  if (hasLatitude || hasLongitude) {
+    const latitude = body.latitude;
+    const longitude = body.longitude;
+    if (
+      !hasLatitude || !hasLongitude ||
+      typeof latitude !== "number" ||
+      typeof longitude !== "number" ||
+      !validCoordinate(latitude, -90, 90) ||
+      !validCoordinate(longitude, -180, 180)
+    ) {
+      throw new RideApiError("invalid_location_bias");
+    }
+    bias = { latitude, longitude };
+  }
+  const suggestions = await deps.searchPlaces(input, sessionToken, bias);
   return { suggestions };
 }
 
@@ -1401,8 +1423,8 @@ export function createSupabaseRideApiDeps(
       if (error) throw error;
     },
 
-    searchPlaces: (input, sessionToken) =>
-      searchPlaces(input, sessionToken, googleApiKey),
+    searchPlaces: (input, sessionToken, bias) =>
+      searchPlaces(input, sessionToken, bias, googleApiKey),
     getPlaceDetails: (placeId, sessionToken) =>
       getPlace(placeId, sessionToken, googleApiKey),
     computeRouteCandidates: (origin, destination, travelMode) =>
