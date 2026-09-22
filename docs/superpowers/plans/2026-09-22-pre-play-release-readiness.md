@@ -525,4 +525,3 @@ git commit -m "docs: record pre-Play release validation"
 - [ ] **Step 9: Request whole-branch code review**
 
 Review the complete range from `b5b7921` through the final validation commit against the approved design spec. Require the reviewer to inspect route-preservation behavior, member-name rendering, lifecycle disposal, autocomplete-bias validation and privacy, audio-toggle serialization, GPS/SOS independence, and all recorded test evidence. Resolve every material finding with a failing regression test and a separate fix commit before calling the branch ready for the Play project.
-
