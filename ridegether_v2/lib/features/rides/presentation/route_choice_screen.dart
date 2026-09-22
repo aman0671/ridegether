@@ -104,7 +104,12 @@ class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
                 children: [
                   ChoiceChip(
                     key: const Key('routeModeMotorcycle'),
-                    avatar: const Icon(Icons.two_wheeler),
+                    avatar: Icon(
+                      Icons.two_wheeler,
+                      color: _selectedTravelMode == 'TWO_WHEELER'
+                          ? RideGetherColors.accentSolid
+                          : RideGetherColors.textSecondary,
+                    ),
                     label: const Text('Motorcycle'),
                     selected: _selectedTravelMode == 'TWO_WHEELER',
                     onSelected: _modeChangePending
@@ -114,7 +119,12 @@ class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
                   const SizedBox(width: 8),
                   ChoiceChip(
                     key: const Key('routeModeCar'),
-                    avatar: const Icon(Icons.directions_car),
+                    avatar: Icon(
+                      Icons.directions_car,
+                      color: _selectedTravelMode == 'DRIVE'
+                          ? RideGetherColors.accentSolid
+                          : RideGetherColors.textSecondary,
+                    ),
                     label: const Text('Car'),
                     selected: _selectedTravelMode == 'DRIVE',
                     onSelected: _modeChangePending
