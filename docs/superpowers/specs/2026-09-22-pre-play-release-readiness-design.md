@@ -1,6 +1,6 @@
 # RideGether pre-Play release readiness design
 
-Status: **draft for owner review**
+Status: **approved by owner**
 
 Date: 2026-09-22
 
@@ -10,8 +10,8 @@ This design defines the final functional work before RideGether enters Google
 Play release preparation. It covers six product improvements:
 
 1. allow a full-screen touch to skip the opening video;
-2. improve the Waiting Room with leader-only route reselection, every rider's
-   name, and road distance/ETA to the ride origin;
+2. improve the Waiting Room with leader-only route reselection and every rider's
+   name;
 3. make navigation mute state reliable across the phone, navigation restarts,
    process recreation, and Android Auto;
 4. handle missing, disabled, and temporarily lost GPS without leaving the user
@@ -87,94 +87,13 @@ exposes a semantic tap action without adding visible copy.
 - Once the ride is active, this action is absent. Active group rerouting is not
   included in this project.
 
-### 4.2 Rider arrival list
+### 4.2 Rider list
 
 Every ride member, including the leader, appears in the Waiting Room. Each row
-shows the existing display name and one of these arrival states:
+shows the rider's existing display name. The Waiting Room does not request or
+publish member locations and does not show rider distance or ETA.
 
-- `4.2 km • 11 min to start`
-- `At the start point`
-- `Locating…`
-- `Location unavailable`
-- `Distance temporarily unavailable`
-
-The distance and ETA are for the fastest road route from that rider's latest
-accepted location to the ride origin. They use the ride's current travel mode:
-`TWO_WHEELER` for Motorcycle and `DRIVE` for Car. They are not straight-line
-distances and are not distances to the leader.
-
-Location or Routes failure never blocks **Start Ride**. Names remain visible
-even when arrival information is unavailable.
-
-### 4.3 Waiting Room location acquisition
-
-A focused `WaitingRoomLocationTracker` owns foreground location acquisition on
-this screen:
-
-- it requests the foreground permission needed by the existing app;
-- it obtains one high-accuracy position on entry, with the existing 15-second
-  timeout behavior;
-- after the first fix, it observes movement using a 50-metre distance filter;
-- it publishes immediately for the first valid fix, then no more than once per
-  30 seconds;
-- it pauses with the app and obtains a fresh fix on resume;
-- it stops before the active navigation screen starts and on screen disposal;
-- it never starts a Navigation SDK session and never publishes to the live
-  Realtime navigation channel.
-
-Permission denied, permission permanently denied, disabled device location, and
-GPS timeout are represented as explicit nonfatal row/screen states. Permission
-is not requested in a loop.
-
-### 4.4 Shared backend calculation
-
-Every phone must not calculate every rider's route independently. A new
-authenticated Edge Function action, `waiting_location`, performs one shared
-calculation when a member supplies a valid Waiting Room location.
-
-The action:
-
-1. validates `rideId`, coordinates, accuracy, and timestamp;
-2. verifies that the caller is a member of that ride;
-3. verifies the ride is still waiting;
-4. reads the ride origin and current travel mode;
-5. recognizes a rider within 75 metres geodesically as `At the start point`
-   with distance and duration zero;
-6. otherwise requests one fastest traffic-aware Routes summary from the rider
-   location to the origin using the current ride travel mode;
-7. stores the accepted coordinates and shared arrival result;
-8. returns the saved result to the caller.
-
-The server reuses a cached arrival result when it was calculated less than 60
-seconds ago, the rider has moved less than 100 metres, and the ride travel mode
-has not changed. This is defensive request control rather than a user-visible
-cost feature. A Routes failure still saves the valid position and leaves the
-arrival distance empty so later updates can recover.
-
-All clients receive the stored result through the existing authoritative ride
-state refresh. No new public endpoint and no client-side Google web-services key
-are introduced.
-
-### 4.5 Data model
-
-The existing `public.last_locations` row remains the latest location per
-ride/member. A migration adds nullable fields:
-
-- `distance_to_origin_m integer`
-- `duration_to_origin_s integer`
-- `arrival_computed_at timestamptz`
-- `arrival_travel_mode text`
-
-Constraints reject negative distance/duration and travel modes other than
-`TWO_WHEELER` or `DRIVE`. Existing RLS remains enabled. The Edge Function's
-membership checks remain mandatory even though its server client can write the
-row.
-
-`RideLocationSnapshot` gains matching optional values. Active-navigation
-location writes do not consume these arrival values, and Waiting Room UI ignores
-arrival results calculated for a different travel mode.
-
-### 4.6 Copy code
+### 4.3 Copy code
 
 - The existing selectable join code remains visible.
 - An explicit **Copy code** action copies the exact code to the system
@@ -305,10 +224,8 @@ continues to work with Google's fallback ranking.
 ## 8. Failure handling
 
 - Every new asynchronous operation is idempotent or guarded against overlap.
-- Disposing a screen prevents late location, route, audio, or clipboard results
+- Disposing a screen prevents late location-bias, route, audio, or clipboard results
   from mutating UI.
-- A Waiting Room route-summary failure affects only that rider's arrival label.
-- A Waiting Room location failure affects only that rider's location label.
 - An autocomplete-bias failure never becomes a place-search failure.
 - A GPS-listener failure never becomes a navigation-session failure.
 - A mute failure never mutes Message/SOS or changes their native service state.
@@ -317,19 +234,9 @@ continues to work with Google's fallback ranking.
 
 ## 9. Security and privacy
 
-- Waiting Room location writes require authenticated ride membership and a
-  waiting ride.
-- A member can update only their own member location.
-- Arrival calculations expose data only through the ride state already limited
-  to current ride members.
-- Input coordinates and timestamps are validated on the server; client checks
-  are usability checks, not authorization.
 - No service-role key or Google web-services key reaches the Android app.
-- Location collection stops when the member leaves the Waiting Room for Route
-  Choice, Home, or live navigation, and when the app is not actively using the
-  relevant screen.
 - Store privacy disclosures must describe foreground location use for nearby
-  search, Waiting Room arrival status, shared ride tracking, navigation, and SOS.
+  search, shared ride tracking, navigation, and SOS.
 
 ## 10. Verification and acceptance
 
@@ -338,11 +245,8 @@ continues to work with Google's fallback ranking.
 - Opening widget tests cover tap while loading, tap during playback, fallback
   tap, duplicate completion, and natural completion.
 - Waiting Room widget/controller tests cover leader/member controls, prior-route
-  preservation, every rider row state, copy success/failure, permission/GPS
-  failures, disposal, and transition to live navigation.
-- Edge Function contract tests cover membership, waiting-only writes, coordinate
-  validation, zero-distance arrival, Car/Motorcycle modes, cache reuse,
-  travel-mode invalidation, Routes failure, and serialization.
+  preservation, every rider name, copy success/failure, disposal, and transition
+  to live navigation.
 - Navigation tests cover persisted mute load, initial explicit application,
   phone/Android Auto toggles, concurrent taps, session retry, rejoin/canonical
   restart, SDK failure, and storage failure.
@@ -367,26 +271,23 @@ Use a leader and a member phone to verify:
    unlabeled full-screen touch;
 2. short origin/destination queries rank nearby results, while a specific remote
    query remains selectable;
-3. both riders appear in Waiting Room with names and independently updated road
-   distance/ETA to the origin;
-4. unavailable location on one phone does not block Start Ride;
-5. Copy code pastes the exact value;
-6. only the leader can review and replace the route; leaving without changing
+3. both riders appear in Waiting Room by name;
+4. Copy code pastes the exact value;
+5. only the leader can review and replace the route; leaving without changing
    mode or confirming a replacement preserves the old route;
-7. Motorcycle and Car arrival estimates and final selected routes use the
-   selected mode;
-8. navigation mute survives background/resume, SDK retry, rejoin, process
+6. Motorcycle and Car final selected routes use the selected mode;
+7. navigation mute survives background/resume, SDK retry, rejoin, process
    recreation, and Android Auto connect/disconnect, while Message and SOS sounds
    remain audible;
-9. disabled location, initial GPS search, temporary GPS loss, and recovery show
+8. disabled location, initial GPS search, temporary GPS loss, and recovery show
    the expected nonfatal states;
-10. rider markers, join code, Message/Break, SOS/acknowledgement, leave, and end
+9. rider markers, join code, Message/Break, SOS/acknowledgement, leave, and end
     ride have no regressions.
 
 ## 11. Google Play project entry gates
 
-Google Play work begins only after Section 10 passes and the live Supabase
-migration/function are deployed and smoke-tested. The publishing project must
+Google Play work begins only after Section 10 passes and the updated Supabase
+function is deployed and smoke-tested. The publishing project must
 then cover:
 
 - reliable closed-app/locked-device SOS delivery before making a reliability
@@ -418,6 +319,4 @@ and listing.
 - Route-polyline or rider-marker recoloring.
 - Tablet-specific visual redesign.
 - iOS implementation or App Store publication.
-- Cost-optimization work beyond request deduplication needed for correct shared
-  Waiting Room arrival results.
 - Automatic emergency-service calling.
