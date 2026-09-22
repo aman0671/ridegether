@@ -152,29 +152,39 @@ class _OpeningExperienceState extends State<OpeningExperience> {
 
   @override
   Widget build(BuildContext context) {
+    final Widget content;
     if (_reducedMotion || _videoFailed) {
-      return const _FallbackBrandFrame();
+      content = const _FallbackBrandFrame();
+    } else {
+      final aspectRatio = _videoReady && _player.aspectRatio > 0
+          ? _player.aspectRatio
+          : 9 / 16;
+      content = Material(
+        key: const ValueKey('opening-video'),
+        color: Colors.black,
+        child: Semantics(
+          label: 'RideGether opening video',
+          child: SizedBox.expand(
+            child: _videoReady
+                ? Center(
+                    child: AspectRatio(
+                      aspectRatio: aspectRatio,
+                      child: _player.buildView(),
+                    ),
+                  )
+                : const ColoredBox(color: Colors.black),
+          ),
+        ),
+      );
     }
 
-    final aspectRatio = _videoReady && _player.aspectRatio > 0
-        ? _player.aspectRatio
-        : 9 / 16;
-
-    return Material(
-      key: const ValueKey('opening-video'),
-      color: Colors.black,
-      child: Semantics(
-        label: 'RideGether opening video',
-        child: SizedBox.expand(
-          child: _videoReady
-              ? Center(
-                  child: AspectRatio(
-                    aspectRatio: aspectRatio,
-                    child: _player.buildView(),
-                  ),
-                )
-              : const ColoredBox(color: Colors.black),
-        ),
+    return Semantics(
+      button: true,
+      child: GestureDetector(
+        key: const ValueKey('opening-surface'),
+        behavior: HitTestBehavior.opaque,
+        onTap: _complete,
+        child: content,
       ),
     );
   }
