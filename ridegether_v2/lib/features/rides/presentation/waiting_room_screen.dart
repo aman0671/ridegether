@@ -80,7 +80,7 @@ class _WaitingRoomScreenState extends State<WaitingRoomScreen> {
           final route = state.activeRoute;
           final textTheme = Theme.of(context).textTheme;
           return ListView(
-            padding: const EdgeInsets.all(RideGetherSpacing.lg),
+            padding: EdgeInsets.all(RideGetherSpacing.screenMargin(context)),
             children: [
               Card(
                 child: Padding(

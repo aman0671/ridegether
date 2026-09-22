@@ -1,3 +1,5 @@
+import 'package:flutter/widgets.dart';
+
 /// Spacing, radius, and motion tokens for the RideGether "Ember Route" theme.
 ///
 /// Source of truth: `docs/superpowers/specs/2026-09-22-ridegether-visual-theme-design.md`
@@ -23,6 +25,16 @@ abstract final class RideGetherSpacing {
   /// Dialog/sheet max width on tablet (mirrors the existing diagnostics-card
   /// pattern already in `live_navigation_screen.dart`).
   static const double dialogMaxWidthTablet = 440;
+
+  /// The spec 6 screen-margin rule: 16dp phone, 24dp at/above [tabletBreakpoint].
+  static double screenMargin(BuildContext context) =>
+      MediaQuery.sizeOf(context).width >= tabletBreakpoint
+      ? screenMarginTablet
+      : screenMarginPhone;
+
+  /// Whether the two-column form layout (spec 6) applies at this width.
+  static bool isTablet(BuildContext context) =>
+      MediaQuery.sizeOf(context).width >= tabletBreakpoint;
 }
 
 /// Corner radii for the RideGether "Ember Route" theme (spec 3.3).

@@ -11,6 +11,7 @@ import '../../group_riding/presentation/avatar_picker_field.dart';
 import '../application/ride_session_controller.dart';
 import '../../../core/api/api_failure.dart';
 import '../../../core/theme/ride_gether_colors.dart';
+import '../../../core/theme/ride_gether_spacing.dart';
 import '../../../core/widgets/ambient_background.dart';
 import '../../../core/widgets/brand_gradient_button.dart';
 import '../data/ride_api.dart';
@@ -149,86 +150,109 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
           builder: (context, _) {
             final state = widget.sessionController.state;
             final isLoading = state.status == RideSessionStatus.loading;
-            return Padding(
-              padding: const EdgeInsets.all(16),
-              child: ListView(
-                children: [
-                  TextField(
-                    key: const Key('createDisplayNameField'),
-                    controller: _displayNameController,
-                    decoration: const InputDecoration(
-                      labelText: 'Display name',
-                    ),
-                    onChanged: (_) => setState(() {}),
-                  ),
-                  if (widget.avatarRepository != null) ...[
-                    const SizedBox(height: 16),
-                    AvatarPickerField(repository: widget.avatarRepository!),
-                    if (_avatarError != null)
-                      Text(
-                        _avatarError!,
-                        key: const Key('avatarUploadError'),
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
+            final isTablet = RideGetherSpacing.isTablet(context);
+
+            final avatarSection = widget.avatarRepository == null
+                ? null
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      AvatarPickerField(repository: widget.avatarRepository!),
+                      if (_avatarError != null)
+                        Text(
+                          _avatarError!,
+                          key: const Key('avatarUploadError'),
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
                         ),
-                      ),
-                  ],
-                  const SizedBox(height: 16),
-                  _PlaceAutocompleteField(
-                    key: const Key('createOriginField'),
-                    label: 'Origin',
-                    rideApi: widget.rideApi,
-                    selectedPlace: _origin,
-                    onSelected: (place) => setState(() {
-                      _origin = place;
-                      _locationError = null;
-                    }),
-                  ),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      key: const Key('useCurrentLocationButton'),
-                      onPressed: _isLocating ? null : _useCurrentLocation,
-                      icon: _isLocating
-                          ? const SizedBox.square(
-                              dimension: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.my_location),
-                      label: const Text('Use current location'),
-                    ),
-                  ),
-                  if (_locationError != null)
-                    Text(
-                      _locationError!,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                    ),
-                  const SizedBox(height: 16),
-                  _PlaceAutocompleteField(
-                    key: const Key('createDestinationField'),
-                    label: 'Destination',
-                    rideApi: widget.rideApi,
-                    selectedPlace: _destination,
-                    onSelected: (place) => setState(() => _destination = place),
-                  ),
-                  const SizedBox(height: 24),
-                  BrandGradientButton(
-                    label: 'Create Ride',
-                    onPressed: !isLoading && _canCreate ? _create : null,
-                  ),
-                  if (state.status == RideSessionStatus.error) ...[
-                    const SizedBox(height: 16),
-                    Text(
-                      state.errorMessage ?? '',
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                    ),
-                  ],
+                    ],
+                  );
+
+            final fields = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  key: const Key('createDisplayNameField'),
+                  controller: _displayNameController,
+                  decoration: const InputDecoration(labelText: 'Display name'),
+                  onChanged: (_) => setState(() {}),
+                ),
+                if (!isTablet && avatarSection != null) ...[
+                  const SizedBox(height: RideGetherSpacing.lg),
+                  avatarSection,
                 ],
-              ),
+                const SizedBox(height: RideGetherSpacing.lg),
+                _PlaceAutocompleteField(
+                  key: const Key('createOriginField'),
+                  label: 'Origin',
+                  rideApi: widget.rideApi,
+                  selectedPlace: _origin,
+                  onSelected: (place) => setState(() {
+                    _origin = place;
+                    _locationError = null;
+                  }),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    key: const Key('useCurrentLocationButton'),
+                    onPressed: _isLocating ? null : _useCurrentLocation,
+                    icon: _isLocating
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.my_location),
+                    label: const Text('Use current location'),
+                  ),
+                ),
+                if (_locationError != null)
+                  Text(
+                    _locationError!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                const SizedBox(height: RideGetherSpacing.lg),
+                _PlaceAutocompleteField(
+                  key: const Key('createDestinationField'),
+                  label: 'Destination',
+                  rideApi: widget.rideApi,
+                  selectedPlace: _destination,
+                  onSelected: (place) => setState(() => _destination = place),
+                ),
+                const SizedBox(height: RideGetherSpacing.xxl),
+                BrandGradientButton(
+                  label: 'Create Ride',
+                  onPressed: !isLoading && _canCreate ? _create : null,
+                ),
+                if (state.status == RideSessionStatus.error) ...[
+                  const SizedBox(height: RideGetherSpacing.lg),
+                  Text(
+                    state.errorMessage ?? '',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
+              ],
+            );
+
+            final content = isTablet && avatarSection != null
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(flex: 2, child: fields),
+                      const SizedBox(width: RideGetherSpacing.xxl),
+                      SizedBox(width: 240, child: avatarSection),
+                    ],
+                  )
+                : fields;
+
+            return Padding(
+              padding: EdgeInsets.all(RideGetherSpacing.screenMargin(context)),
+              child: ListView(children: [content]),
             );
           },
         ),

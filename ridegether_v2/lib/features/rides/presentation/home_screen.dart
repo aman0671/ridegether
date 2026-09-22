@@ -16,43 +16,48 @@ class HomeScreen extends StatelessWidget {
         child: SafeArea(
           child: Center(
             child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: RideGetherSpacing.screenMarginPhone,
+              padding: EdgeInsets.symmetric(
+                horizontal: RideGetherSpacing.screenMargin(context),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // A single Text.rich so the plain string "RideGether" still
-                  // matches find.text('RideGether') in existing smoke tests.
-                  Text.rich(
-                    TextSpan(
-                      style: Theme.of(context).textTheme.displayLarge,
-                      children: const [
-                        TextSpan(text: 'Ride'),
-                        TextSpan(
-                          text: 'Gether',
-                          style: TextStyle(color: RideGetherColors.accentSolid),
-                        ),
-                      ],
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 400),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // A single Text.rich so the plain string "RideGether" still
+                    // matches find.text('RideGether') in existing smoke tests.
+                    Text.rich(
+                      TextSpan(
+                        style: Theme.of(context).textTheme.displayLarge,
+                        children: const [
+                          TextSpan(text: 'Ride'),
+                          TextSpan(
+                            text: 'Gether',
+                            style: TextStyle(
+                              color: RideGetherColors.accentSolid,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: RideGetherSpacing.xxxl),
-                  SizedBox(
-                    width: double.infinity,
-                    child: BrandGradientButton(
-                      label: 'Create Ride',
-                      onPressed: () => context.go('/create'),
+                    const SizedBox(height: RideGetherSpacing.xxxl),
+                    SizedBox(
+                      width: double.infinity,
+                      child: BrandGradientButton(
+                        label: 'Create Ride',
+                        onPressed: () => context.go('/create'),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: RideGetherSpacing.lg),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton(
-                      onPressed: () => context.go('/join'),
-                      child: const Text('Join Ride'),
+                    const SizedBox(height: RideGetherSpacing.lg),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton(
+                        onPressed: () => context.go('/join'),
+                        child: const Text('Join Ride'),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

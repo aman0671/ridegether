@@ -36,6 +36,7 @@ import '../../../core/theme/ride_gether_spacing.dart';
 import '../../../core/widgets/brand_danger_button.dart';
 import '../../../core/widgets/brand_gradient_button.dart';
 import '../../../core/widgets/brand_icon_chip.dart';
+import '../../../core/widgets/responsive_dialog_width.dart';
 
 typedef LiveChannelFactory = RealtimeRideChannel Function({
   required String rideId,
@@ -828,32 +829,34 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     if (code == null || code.isEmpty || !mounted) return;
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Join code'),
-        content: SelectableText(
-          code,
-          textAlign: TextAlign.center,
-          style: Theme.of(dialogContext).textTheme.headlineMedium,
+      builder: (dialogContext) => ResponsiveDialogWidth(
+        child: AlertDialog(
+          title: const Text('Join code'),
+          content: SelectableText(
+            code,
+            textAlign: TextAlign.center,
+            style: Theme.of(dialogContext).textTheme.headlineMedium,
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: code));
+                if (!dialogContext.mounted) return;
+                Navigator.pop(dialogContext);
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Join code copied')),
+                  );
+                }
+              },
+              child: const Text('Copy'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Close'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: code));
-              if (!dialogContext.mounted) return;
-              Navigator.pop(dialogContext);
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Join code copied')),
-                );
-              }
-            },
-            child: const Text('Copy'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Close'),
-          ),
-        ],
       ),
     );
   }
@@ -1702,55 +1705,57 @@ class _SosHoldDialogState extends State<_SosHoldDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Send SOS to the group?'),
-    content: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Text(
-          'This alerts your active ride group. It does not call emergency services.',
-        ),
-        const SizedBox(height: 20),
-        Semantics(
-          button: true,
-          label: 'Hold for two seconds to send SOS',
-          child: Listener(
-            onPointerDown: (_) => _startHold(),
-            onPointerUp: (_) => _cancelHold(),
-            onPointerCancel: (_) => _cancelHold(),
-            child: Container(
-              key: const Key('holdSosButton'),
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 18),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.error,
-                borderRadius: BorderRadius.circular(RideGetherRadii.button),
-              ),
-              child: Text(
-                _progress == 0 ? 'Hold to send SOS' : 'Keep holding…',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.onError,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 18,
+  Widget build(BuildContext context) => ResponsiveDialogWidth(
+    child: AlertDialog(
+      title: const Text('Send SOS to the group?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text(
+            'This alerts your active ride group. It does not call emergency services.',
+          ),
+          const SizedBox(height: 20),
+          Semantics(
+            button: true,
+            label: 'Hold for two seconds to send SOS',
+            child: Listener(
+              onPointerDown: (_) => _startHold(),
+              onPointerUp: (_) => _cancelHold(),
+              onPointerCancel: (_) => _cancelHold(),
+              child: Container(
+                key: const Key('holdSosButton'),
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 18),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.error,
+                  borderRadius: BorderRadius.circular(RideGetherRadii.button),
+                ),
+                child: Text(
+                  _progress == 0 ? 'Hold to send SOS' : 'Keep holding…',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onError,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 18,
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-        const SizedBox(height: 8),
-        LinearProgressIndicator(
-          value: _progress,
-          color: RideGetherColors.dangerSolid,
+          const SizedBox(height: 8),
+          LinearProgressIndicator(
+            value: _progress,
+            color: RideGetherColors.dangerSolid,
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
         ),
       ],
     ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context, false),
-        child: const Text('Cancel'),
-      ),
-    ],
   );
 }
 
@@ -1778,68 +1783,70 @@ class _MessageComposerSheetState extends State<_MessageComposerSheet> {
   }
 
   @override
-  Widget build(BuildContext context) => SafeArea(
-    child: Padding(
-      padding: EdgeInsets.fromLTRB(
-        16,
-        0,
-        16,
-        16 + MediaQuery.viewInsetsOf(context).bottom,
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              'Message the group',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Only type while stopped, or let a passenger use the phone.',
-            ),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final preset in rideMessagePresets)
-                  ActionChip(
-                    key: Key('messagePreset_${preset.code}'),
-                    avatar: preset.isBreak
-                        ? const Icon(Icons.coffee, size: 18)
-                        : null,
-                    label: Text(preset.label),
-                    onPressed: () => Navigator.pop(
-                      context,
-                      _MessageSelection(presetCode: preset.code),
+  Widget build(BuildContext context) => ResponsiveDialogWidth(
+    child: SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          0,
+          16,
+          16 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Message the group',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Only type while stopped, or let a passenger use the phone.',
+              ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final preset in rideMessagePresets)
+                    ActionChip(
+                      key: Key('messagePreset_${preset.code}'),
+                      avatar: preset.isBreak
+                          ? const Icon(Icons.coffee, size: 18)
+                          : null,
+                      label: Text(preset.label),
+                      onPressed: () => Navigator.pop(
+                        context,
+                        _MessageSelection(presetCode: preset.code),
+                      ),
                     ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              key: const Key('customMessageField'),
-              controller: _controller,
-              maxLength: _customMessageMaxLength,
-              maxLines: 3,
-              textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(labelText: 'Custom message'),
-              onChanged: (_) => setState(() {}),
-            ),
-            BrandGradientButton(
-              key: const Key('sendCustomMessageButton'),
-              label: 'Send',
-              icon: Icons.send,
-              onPressed: _controller.text.trim().isEmpty
-                  ? null
-                  : () => Navigator.pop(
-                      context,
-                      _MessageSelection(text: _controller.text.trim()),
-                    ),
-            ),
-          ],
+                ],
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                key: const Key('customMessageField'),
+                controller: _controller,
+                maxLength: _customMessageMaxLength,
+                maxLines: 3,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(labelText: 'Custom message'),
+                onChanged: (_) => setState(() {}),
+              ),
+              BrandGradientButton(
+                key: const Key('sendCustomMessageButton'),
+                label: 'Send',
+                icon: Icons.send,
+                onPressed: _controller.text.trim().isEmpty
+                    ? null
+                    : () => Navigator.pop(
+                        context,
+                        _MessageSelection(text: _controller.text.trim()),
+                      ),
+              ),
+            ],
+          ),
         ),
       ),
     ),

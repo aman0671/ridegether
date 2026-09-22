@@ -10,6 +10,7 @@ import '../../group_riding/data/rider_avatar_repository.dart';
 import '../../ride_alerts/application/ride_alert_platform.dart';
 import '../../ride_alerts/infrastructure/android_ride_alert_platform.dart';
 import '../../../core/widgets/brand_danger_button.dart';
+import '../../../core/widgets/responsive_dialog_width.dart';
 import '../application/ride_session_controller.dart';
 import '../data/ride_api.dart';
 
@@ -65,21 +66,23 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
     );
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          leader ? 'End this ride for everyone?' : 'Leave this ride?',
+      builder: (context) => ResponsiveDialogWidth(
+        child: AlertDialog(
+          title: Text(
+            leader ? 'End this ride for everyone?' : 'Leave this ride?',
+          ),
+          content: const Text('Navigation will stop on this phone.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            BrandDangerButton(
+              label: leader ? 'End ride' : 'Leave ride',
+              onPressed: () => Navigator.pop(context, true),
+            ),
+          ],
         ),
-        content: const Text('Navigation will stop on this phone.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          BrandDangerButton(
-            label: leader ? 'End ride' : 'Leave ride',
-            onPressed: () => Navigator.pop(context, true),
-          ),
-        ],
       ),
     );
     _confirming = false;

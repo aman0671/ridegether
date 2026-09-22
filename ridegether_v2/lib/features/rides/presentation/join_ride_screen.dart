@@ -8,6 +8,7 @@ import '../../group_riding/data/rider_avatar_repository.dart';
 import '../../group_riding/presentation/avatar_picker_field.dart';
 import '../../../core/widgets/ambient_background.dart';
 import '../../../core/widgets/brand_gradient_button.dart';
+import '../../../core/theme/ride_gether_spacing.dart';
 import '../application/ride_session_controller.dart';
 
 class JoinRideScreen extends StatefulWidget {
@@ -85,50 +86,73 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
           builder: (context, _) {
             final state = widget.sessionController.state;
             final isLoading = state.status == RideSessionStatus.loading;
-            return Padding(
-              padding: const EdgeInsets.all(16),
-              child: ListView(
-                children: [
-                  TextField(
-                    key: const Key('joinCodeField'),
-                    controller: _codeController,
-                    decoration: const InputDecoration(labelText: 'Ride code'),
-                  ),
-                  TextField(
-                    key: const Key('joinDisplayNameField'),
-                    controller: _displayNameController,
-                    decoration: const InputDecoration(
-                      labelText: 'Display name',
-                    ),
-                  ),
-                  if (widget.avatarRepository != null) ...[
-                    const SizedBox(height: 16),
-                    AvatarPickerField(repository: widget.avatarRepository!),
-                    if (_avatarError != null)
-                      Text(
-                        _avatarError!,
-                        key: const Key('avatarUploadError'),
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
+            final isTablet = RideGetherSpacing.isTablet(context);
+
+            final avatarSection = widget.avatarRepository == null
+                ? null
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      AvatarPickerField(repository: widget.avatarRepository!),
+                      if (_avatarError != null)
+                        Text(
+                          _avatarError!,
+                          key: const Key('avatarUploadError'),
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
                         ),
-                      ),
-                  ],
-                  const SizedBox(height: 16),
-                  BrandGradientButton(
-                    label: 'Join',
-                    onPressed: isLoading ? null : _join,
-                  ),
-                  if (state.status == RideSessionStatus.error) ...[
-                    const SizedBox(height: 16),
-                    Text(
-                      state.errorMessage ?? '',
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                    ),
-                  ],
+                    ],
+                  );
+
+            final fields = Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  key: const Key('joinCodeField'),
+                  controller: _codeController,
+                  decoration: const InputDecoration(labelText: 'Ride code'),
+                ),
+                TextField(
+                  key: const Key('joinDisplayNameField'),
+                  controller: _displayNameController,
+                  decoration: const InputDecoration(labelText: 'Display name'),
+                ),
+                if (!isTablet && avatarSection != null) ...[
+                  const SizedBox(height: RideGetherSpacing.lg),
+                  avatarSection,
                 ],
-              ),
+                const SizedBox(height: RideGetherSpacing.lg),
+                BrandGradientButton(
+                  label: 'Join',
+                  onPressed: isLoading ? null : _join,
+                ),
+                if (state.status == RideSessionStatus.error) ...[
+                  const SizedBox(height: RideGetherSpacing.lg),
+                  Text(
+                    state.errorMessage ?? '',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
+              ],
+            );
+
+            final content = isTablet && avatarSection != null
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(flex: 2, child: fields),
+                      const SizedBox(width: RideGetherSpacing.xxl),
+                      SizedBox(width: 240, child: avatarSection),
+                    ],
+                  )
+                : fields;
+
+            return Padding(
+              padding: EdgeInsets.all(RideGetherSpacing.screenMargin(context)),
+              child: ListView(children: [content]),
             );
           },
         ),
