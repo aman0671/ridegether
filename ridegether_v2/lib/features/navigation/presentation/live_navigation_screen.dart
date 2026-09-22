@@ -34,6 +34,7 @@ import '../../ride_alerts/infrastructure/android_auto_ride_projection.dart';
 import '../../../core/theme/ride_gether_colors.dart';
 import '../../../core/theme/ride_gether_spacing.dart';
 import '../../../core/widgets/brand_danger_button.dart';
+import '../../../core/widgets/brand_gradient_button.dart';
 import '../../../core/widgets/brand_icon_chip.dart';
 
 typedef LiveChannelFactory = RealtimeRideChannel Function({
@@ -1723,7 +1724,7 @@ class _SosHoldDialogState extends State<_SosHoldDialog> {
               padding: const EdgeInsets.symmetric(vertical: 18),
               decoration: BoxDecoration(
                 color: Theme.of(context).colorScheme.error,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(RideGetherRadii.button),
               ),
               child: Text(
                 _progress == 0 ? 'Hold to send SOS' : 'Keep holding…',
@@ -1738,7 +1739,10 @@ class _SosHoldDialogState extends State<_SosHoldDialog> {
           ),
         ),
         const SizedBox(height: 8),
-        LinearProgressIndicator(value: _progress),
+        LinearProgressIndicator(
+          value: _progress,
+          color: RideGetherColors.dangerSolid,
+        ),
       ],
     ),
     actions: [
@@ -1821,22 +1825,19 @@ class _MessageComposerSheetState extends State<_MessageComposerSheet> {
               maxLength: _customMessageMaxLength,
               maxLines: 3,
               textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(
-                labelText: 'Custom message',
-                border: OutlineInputBorder(),
-              ),
+              decoration: const InputDecoration(labelText: 'Custom message'),
               onChanged: (_) => setState(() {}),
             ),
-            FilledButton.icon(
+            BrandGradientButton(
               key: const Key('sendCustomMessageButton'),
+              label: 'Send',
+              icon: Icons.send,
               onPressed: _controller.text.trim().isEmpty
                   ? null
                   : () => Navigator.pop(
                       context,
                       _MessageSelection(text: _controller.text.trim()),
                     ),
-              icon: const Icon(Icons.send),
-              label: const Text('Send'),
             ),
           ],
         ),

@@ -9,6 +9,7 @@ import '../../navigation/presentation/live_navigation_screen.dart';
 import '../../group_riding/data/rider_avatar_repository.dart';
 import '../../ride_alerts/application/ride_alert_platform.dart';
 import '../../ride_alerts/infrastructure/android_ride_alert_platform.dart';
+import '../../../core/widgets/brand_danger_button.dart';
 import '../application/ride_session_controller.dart';
 import '../data/ride_api.dart';
 
@@ -74,9 +75,9 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
             onPressed: () => Navigator.pop(context, false),
             child: const Text('Cancel'),
           ),
-          TextButton(
+          BrandDangerButton(
+            label: leader ? 'End ride' : 'Leave ride',
             onPressed: () => Navigator.pop(context, true),
-            child: Text(leader ? 'End ride' : 'Leave ride'),
           ),
         ],
       ),
@@ -178,11 +179,11 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
                 snapshots: state.locations,
                 events: state.events,
                 terminalRideExitRequested: _terminalExitRequested,
-                rideActions: TextButton(
+                rideActions: BrandDangerButton(
+                  label: leader ? 'End ride' : 'Leave ride',
                   onPressed: state.status == RideSessionStatus.loading
                       ? null
                       : _exit,
-                  child: Text(leader ? 'End ride' : 'Leave ride'),
                 ),
               ),
             ),
