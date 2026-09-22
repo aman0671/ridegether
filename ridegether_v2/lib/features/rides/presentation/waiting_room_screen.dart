@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/theme/ride_gether_colors.dart';
@@ -44,6 +45,21 @@ class _WaitingRoomScreenState extends State<WaitingRoomScreen> {
     });
   }
 
+  Future<void> _copyJoinCode(String code) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: code));
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Join code copied')));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Could not copy ride code')));
+    }
+  }
+
   @override
   void dispose() {
     _poll?.cancel();
@@ -77,6 +93,7 @@ class _WaitingRoomScreenState extends State<WaitingRoomScreen> {
           final isLeader = state.members.any(
             (m) => m.id == state.myMemberId && m.isLeader,
           );
+          final canChooseAnotherRoute = ride.isWaiting && isLeader;
           final route = state.activeRoute;
           final textTheme = Theme.of(context).textTheme;
           return ListView(
@@ -93,9 +110,21 @@ class _WaitingRoomScreenState extends State<WaitingRoomScreen> {
                         style: textTheme.titleMedium,
                       ),
                       const SizedBox(height: RideGetherSpacing.sm),
-                      SelectableText(
-                        'Share code: ${ride.code}',
-                        style: textTheme.bodySmall,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: SelectableText(
+                              'Share code: ${ride.code}',
+                              style: textTheme.bodySmall,
+                            ),
+                          ),
+                          IconButton(
+                            key: const Key('copyJoinCodeButton'),
+                            onPressed: () => _copyJoinCode(ride.code),
+                            tooltip: 'Copy code',
+                            icon: const Icon(Icons.copy_rounded),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: RideGetherSpacing.sm),
                       if (route != null)
@@ -149,12 +178,28 @@ class _WaitingRoomScreenState extends State<WaitingRoomScreen> {
                 const SizedBox(height: RideGetherSpacing.md),
               ],
               if (isLeader)
-                BrandGradientButton(
-                  label: 'Start Ride',
-                  onPressed:
-                      state.status == RideSessionStatus.loading || route == null
-                      ? null
-                      : widget.sessionController.startRide,
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (canChooseAnotherRoute) ...[
+                      OutlinedButton.icon(
+                        key: const Key('chooseAnotherRouteButton'),
+                        onPressed: () => context.go('/ride/${ride.id}/routes'),
+                        icon: const Icon(Icons.alt_route_rounded),
+                        label: const Text('Choose another route'),
+                      ),
+                      const SizedBox(height: RideGetherSpacing.md),
+                    ],
+                    BrandGradientButton(
+                      label: 'Start Ride',
+                      onPressed:
+                          !ride.isWaiting ||
+                              state.status == RideSessionStatus.loading ||
+                              route == null
+                          ? null
+                          : widget.sessionController.startRide,
+                    ),
+                  ],
                 )
               else
                 const Center(

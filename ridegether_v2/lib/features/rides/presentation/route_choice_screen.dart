@@ -91,8 +91,22 @@ class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final ride = widget.sessionController.state.ride;
+    final canReturnToWaiting =
+        ride?.isWaiting == true &&
+        widget.sessionController.state.activeRoute != null;
     return Scaffold(
-      appBar: AppBar(title: const Text('Choose a route')),
+      appBar: AppBar(
+        leading: canReturnToWaiting
+            ? IconButton(
+                key: const Key('returnToWaitingRoomButton'),
+                onPressed: () => context.go('/ride/${ride!.id}/waiting'),
+                tooltip: 'Return to Waiting Room',
+                icon: const Icon(Icons.arrow_back_rounded),
+              )
+            : null,
+        title: const Text('Choose a route'),
+      ),
       body: Column(
         children: [
           SafeArea(

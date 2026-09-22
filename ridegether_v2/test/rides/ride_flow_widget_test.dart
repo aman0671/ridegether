@@ -79,6 +79,10 @@ void main() {
 
       expect(find.text('Waiting Room'), findsNothing);
       expect(
+        find.byKey(const Key('chooseAnotherRouteButton')),
+        findsNothing,
+      );
+      expect(
         find.text('No route is available for this ride yet.'),
         findsOneWidget,
       );

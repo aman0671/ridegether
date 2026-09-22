@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:ridegether_v2/app.dart';
@@ -43,6 +44,70 @@ class ChangingStateClient implements RideApiClient {
     'members': [f.memberJson],
     'myMemberId': 'member-2',
   };
+}
+
+class WaitingRoomClient implements RideApiClient {
+  WaitingRoomClient({
+    required this.status,
+    required this.myMemberId,
+    required this.members,
+    this.activeRoute = f.canonicalRouteJson,
+  });
+
+  final String status;
+  final String myMemberId;
+  final List<Map<String, dynamic>> members;
+  final Map<String, dynamic>? activeRoute;
+  final calls = <Map<String, dynamic>>[];
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
+    calls.add(body);
+    switch (body['action']) {
+      case 'join':
+      case 'state':
+        return {
+          'ride': {...f.rideJson, 'status': status},
+          'activeRoute': activeRoute,
+          'members': members,
+          'myMemberId': myMemberId,
+        };
+      case 'route_options':
+        return {'candidates': <Map<String, dynamic>>[]};
+    }
+    throw StateError('Unexpected action: ${body['action']}');
+  }
+}
+
+const waitingMemberJson = {
+  'id': 'member-2',
+  'rideId': 'ride-1',
+  'userId': 'rider-2',
+  'displayName': 'Aman Kumar',
+  'role': 'member',
+  'joinedAt': '2026-09-13T10:01:00.000Z',
+  'avatarPath': null,
+};
+
+Future<AppRouter> openWaitingRoom(
+  WidgetTester tester,
+  WaitingRoomClient client,
+) async {
+  final appRouter = AppRouter(RideApi(client));
+  await appRouter.sessionController.join('ABCD-1234', 'Rider');
+  appRouter.router.go('/ride/ride-1/waiting');
+  await tester.pumpWidget(RideGetherApp(router: appRouter.router));
+  await tester.pumpAndSettle();
+  return appRouter;
+}
+
+Future<void> disposeWaitingRoom(
+  WidgetTester tester,
+  AppRouter appRouter,
+) async {
+  await tester.pumpWidget(const SizedBox());
+  appRouter.router.dispose();
+  appRouter.sessionController.dispose();
 }
 
 class AvatarFlowClient implements RideApiClient {
@@ -483,6 +548,194 @@ void main() {
     ]);
     expect(controller.state.ride?.travelMode, 'DRIVE');
     expect(find.text('8 min  •  1.2 km'), findsOneWidget);
+  });
+
+  testWidgets('waiting leader sees every rider and Waiting Room actions', (
+    tester,
+  ) async {
+    final client = WaitingRoomClient(
+      status: 'waiting',
+      myMemberId: 'member-1',
+      members: [f.memberJson, waitingMemberJson],
+    );
+    final appRouter = await openWaitingRoom(tester, client);
+
+    final riderTiles = tester.widgetList<ListTile>(find.byType(ListTile)).toList();
+    expect(
+      riderTiles.map((tile) => (tile.title! as Text).data),
+      ['Leader', 'Aman Kumar'],
+    );
+    for (final tile in riderTiles) {
+      expect(tile.subtitle, isNull);
+    }
+    expect(
+      find.byKey(const Key('chooseAnotherRouteButton')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('copyJoinCodeButton')), findsOneWidget);
+
+    await disposeWaitingRoom(tester, appRouter);
+  });
+
+  testWidgets('waiting member can copy code but cannot choose another route', (
+    tester,
+  ) async {
+    final client = WaitingRoomClient(
+      status: 'waiting',
+      myMemberId: 'member-2',
+      members: [f.memberJson, waitingMemberJson],
+    );
+    final appRouter = await openWaitingRoom(tester, client);
+
+    expect(
+      find.byKey(const Key('chooseAnotherRouteButton')),
+      findsNothing,
+    );
+    expect(find.byKey(const Key('copyJoinCodeButton')), findsOneWidget);
+
+    await disposeWaitingRoom(tester, appRouter);
+  });
+
+  testWidgets('active rides never expose choose another route', (tester) async {
+    final client = WaitingRoomClient(
+      status: 'active',
+      myMemberId: 'member-1',
+      members: [f.memberJson, waitingMemberJson],
+    );
+    final appRouter = await openWaitingRoom(tester, client);
+
+    expect(
+      find.byKey(const Key('chooseAnotherRouteButton')),
+      findsNothing,
+    );
+
+    await disposeWaitingRoom(tester, appRouter);
+  });
+
+  testWidgets('leader returns from route review without replacing the route', (
+    tester,
+  ) async {
+    final client = WaitingRoomClient(
+      status: 'waiting',
+      myMemberId: 'member-1',
+      members: [f.memberJson, waitingMemberJson],
+    );
+    final appRouter = await openWaitingRoom(tester, client);
+
+    await tester.tap(find.byKey(const Key('chooseAnotherRouteButton')));
+    await tester.pumpAndSettle();
+    expect(
+      appRouter.router.routeInformationProvider.value.uri.path,
+      '/ride/ride-1/routes',
+    );
+    expect(find.byKey(const Key('returnToWaitingRoomButton')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('returnToWaitingRoomButton')));
+    await tester.pumpAndSettle();
+    expect(
+      appRouter.router.routeInformationProvider.value.uri.path,
+      '/ride/ride-1/waiting',
+    );
+    expect(appRouter.sessionController.state.activeRoute?.version, 1);
+    expect(
+      client.calls.map((call) => call['action']),
+      ['join', 'route_options'],
+    );
+
+    await disposeWaitingRoom(tester, appRouter);
+  });
+
+  testWidgets('first route selection has no return-to-waiting action', (
+    tester,
+  ) async {
+    final client = WaitingRoomClient(
+      status: 'waiting',
+      myMemberId: 'member-1',
+      members: [f.memberJson],
+      activeRoute: null,
+    );
+    final api = RideApi(client);
+    final controller = RideSessionController(api);
+    await controller.join('ABCD-1234', 'Leader');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RouteChoiceScreen(
+          rideApi: api,
+          sessionController: controller,
+          routeMapBuilder: (_, _, _) => const SizedBox(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('returnToWaitingRoomButton')), findsNothing);
+    controller.dispose();
+  });
+
+  testWidgets('copy code writes the exact code and confirms success', (
+    tester,
+  ) async {
+    String? copiedText;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copiedText = (call.arguments as Map<Object?, Object?>)['text'] as String;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    final client = WaitingRoomClient(
+      status: 'waiting',
+      myMemberId: 'member-2',
+      members: [f.memberJson, waitingMemberJson],
+    );
+    final appRouter = await openWaitingRoom(tester, client);
+
+    await tester.tap(find.byKey(const Key('copyJoinCodeButton')));
+    await tester.pump();
+
+    expect(copiedText, 'ABCD-1234');
+    expect(find.text('Join code copied'), findsOneWidget);
+    await disposeWaitingRoom(tester, appRouter);
+  });
+
+  testWidgets('clipboard failure keeps the Waiting Room usable', (tester) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          throw PlatformException(code: 'clipboard_unavailable');
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    final client = WaitingRoomClient(
+      status: 'waiting',
+      myMemberId: 'member-2',
+      members: [f.memberJson, waitingMemberJson],
+    );
+    final appRouter = await openWaitingRoom(tester, client);
+
+    await tester.tap(find.byKey(const Key('copyJoinCodeButton')));
+    await tester.pump();
+
+    expect(find.text('Could not copy ride code'), findsOneWidget);
+    expect(find.text('Share code: ABCD-1234'), findsOneWidget);
+    await disposeWaitingRoom(tester, appRouter);
   });
 
   testWidgets('upload failure navigates, stays visible, and is not reused', (
