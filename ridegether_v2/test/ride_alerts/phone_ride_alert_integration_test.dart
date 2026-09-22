@@ -10,6 +10,7 @@ import 'package:ridegether_v2/features/group_riding/domain/live_rider_state.dart
 import 'package:ridegether_v2/features/navigation/application/location_permission_service.dart';
 import 'package:ridegether_v2/features/navigation/application/navigation_service.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_location.dart';
+import 'package:ridegether_v2/features/navigation/domain/navigation_gps_health.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_status.dart';
 import 'package:ridegether_v2/features/navigation/presentation/live_navigation_screen.dart';
 import 'package:ridegether_v2/features/ride_alerts/application/ride_alert_platform.dart';
@@ -189,15 +190,24 @@ class _Client implements RideApiClient {
   }
 }
 
-class _NavService implements NavigationService, NavigationAudioController {
+class _NavService
+    implements
+        NavigationService,
+        NavigationAudioController,
+        NavigationGpsHealthSource {
   final locations = StreamController<NavigationLocation>.broadcast();
   final statuses = StreamController<NavigationStatus>.broadcast();
+  final gps = StreamController<NavigationGpsHealth>.broadcast();
   final mutedValues = <bool>[];
 
   @override
   Stream<NavigationLocation> get snappedLocations => locations.stream;
   @override
   Stream<NavigationStatus> get status => statuses.stream;
+  @override
+  Stream<NavigationGpsHealth> get gpsHealth => gps.stream;
+  @override
+  String? get gpsHealthDiagnostic => null;
   @override
   Future<void> initialize() async {}
   @override
@@ -217,6 +227,7 @@ class _NavService implements NavigationService, NavigationAudioController {
   Future<void> dispose() async {
     await locations.close();
     await statuses.close();
+    await gps.close();
   }
 }
 
@@ -313,6 +324,7 @@ Widget _harness({
     navigationService: navigation,
     permissionService: LocationPermissionService(_GrantedPermissions()),
     navigationHostBuilder: (_, _) => const SizedBox(),
+    locationServiceEnabledCheck: () async => true,
     groupControllerFactory:
         ({
           required myMemberId,
@@ -421,12 +433,13 @@ void main() {
       final client = _Client();
       final platform = _FakePlatform();
       final channel = _FakeChannel();
+      final navigation = _NavService();
       await tester.pumpWidget(
         _harness(
           client: client,
           platform: platform,
           channel: channel,
-          navigation: _NavService(),
+          navigation: navigation,
         ),
       );
       await tester.pump();
@@ -437,6 +450,8 @@ void main() {
       channel.eventsController.add(
         RideEvent.fromJson(_messageJson('m2', sender: 'me')),
       );
+      navigation.gps.add(NavigationGpsHealth.lost);
+      navigation.gps.add(NavigationGpsHealth.available);
       await _pumpUntil(tester, () => platform.played.isNotEmpty);
 
       expect(platform.played, ['m1']);
@@ -451,12 +466,13 @@ void main() {
       final client = _Client();
       final platform = _FakePlatform();
       final channel = _FakeChannel();
+      final navigation = _NavService();
       await tester.pumpWidget(
         _harness(
           client: client,
           platform: platform,
           channel: channel,
-          navigation: _NavService(),
+          navigation: navigation,
         ),
       );
       await tester.pump();
@@ -467,6 +483,11 @@ void main() {
       await _pumpUntil(tester, () => platform.activeSosIds.isNotEmpty);
 
       expect(find.textContaining('SOS from Aman Kumar'), findsOneWidget);
+      expect(platform.activeSosIds, contains('sos-1'));
+
+      navigation.gps.add(NavigationGpsHealth.lost);
+      navigation.gps.add(NavigationGpsHealth.available);
+      await tester.pump();
       expect(platform.activeSosIds, contains('sos-1'));
 
       await _finish(tester);

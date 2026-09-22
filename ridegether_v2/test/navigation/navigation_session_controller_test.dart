@@ -5,6 +5,7 @@ import 'package:ridegether_v2/features/navigation/application/location_permissio
 import 'package:ridegether_v2/features/navigation/application/navigation_service.dart';
 import 'package:ridegether_v2/features/navigation/application/navigation_session_controller.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_location.dart';
+import 'package:ridegether_v2/features/navigation/domain/navigation_gps_health.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_status.dart';
 import 'package:ridegether_v2/features/rides/domain/canonical_route.dart';
 
@@ -77,6 +78,22 @@ class _AudioNavigationService extends _FakeNavigationService
       throw StateError('audio failed');
     }
     if (audioGates.isNotEmpty) await audioGates.removeAt(0).future;
+  }
+}
+
+class _GpsNavigationService extends _FakeNavigationService
+    implements NavigationGpsHealthSource {
+  final gps = StreamController<NavigationGpsHealth>.broadcast();
+  @override
+  String? gpsHealthDiagnostic;
+
+  @override
+  Stream<NavigationGpsHealth> get gpsHealth => gps.stream;
+
+  @override
+  Future<void> dispose() async {
+    await gps.close();
+    await super.dispose();
   }
 }
 
@@ -387,5 +404,111 @@ void main() {
     await expectLater(audioController.setAudioMuted(true), throwsStateError);
     expect(audioController.desiredAudioMuted, isFalse);
     await audioController.dispose();
+  });
+
+  test('reports GPS loss and recovers on a valid snapped location', () async {
+    final gpsService = _GpsNavigationService();
+    final gpsController = NavigationSessionController(
+      navigationService: gpsService,
+      permissionService: LocationPermissionService(_GrantedPermissions()),
+      route: route,
+    );
+    final health = <NavigationGpsHealth>[];
+    final subscription = gpsController.gpsHealth.listen(health.add);
+    final start = gpsController.start();
+    await settle();
+    gpsService.locations.add(
+      const NavigationLocation(latitude: 0, longitude: 0.001),
+    );
+    await start;
+
+    gpsService.gps.add(NavigationGpsHealth.lost);
+    await settle();
+    expect(gpsController.currentGpsHealth, NavigationGpsHealth.lost);
+
+    gpsService.locations.add(
+      const NavigationLocation(latitude: 0, longitude: 0.002),
+    );
+    await settle();
+    expect(gpsController.currentGpsHealth, NavigationGpsHealth.available);
+    expect(health, containsAllInOrder([
+      NavigationGpsHealth.available,
+      NavigationGpsHealth.lost,
+      NavigationGpsHealth.available,
+    ]));
+
+    await subscription.cancel();
+    await gpsController.dispose();
+  });
+
+  test('deduplicates GPS events without restarting guidance', () async {
+    final gpsService = _GpsNavigationService();
+    final gpsController = NavigationSessionController(
+      navigationService: gpsService,
+      permissionService: LocationPermissionService(_GrantedPermissions()),
+      route: route,
+    );
+    final health = <NavigationGpsHealth>[];
+    final subscription = gpsController.gpsHealth.listen(health.add);
+    final start = gpsController.start();
+    await settle();
+    gpsService.locations.add(
+      const NavigationLocation(latitude: 0, longitude: 0.001),
+    );
+    await start;
+
+    gpsService.gps
+      ..add(NavigationGpsHealth.lost)
+      ..add(NavigationGpsHealth.lost);
+    await settle();
+
+    expect(
+      health.where((value) => value == NavigationGpsHealth.lost),
+      hasLength(1),
+    );
+    expect(gpsService.calls.where((call) => call == 'start'), hasLength(1));
+    await subscription.cancel();
+    await gpsController.dispose();
+  });
+
+  test('exposes GPS listener diagnostics without failing guidance', () async {
+    final gpsService = _GpsNavigationService()
+      ..gpsHealthDiagnostic = 'listener unavailable';
+    final gpsController = NavigationSessionController(
+      navigationService: gpsService,
+      permissionService: LocationPermissionService(_GrantedPermissions()),
+      route: route,
+    );
+    final start = gpsController.start();
+    await settle();
+    gpsService.locations.add(
+      const NavigationLocation(latitude: 0, longitude: 0.001),
+    );
+    await start;
+
+    expect(gpsController.currentStatus, NavigationStatus.onRoute);
+    expect(gpsController.gpsHealthDiagnostic, 'listener unavailable');
+    await gpsController.dispose();
+  });
+
+  test('ignores late GPS events after disposal', () async {
+    final gpsService = _GpsNavigationService();
+    final gpsController = NavigationSessionController(
+      navigationService: gpsService,
+      permissionService: LocationPermissionService(_GrantedPermissions()),
+      route: route,
+    );
+    final start = gpsController.start();
+    await settle();
+    gpsService.locations.add(
+      const NavigationLocation(latitude: 0, longitude: 0.001),
+    );
+    await start;
+    await gpsController.dispose();
+
+    expect(
+      () => gpsService.gps.add(NavigationGpsHealth.lost),
+      throwsStateError,
+    );
   });
 }

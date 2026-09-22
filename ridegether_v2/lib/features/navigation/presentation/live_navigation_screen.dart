@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:google_navigation_flutter/google_navigation_flutter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -19,6 +20,7 @@ import '../application/navigation_service.dart';
 import '../application/navigation_session_controller.dart';
 import '../application/location_permission_service.dart';
 import '../domain/navigation_status.dart';
+import '../domain/navigation_gps_health.dart';
 import '../domain/navigation_progress_sample.dart';
 import '../infrastructure/google_navigation_host.dart';
 import '../infrastructure/google_navigation_service.dart';
@@ -75,6 +77,8 @@ const _customMessageMaxLength = 120;
 typedef LiveAuthStateStreamFactory = Stream<AuthState> Function();
 
 typedef LiveAvatarSessionCacheClearer = void Function();
+typedef LocationServiceEnabledCheck = Future<bool> Function();
+typedef OpenLocationSettings = Future<bool> Function();
 
 class LiveNavigationScreen extends StatefulWidget {
   const LiveNavigationScreen({
@@ -103,6 +107,8 @@ class LiveNavigationScreen extends StatefulWidget {
     this.groupControllerFactory,
     this.overlayFactory,
     this.navigationHostBuilder,
+    this.locationServiceEnabledCheck,
+    this.openLocationSettings,
     this.terminalRideExitRequested = false,
   });
   final CanonicalRoute route;
@@ -129,6 +135,8 @@ class LiveNavigationScreen extends StatefulWidget {
   final LiveGroupControllerFactory? groupControllerFactory;
   final LiveOverlayFactory? overlayFactory;
   final NavigationHostBuilder? navigationHostBuilder;
+  final LocationServiceEnabledCheck? locationServiceEnabledCheck;
+  final OpenLocationSettings? openLocationSettings;
   final bool terminalRideExitRequested;
   @override
   State<LiveNavigationScreen> createState() => _LiveNavigationScreenState();
@@ -138,6 +146,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   NavigationSessionController? _controller;
   StreamSubscription<NavigationStatus>? _subscription;
   StreamSubscription<NavigationProgressSample>? _progressSubscription;
+  StreamSubscription<NavigationGpsHealth>? _gpsHealthSubscription;
   RealtimeRideChannel? _channel;
   LiveStatePublisher? _publisher;
   GroupRideController? _groupController;
@@ -181,6 +190,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   bool _authRecoveryPending = false;
   bool _navigationAudioMuted = true;
   bool _requestedNavigationAudioMuted = true;
+  NavigationGpsHealth _gpsHealth = NavigationGpsHealth.unknown;
+  bool _locationServiceOff = false;
   bool _safetyNoticeShown = false;
   int _authGeneration = 0;
   StreamSubscription<AuthState>? _authSubscription;
@@ -249,6 +260,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     }
     await _subscription?.cancel();
     await _progressSubscription?.cancel();
+    await _gpsHealthSubscription?.cancel();
+    _gpsHealthSubscription = null;
     _progressSubscription = null;
     _latestProgressSample = null;
     await _controller?.dispose();
@@ -259,6 +272,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       _errorCode = null;
       _diagnostics = null;
       _status = NavigationStatus.requestingPermission;
+      _gpsHealth = NavigationGpsHealth.unknown;
+      _locationServiceOff = false;
     });
     final controller = NavigationSessionController(
       navigationService: widget.navigationService ?? GoogleNavigationService(),
@@ -273,6 +288,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _subscription = controller.statuses.listen((status) {
       if (mounted) setState(() => _status = status);
     });
+    _gpsHealth = controller.currentGpsHealth;
+    _gpsHealthSubscription = controller.gpsHealth.listen(_handleGpsHealth);
     _progressSubscription = controller.progressSamples.listen((sample) {
       _latestProgressSample = sample;
       final values = _authoritativeValues;
@@ -1096,6 +1113,32 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     }
   }
 
+  Future<void> _handleGpsHealth(NavigationGpsHealth health) async {
+    if (_disposed || !mounted) return;
+    setState(() {
+      _gpsHealth = health;
+      if (health != NavigationGpsHealth.lost) _locationServiceOff = false;
+    });
+    if (health != NavigationGpsHealth.lost) return;
+
+    bool enabled;
+    try {
+      enabled = await (widget.locationServiceEnabledCheck ??
+          Geolocator.isLocationServiceEnabled)();
+    } catch (error) {
+      debugPrint('Location service status check failed: $error');
+      return;
+    }
+    if (_disposed || !mounted || _gpsHealth != NavigationGpsHealth.lost) {
+      return;
+    }
+    setState(() => _locationServiceOff = !enabled);
+  }
+
+  Future<void> _openLocationSettings() async {
+    await (widget.openLocationSettings ?? Geolocator.openLocationSettings)();
+  }
+
   RideEvent? get _latestMessage {
     final messages =
         _eventsById.values.where((event) => event.isGroupMessage).toList()
@@ -1314,6 +1357,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     await _stopGroupLifecycle(terminal: _terminalTeardownRequested);
     await _subscription?.cancel();
     await _progressSubscription?.cancel();
+    await _gpsHealthSubscription?.cancel();
     try {
       await _controller?.dispose();
     } catch (error) {
@@ -1449,6 +1493,40 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         NavigationStatus.onRoute => null,
       };
 
+  Widget _buildGpsHealthBanner() {
+    final lost = _gpsHealth == NavigationGpsHealth.lost;
+    return Material(
+      key: const Key('gpsHealthBanner'),
+      color: lost
+          ? Theme.of(context).colorScheme.errorContainer
+          : Theme.of(context).colorScheme.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(12),
+      elevation: 2,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            Icon(lost ? Icons.gps_off : Icons.gps_not_fixed, size: 20),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                lost
+                    ? 'GPS signal lost. Navigation will resume when the signal returns.'
+                    : 'Searching for GPS…',
+              ),
+            ),
+            if (lost && _locationServiceOff)
+              TextButton(
+                key: const Key('openLocationSettingsButton'),
+                onPressed: _openLocationSettings,
+                child: const Text('Open location settings'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final needsRetry =
@@ -1486,20 +1564,29 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                         )
                   else
                     const Center(child: Icon(Icons.navigation, size: 64)),
-                  if (openSos != null)
+                  if (_gpsHealth != NavigationGpsHealth.available ||
+                      openSos != null ||
+                      (latestMessage != null &&
+                          latestMessage.id != _dismissedMessageId))
                     Positioned(
                       top: 12,
                       left: 12,
                       right: 12,
-                      child: _buildSosBanner(openSos),
-                    )
-                  else if (latestMessage != null &&
-                      latestMessage.id != _dismissedMessageId)
-                    Positioned(
-                      top: 12,
-                      left: 12,
-                      right: 12,
-                      child: _buildMessageBanner(latestMessage),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_gpsHealth != NavigationGpsHealth.available)
+                            _buildGpsHealthBanner(),
+                          if (_gpsHealth != NavigationGpsHealth.available &&
+                              (openSos != null || latestMessage != null))
+                            const SizedBox(height: 8),
+                          if (openSos != null)
+                            _buildSosBanner(openSos)
+                          else if (latestMessage != null &&
+                              latestMessage.id != _dismissedMessageId)
+                            _buildMessageBanner(latestMessage),
+                        ],
+                      ),
                     ),
                   if (_message != null)
                     Align(

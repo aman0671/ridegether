@@ -7,6 +7,7 @@ import 'package:google_navigation_flutter/google_navigation_flutter.dart'
 
 import '../application/navigation_service.dart';
 import '../domain/navigation_location.dart';
+import '../domain/navigation_gps_health.dart';
 import '../domain/navigation_status.dart';
 import 'navigation_crash_diagnostics.dart';
 import '../../rides/domain/canonical_route.dart';
@@ -40,15 +41,21 @@ google.NavigationTravelMode googleNavigationTravelModeFor(String travelMode) =>
     : google.NavigationTravelMode.driving;
 
 class GoogleNavigationService
-    implements NavigationService, NavigationAudioController {
+    implements
+        NavigationService,
+        NavigationAudioController,
+        NavigationGpsHealthSource {
   static const _diagnosticsChannel = MethodChannel(
     'app.ridegether.mobile/navigation_diagnostics',
   );
 
   final _locations = StreamController<NavigationLocation>.broadcast();
   final _statuses = StreamController<NavigationStatus>.broadcast();
+  final _gpsHealth = StreamController<NavigationGpsHealth>.broadcast();
   StreamSubscription<google.RoadSnappedLocationUpdatedEvent>? _locationListener;
   StreamSubscription<google.OnArrivalEvent>? _arrivalListener;
+  StreamSubscription<google.GpsAvailabilityChangeEvent>? _gpsListener;
+  String? _gpsHealthDiagnostic;
   bool _initialized = false;
   bool _disposed = false;
   bool _rejoining = false;
@@ -58,6 +65,10 @@ class GoogleNavigationService
   Stream<NavigationLocation> get snappedLocations => _locations.stream;
   @override
   Stream<NavigationStatus> get status => _statuses.stream;
+  @override
+  Stream<NavigationGpsHealth> get gpsHealth => _gpsHealth.stream;
+  @override
+  String? get gpsHealthDiagnostic => _gpsHealthDiagnostic;
 
   @override
   Future<void> initialize() async {
@@ -83,6 +94,24 @@ class GoogleNavigationService
     _arrivalListener = google.GoogleMapsNavigator.setOnArrivalListener((event) {
       if (!_disposed && !_rejoining) _statuses.add(NavigationStatus.arrived);
     });
+    try {
+      _gpsListener =
+          await google.GoogleMapsNavigator.setOnGpsAvailabilityChangeListener((
+            event,
+          ) {
+            if (_disposed) return;
+            final health = event.isGpsLost
+                ? NavigationGpsHealth.lost
+                : event.isGpsValidForNavigation
+                ? NavigationGpsHealth.available
+                : NavigationGpsHealth.unknown;
+            _gpsHealth.add(health);
+          });
+    } catch (error) {
+      _gpsHealthDiagnostic =
+          'GPS availability listener registration failed: '
+          '${error.runtimeType}: $error';
+    }
   }
 
   Future<void> _initializePluginNavigation() async {
@@ -382,9 +411,11 @@ class GoogleNavigationService
     _disposed = true;
     await _locationListener?.cancel();
     await _arrivalListener?.cancel();
+    await _gpsListener?.cancel();
     if (_initialized) await google.GoogleMapsNavigator.cleanup();
     await _locations.close();
     await _statuses.close();
+    await _gpsHealth.close();
   }
 }
 

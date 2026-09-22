@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:ridegether_v2/features/navigation/application/location_permission_service.dart';
 import 'package:ridegether_v2/features/navigation/application/navigation_service.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_location.dart';
+import 'package:ridegether_v2/features/navigation/domain/navigation_gps_health.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_progress_sample.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_status.dart';
 import 'package:ridegether_v2/features/navigation/presentation/live_navigation_screen.dart';
@@ -270,9 +271,16 @@ Future<void> _pumpUntil(WidgetTester tester, bool Function() condition) async {
 }
 
 class _ActiveNavigationService
-    implements NavigationService, NavigationAudioController {
+    implements
+        NavigationService,
+        NavigationAudioController,
+        NavigationGpsHealthSource {
+  _ActiveNavigationService({this.autoEmitLocation = true});
+
+  final bool autoEmitLocation;
   final locations = StreamController<NavigationLocation>.broadcast();
   final statuses = StreamController<NavigationStatus>.broadcast();
+  final gps = StreamController<NavigationGpsHealth>.broadcast();
   final mutedValues = <bool>[];
 
   @override
@@ -282,8 +290,14 @@ class _ActiveNavigationService
   Stream<NavigationStatus> get status => statuses.stream;
 
   @override
+  Stream<NavigationGpsHealth> get gpsHealth => gps.stream;
+
+  @override
+  String? get gpsHealthDiagnostic => null;
+
+  @override
   Future<void> initialize() async {
-    scheduleMicrotask(() => emitLocation());
+    if (autoEmitLocation) scheduleMicrotask(() => emitLocation());
   }
 
   void emitLocation() => locations.add(
@@ -316,6 +330,7 @@ class _ActiveNavigationService
   Future<void> dispose() async {
     await locations.close();
     await statuses.close();
+    await gps.close();
   }
 }
 
@@ -482,6 +497,57 @@ void main() {
     await tester.pumpAndSettle();
     expect(navigation.mutedValues, [true, false, true]);
     expect(find.byIcon(Icons.volume_off), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('shows GPS search, loss, settings, and automatic recovery', (
+    tester,
+  ) async {
+    final navigation = _ActiveNavigationService(autoEmitLocation: false);
+    var openedSettings = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LiveNavigationScreen(
+          route: _route,
+          navigationService: navigation,
+          permissionService: LocationPermissionService(_GrantedPermissions()),
+          navigationHostBuilder: (_, _) => const SizedBox(),
+          locationServiceEnabledCheck: () async => false,
+          openLocationSettings: () async {
+            openedSettings = true;
+            return true;
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const Key('gpsHealthBanner')), findsOneWidget);
+    expect(find.text('Searching for GPS…'), findsOneWidget);
+
+    navigation.emitLocation();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('gpsHealthBanner')), findsNothing);
+
+    navigation.gps.add(NavigationGpsHealth.lost);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('gpsHealthBanner')), findsOneWidget);
+    expect(find.textContaining('GPS signal lost'), findsOneWidget);
+    expect(find.byKey(const Key('sosButton')), findsOneWidget);
+    expect(find.byKey(const Key('navigationAudioButton')), findsOneWidget);
+    expect(find.byKey(const Key('openLocationSettingsButton')), findsOneWidget);
+
+    final settingsButton = tester.widget<TextButton>(
+      find.byKey(const Key('openLocationSettingsButton')),
+    );
+    settingsButton.onPressed!();
+    await tester.pump();
+    expect(openedSettings, isTrue);
+
+    navigation.gps.add(NavigationGpsHealth.available);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('gpsHealthBanner')), findsNothing);
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump();

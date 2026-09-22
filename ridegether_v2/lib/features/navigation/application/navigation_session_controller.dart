@@ -5,6 +5,7 @@ import 'package:ridegether_v2/features/navigation/application/navigation_service
 import 'package:ridegether_v2/features/navigation/application/rejoin_planner.dart';
 import 'package:ridegether_v2/features/navigation/application/route_geometry.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_location.dart';
+import 'package:ridegether_v2/features/navigation/domain/navigation_gps_health.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_progress_sample.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_status.dart';
 import 'package:ridegether_v2/features/rides/domain/canonical_route.dart';
@@ -34,9 +35,12 @@ class NavigationSessionController {
       StreamController<NavigationStatus>.broadcast();
   final StreamController<NavigationProgressSample> _progressSamplesController =
       StreamController<NavigationProgressSample>.broadcast();
+  final StreamController<NavigationGpsHealth> _gpsHealthController =
+      StreamController<NavigationGpsHealth>.broadcast();
 
   StreamSubscription<NavigationLocation>? _locationSubscription;
   StreamSubscription<NavigationStatus>? _serviceStatusSubscription;
+  StreamSubscription<NavigationGpsHealth>? _gpsHealthSubscription;
   Completer<NavigationLocation>? _firstLocation;
   RouteProjection? _lastGoodProjection;
   NavigationStatus _currentStatus = NavigationStatus.idle;
@@ -51,12 +55,17 @@ class NavigationSessionController {
   Future<void>? _startOperation;
   Future<void> _audioUpdateTail = Future<void>.value();
   bool _desiredAudioMuted;
+  NavigationGpsHealth _currentGpsHealth = NavigationGpsHealth.unknown;
+  String? _gpsHealthDiagnostic;
 
   NavigationStatus get currentStatus => _currentStatus;
   Stream<NavigationStatus> get statuses => _statusController.stream;
   Stream<NavigationProgressSample> get progressSamples =>
       _progressSamplesController.stream;
   bool get desiredAudioMuted => _desiredAudioMuted;
+  NavigationGpsHealth get currentGpsHealth => _currentGpsHealth;
+  Stream<NavigationGpsHealth> get gpsHealth => _gpsHealthController.stream;
+  String? get gpsHealthDiagnostic => _gpsHealthDiagnostic;
 
   Future<void> start() => _startOperation ??= _start();
 
@@ -86,7 +95,19 @@ class NavigationSessionController {
       _serviceStatusSubscription = _navigationService.status.listen((status) {
         if (status == NavigationStatus.arrived) markArrived();
       });
+      final gpsSource = _navigationService is NavigationGpsHealthSource
+          ? _navigationService as NavigationGpsHealthSource
+          : null;
+      if (gpsSource != null) {
+        try {
+          _gpsHealthSubscription = gpsSource.gpsHealth.listen(_setGpsHealth);
+        } catch (error) {
+          _gpsHealthDiagnostic =
+              'GPS health subscription failed: ${error.runtimeType}: $error';
+        }
+      }
       await _navigationService.initialize();
+      _gpsHealthDiagnostic ??= gpsSource?.gpsHealthDiagnostic;
       if (_disposed) return;
 
       if (!(_firstLocation?.isCompleted ?? false)) {
@@ -123,6 +144,7 @@ class NavigationSessionController {
     if (firstLocation != null && !firstLocation.isCompleted) {
       firstLocation.complete(location);
     }
+    _setGpsHealth(NavigationGpsHealth.available);
 
     final projection = projectOntoRoute(
       location: location,
@@ -291,6 +313,12 @@ class NavigationSessionController {
     _statusController.add(status);
   }
 
+  void _setGpsHealth(NavigationGpsHealth health) {
+    if (_disposed || _currentGpsHealth == health) return;
+    _currentGpsHealth = health;
+    _gpsHealthController.add(health);
+  }
+
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
@@ -306,7 +334,9 @@ class NavigationSessionController {
       /* Startup already reports its error. */
     }
     await _locationSubscription?.cancel();
+    await _gpsHealthSubscription?.cancel();
     await _progressSamplesController.close();
+    await _gpsHealthController.close();
     await _serviceStatusSubscription?.cancel();
     if (_guidanceStarted) {
       await _navigationService.stopGuidance();
