@@ -43,6 +43,7 @@ import com.google.android.libraries.mapsplatform.turnbyturn.model.NavState
 import com.google.android.libraries.mapsplatform.turnbyturn.model.StepInfo
 import com.google.android.libraries.navigation.AlternateRoutesStrategy
 import com.google.android.libraries.navigation.AudioGuidanceSettings
+import com.google.android.libraries.navigation.CustomRoutesOptions
 import com.google.android.libraries.navigation.DisplayOptions
 import com.google.android.libraries.navigation.ForceNightMode
 import com.google.android.libraries.navigation.NavigationRoadStretchRenderingData
@@ -527,6 +528,26 @@ object Convert {
       TravelModeDto.WALKING -> RoutingOptions.TravelMode.WALKING
       TravelModeDto.TWO_WHEELER -> RoutingOptions.TravelMode.TWO_WHEELER
       TravelModeDto.TAXI -> RoutingOptions.TravelMode.TAXI
+    }
+  }
+
+  /**
+   * Converts pigeon [TravelModeDto] to a Google Navigation
+   * [@CustomRoutesOptions.TravelMode Int].
+   *
+   * Custom route travel-mode constants are a different integer namespace from
+   * [RoutingOptions.TravelMode], so they must not use [convertTravelModeFromDto].
+   */
+  fun convertCustomRoutesTravelModeFromDto(travelMode: TravelModeDto): Int {
+    return when (travelMode) {
+      TravelModeDto.DRIVING -> CustomRoutesOptions.TravelMode.DRIVING
+      TravelModeDto.TWO_WHEELER -> CustomRoutesOptions.TravelMode.TWO_WHEELER
+      else ->
+        throw FlutterError(
+          "unsupportedCustomRouteTravelMode",
+          "Route tokens support only driving and two-wheeler travel modes.",
+          travelMode.name,
+        )
     }
   }
 

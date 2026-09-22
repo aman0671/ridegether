@@ -48,6 +48,7 @@ import com.google.android.libraries.navigation.TermsAndConditionsCheckOption
 import com.google.android.libraries.navigation.TermsAndConditionsUIParams
 import com.google.android.libraries.navigation.TimeAndDistance
 import com.google.android.libraries.navigation.Waypoint
+import com.google.maps.flutter.navigation.Convert.convertCustomRoutesTravelModeFromDto
 import com.google.maps.flutter.navigation.Convert.convertTravelModeFromDto
 import java.lang.ref.WeakReference
 
@@ -523,7 +524,7 @@ constructor(
           CustomRoutesOptions.builder().setRouteToken(routeTokenOptions.routeToken)
         if (routeTokenOptions.travelMode != null) {
           customRoutesOptionBuilder.setTravelMode(
-            convertTravelModeFromDto(routeTokenOptions.travelMode)
+            convertCustomRoutesTravelModeFromDto(routeTokenOptions.travelMode)
           )
         }
 
