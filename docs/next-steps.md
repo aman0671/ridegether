@@ -101,6 +101,14 @@ opening experience.
 
 ## Step 3 — Publish Android in Google Play
 
+The pre-Play product improvements are implemented: the opening video is
+skippable by touching anywhere, Waiting Room route/code controls follow rider
+roles, autocomplete receives a soft bias from the rider's current location,
+every new ride starts with navigation audio muted, and temporary GPS loss has a
+nonfatal recovery banner. See
+[pre-play-release-test-checklist.md](pre-play-release-test-checklist.md) for the
+automated results, APK hashes, and remaining two-device evidence.
+
 - Finish two-device resilience, SOS/message, notification, lock/unlock, network
   loss, leave/end/logout, and long-session testing.
 - Add closed-app SOS delivery before making that reliability claim publicly.
