@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ridegether_v2/core/widgets/brand_icon_chip.dart';
 import 'package:ridegether_v2/features/group_riding/application/group_ride_controller.dart';
 import 'package:ridegether_v2/features/group_riding/application/live_state_publisher.dart';
 import 'package:ridegether_v2/features/group_riding/data/realtime_ride_channel.dart';
@@ -600,7 +601,7 @@ void main() {
     channel.emit(RideChannelConnectionState.subscribed);
     await _pumpUntil(tester, () => client.calls.isNotEmpty);
     await _pumpUntil(tester, () {
-      final buttons = tester.widgetList<IconButton>(
+      final buttons = tester.widgetList<BrandIconChip>(
         find.byKey(const Key('navigationAudioButton')),
       );
       return buttons.isNotEmpty && buttons.first.onPressed != null;

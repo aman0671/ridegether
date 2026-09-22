@@ -31,6 +31,10 @@ import '../../ride_events/domain/ride_event.dart';
 import '../../ride_alerts/application/ride_alert_coordinator.dart';
 import '../../ride_alerts/application/ride_alert_platform.dart';
 import '../../ride_alerts/infrastructure/android_auto_ride_projection.dart';
+import '../../../core/theme/ride_gether_colors.dart';
+import '../../../core/theme/ride_gether_spacing.dart';
+import '../../../core/widgets/brand_danger_button.dart';
+import '../../../core/widgets/brand_icon_chip.dart';
 
 typedef LiveChannelFactory = RealtimeRideChannel Function({
   required String rideId,
@@ -1115,90 +1119,120 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     final pendingSync = alert?.pendingSync ?? false;
     final canAcknowledge = !ownSos && event.isOpen && !acknowledged;
     final canResolve = ownSos || _isLeader;
-    return Material(
+    return Container(
       key: const Key('activeSosBanner'),
-      color: Theme.of(context).colorScheme.errorContainer,
-      elevation: 4,
-      borderRadius: BorderRadius.circular(12),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.sos, color: Theme.of(context).colorScheme.error),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    ownSos
-                        ? 'Your SOS is active'
-                        : 'SOS from ${_memberName(event.memberId)}',
-                    style: Theme.of(context).textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                ),
-                Text(acknowledged ? 'Acknowledged' : 'Needs help'),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              alert != null
-                  ? alert.locationLabel
-                  : (hasLocation
-                        ? 'Rider location available'
-                        : 'Location unavailable'),
-            ),
-            if (alert != null && !ownSos) ...[
-              const SizedBox(height: 4),
-              Text(_formatSosRoute(alert)),
-            ],
-            if (pendingSync) ...[
-              const SizedBox(height: 4),
-              const Text(
-                'Acknowledged — waiting to sync',
-                style: TextStyle(fontStyle: FontStyle.italic),
-              ),
-            ],
-            if (alert?.syncError != null) ...[
-              const SizedBox(height: 4),
-              Text(
-                'Acknowledgement could not sync: ${alert!.syncError}',
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-            ],
-            if (canAcknowledge || canResolve || !ownSos)
-              Wrap(
-                alignment: WrapAlignment.end,
-                spacing: 8,
+      decoration: BoxDecoration(
+        gradient: RideGetherColors.dangerGradient,
+        borderRadius: BorderRadius.circular(RideGetherRadii.card),
+        boxShadow: [
+          BoxShadow(
+            color: RideGetherColors.dangerGradientEnd.withValues(alpha: 0.45),
+            blurRadius: 20,
+            spreadRadius: 1,
+          ),
+        ],
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
                 children: [
-                  if (!ownSos)
-                    TextButton.icon(
-                      key: const Key('viewSosRiderButton'),
-                      onPressed: () => _viewSosRider(event),
-                      icon: const Icon(Icons.location_searching),
-                      label: const Text('View rider'),
+                  const Icon(Icons.sos, color: Colors.white),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      ownSos
+                          ? 'Your SOS is active'
+                          : 'SOS from ${_memberName(event.memberId)}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
-                  if (canAcknowledge)
-                    TextButton(
-                      key: const Key('acknowledgeSosButton'),
-                      onPressed: _eventActionPending
-                          ? null
-                          : () => _acknowledgeSos(event),
-                      child: const Text('Acknowledge'),
-                    ),
-                  if (canResolve)
-                    FilledButton(
-                      key: const Key('resolveSosButton'),
-                      onPressed: _eventActionPending
-                          ? null
-                          : () => _resolveSos(event),
-                      child: Text(ownSos ? 'Cancel SOS' : 'Resolve'),
-                    ),
+                  ),
+                  Text(
+                    acknowledged ? 'Acknowledged' : 'Needs help',
+                    style: const TextStyle(color: Colors.white),
+                  ),
                 ],
               ),
-          ],
+              const SizedBox(height: 4),
+              Text(
+                alert != null
+                    ? alert.locationLabel
+                    : (hasLocation
+                          ? 'Rider location available'
+                          : 'Location unavailable'),
+                style: const TextStyle(color: Colors.white),
+              ),
+              if (alert != null && !ownSos) ...[
+                const SizedBox(height: 4),
+                Text(
+                  _formatSosRoute(alert),
+                  style: const TextStyle(color: Colors.white),
+                ),
+              ],
+              if (pendingSync) ...[
+                const SizedBox(height: 4),
+                const Text(
+                  'Acknowledged — waiting to sync',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontStyle: FontStyle.italic,
+                  ),
+                ),
+              ],
+              if (alert?.syncError != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Acknowledgement could not sync: ${alert!.syncError}',
+                  style: const TextStyle(color: Colors.white),
+                ),
+              ],
+              if (canAcknowledge || canResolve || !ownSos)
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  children: [
+                    if (!ownSos)
+                      TextButton.icon(
+                        key: const Key('viewSosRiderButton'),
+                        onPressed: () => _viewSosRider(event),
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.white,
+                        ),
+                        icon: const Icon(Icons.location_searching),
+                        label: const Text('View rider'),
+                      ),
+                    if (canAcknowledge)
+                      TextButton(
+                        key: const Key('acknowledgeSosButton'),
+                        onPressed: _eventActionPending
+                            ? null
+                            : () => _acknowledgeSos(event),
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.white,
+                        ),
+                        child: const Text('Acknowledge'),
+                      ),
+                    if (canResolve)
+                      BrandDangerButton(
+                        key: const Key('resolveSosButton'),
+                        label: ownSos ? 'Cancel SOS' : 'Resolve',
+                        onPressed: _eventActionPending
+                            ? null
+                            : () => _resolveSos(event),
+                      ),
+                  ],
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -1206,16 +1240,17 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
 
   Widget _buildMessageBanner(RideEvent event) => Material(
     key: const Key('groupMessageBanner'),
-    color: event.isBreakMessage
-        ? const Color(0xffffe0b2)
-        : Theme.of(context).colorScheme.surfaceContainerHighest,
+    color: RideGetherColors.bgRaised,
     elevation: 3,
-    borderRadius: BorderRadius.circular(12),
+    borderRadius: BorderRadius.circular(RideGetherRadii.card),
     child: Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Row(
         children: [
-          Icon(event.isBreakMessage ? Icons.coffee : Icons.chat_bubble),
+          Icon(
+            event.isBreakMessage ? Icons.coffee : Icons.chat_bubble,
+            color: event.isBreakMessage ? RideGetherColors.accentSolid : null,
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -1567,17 +1602,13 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     child: Text('Riders: ${widget.riderCount}'),
                   ),
-                  FilledButton.icon(
+                  BrandDangerButton(
                     key: const Key('sosButton'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Theme.of(context).colorScheme.error,
-                      foregroundColor: Theme.of(context).colorScheme.onError,
-                    ),
+                    label: 'SOS',
+                    icon: Icons.sos,
                     onPressed: _eventActionPending || widget.rideApi == null
                         ? null
                         : _showSosHold,
-                    icon: const Icon(Icons.sos),
-                    label: const Text('SOS'),
                   ),
                   OutlinedButton.icon(
                     key: const Key('messageButton'),
@@ -1594,19 +1625,17 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                       icon: const Icon(Icons.key),
                       label: const Text('Code'),
                     ),
-                  IconButton(
+                  BrandIconChip(
                     key: const Key('navigationAudioButton'),
-                    tooltip: _navigationAudioMuted
+                    semanticLabel: _navigationAudioMuted
                         ? 'Unmute navigation'
                         : 'Mute navigation',
+                    isActive: _navigationAudioMuted,
                     onPressed: showMap && !_updatingNavigationAudio
                         ? _toggleNavigationAudio
                         : null,
-                    icon: Icon(
-                      _navigationAudioMuted
-                          ? Icons.volume_off
-                          : Icons.volume_up,
-                    ),
+                    icon: Icons.volume_up,
+                    activeIcon: Icons.volume_off,
                   ),
                   if (widget.rideActions != null) widget.rideActions!,
                 ],
