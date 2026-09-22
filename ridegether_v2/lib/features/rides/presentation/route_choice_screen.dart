@@ -5,6 +5,9 @@ import 'package:google_navigation_flutter/google_navigation_flutter.dart';
 import '../../navigation/application/route_geometry.dart';
 import '../application/ride_session_controller.dart';
 import '../../../core/api/api_failure.dart';
+import '../../../core/theme/ride_gether_colors.dart';
+import '../../../core/theme/ride_gether_spacing.dart';
+import '../../../core/widgets/brand_gradient_button.dart';
 import '../data/ride_api.dart';
 import '../domain/route_candidate.dart';
 
@@ -206,11 +209,17 @@ class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
                           return SizedBox(
                             width: 160,
                             child: Card(
-                              color: isSelected
-                                  ? Theme.of(context)
-                                        .colorScheme
-                                        .primaryContainer
-                                  : null,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(
+                                  RideGetherRadii.card,
+                                ),
+                                side: BorderSide(
+                                  color: isSelected
+                                      ? RideGetherColors.borderFocus
+                                      : RideGetherColors.borderSubtle,
+                                  width: isSelected ? 1.6 : 1,
+                                ),
+                              ),
                               child: InkWell(
                                 onTap: () =>
                                     setState(() => _selectedIndex = index),
@@ -251,15 +260,17 @@ class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
                                 null)
                               Text(
                                 widget.sessionController.state.errorMessage!,
-                                style: const TextStyle(color: Colors.red),
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.error,
+                                ),
                               ),
-                            ElevatedButton(
+                            BrandGradientButton(
+                              label: 'Use this route',
                               onPressed:
                                   widget.sessionController.state.status ==
                                       RideSessionStatus.loading
                                   ? null
                                   : () => _confirm(selected),
-                              child: const Text('Use this route'),
                             ),
                           ],
                         ),

@@ -3,6 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/theme/ride_gether_colors.dart';
+import '../../../core/theme/ride_gether_spacing.dart';
+import '../../../core/widgets/ambient_background.dart';
+import '../../../core/widgets/brand_gradient_button.dart';
 import '../application/ride_session_controller.dart';
 
 class WaitingRoomScreen extends StatefulWidget {
@@ -59,60 +63,130 @@ class _WaitingRoomScreenState extends State<WaitingRoomScreen> {
         ),
       ],
     ),
-    body: ListenableBuilder(
-      listenable: widget.sessionController,
-      builder: (context, _) {
-        final state = widget.sessionController.state;
-        final ride = state.ride;
-        if (ride == null) {
-          return const Center(
-            child: Text('Join or create a ride to continue.'),
+    body: AmbientBackground(
+      child: ListenableBuilder(
+        listenable: widget.sessionController,
+        builder: (context, _) {
+          final state = widget.sessionController.state;
+          final ride = state.ride;
+          if (ride == null) {
+            return const Center(
+              child: Text('Join or create a ride to continue.'),
+            );
+          }
+          final isLeader = state.members.any(
+            (m) => m.id == state.myMemberId && m.isLeader,
           );
-        }
-        final isLeader = state.members.any(
-          (m) => m.id == state.myMemberId && m.isLeader,
-        );
-        final route = state.activeRoute;
-        return ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Text('Destination: ${ride.destinationName}'),
-            const SizedBox(height: 8),
-            SelectableText('Share code: ${ride.code}'),
-            const SizedBox(height: 8),
-            if (route != null)
-              Text(
-                '${(route.distanceM / 1000).toStringAsFixed(1)} km · ${(route.durationS / 60).round()} min',
-              )
-            else
-              const Text('Waiting for the leader to choose a route…'),
-            const SizedBox(height: 16),
-            Text('Riders (${state.members.length}):'),
-            for (final member in state.members)
-              Text(
-                member.isLeader
-                    ? '${member.displayName} (leader)'
-                    : member.displayName,
+          final route = state.activeRoute;
+          final textTheme = Theme.of(context).textTheme;
+          return ListView(
+            padding: const EdgeInsets.all(RideGetherSpacing.lg),
+            children: [
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(RideGetherSpacing.lg),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Destination: ${ride.destinationName}',
+                        style: textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: RideGetherSpacing.sm),
+                      SelectableText(
+                        'Share code: ${ride.code}',
+                        style: textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: RideGetherSpacing.sm),
+                      if (route != null)
+                        Text(
+                          '${(route.distanceM / 1000).toStringAsFixed(1)} km '
+                          '\u2022 ${(route.durationS / 60).round()} min',
+                        )
+                      else
+                        Text(
+                          'Waiting for the leader to choose a route\u2026',
+                          style: textTheme.bodySmall,
+                        ),
+                    ],
+                  ),
+                ),
               ),
-            const SizedBox(height: 24),
-            if (state.errorMessage != null)
-              Text(
-                state.errorMessage!,
-                style: const TextStyle(color: Colors.red),
+              const SizedBox(height: RideGetherSpacing.lg),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: RideGetherSpacing.sm,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: RideGetherSpacing.lg,
+                        ),
+                        child: Text(
+                          'Riders (${state.members.length})',
+                          style: textTheme.titleMedium,
+                        ),
+                      ),
+                      for (final member in state.members)
+                        ListTile(
+                          dense: true,
+                          title: Text(member.displayName),
+                          trailing: member.isLeader ? const _LeaderTag() : null,
+                        ),
+                    ],
+                  ),
+                ),
               ),
-            if (isLeader)
-              ElevatedButton(
-                onPressed:
-                    state.status == RideSessionStatus.loading || route == null
-                    ? null
-                    : widget.sessionController.startRide,
-                child: const Text('Start Ride'),
-              )
-            else
-              const Text('Waiting for the leader to start…'),
-          ],
-        );
-      },
+              const SizedBox(height: RideGetherSpacing.xl),
+              if (state.errorMessage != null) ...[
+                Text(
+                  state.errorMessage!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+                const SizedBox(height: RideGetherSpacing.md),
+              ],
+              if (isLeader)
+                BrandGradientButton(
+                  label: 'Start Ride',
+                  onPressed:
+                      state.status == RideSessionStatus.loading || route == null
+                      ? null
+                      : widget.sessionController.startRide,
+                )
+              else
+                const Center(
+                  child: Text('Waiting for the leader to start\u2026'),
+                ),
+            ],
+          );
+        },
+      ),
     ),
   );
+}
+
+class _LeaderTag extends StatelessWidget {
+  const _LeaderTag();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: RideGetherColors.accentSolid.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: const Text(
+        'Leader',
+        style: TextStyle(
+          color: RideGetherColors.accentSolid,
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
 }
