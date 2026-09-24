@@ -1,1 +1,12 @@
 .worktrees/
+.security-staging/
+
+# Local credentials and signing material (sanitized examples only).
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+.sanitize-history.py
+.secret-audit.py
+ridegether_v2/supabase/.temp/
