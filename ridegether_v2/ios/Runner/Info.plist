@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Ridegether V2</string>
+	<string>RideGether</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -26,6 +26,14 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>RideGether uses the camera when you choose to take a profile photo for riders in your active group.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>During an active ride, RideGether uses your location in the background so your group can see your current position and receive accurate safety updates.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>RideGether uses your location to select your starting point, guide navigation, and show your position to riders in your active group.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>RideGether accesses a photo you select to use as your rider profile image.</string>
 	<!-- Populated from ios/Flutter/Secrets.xcconfig (git-ignored) at build time. -->
 	<key>GoogleMapsApiKey</key>
 	<string>$(GOOGLE_MAPS_API_KEY)</string>

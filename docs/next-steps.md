@@ -1,5 +1,12 @@
 # RideGether V2 — Delivery roadmap
 
+The authoritative forward plan after production-hardening Phase 20 is
+[`2026-09-24-android-release-ios-roadmap.md`](superpowers/plans/2026-09-24-android-release-ios-roadmap.md).
+It separates the remaining Play Console gates, trusted motorcycle Android Auto
+validation, the iOS phone build, App Store work, and later CarPlay approval.
+Do not repeat completed Android implementation from the historical sequence
+below.
+
 The live Supabase backend, Android navigation, dynamic route selection, and
 remote-rider markers are running on the Galaxy tablet and Android phone. See
 [android-live-progress.md](android-live-progress.md) for current build evidence.

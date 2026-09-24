@@ -1,5 +1,11 @@
 # RideGether personal-laptop resume and first-push guide
 
+For work after Android production-hardening Phase 20, follow
+[`2026-09-24-android-release-ios-roadmap.md`](superpowers/plans/2026-09-24-android-release-ios-roadmap.md).
+It is the authoritative sequence for Play Console work, trusted motorcycle
+Android Auto validation, the iOS phone application, App Store release, and the
+later CarPlay entitlement project.
+
 Last verified on the source laptop: 2026-09-22
 
 Give this file to Codex/Claude on the personal laptop and instruct it to follow
