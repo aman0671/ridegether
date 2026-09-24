@@ -1,7 +1,9 @@
 import { assertEquals } from "jsr:@std/assert@1";
 import {
+  computeEffectivePlan,
   type CreateRideEventInput,
   type CreateRideInput,
+  type EntitlementRecord,
   handleRideApiAction,
   type InsertRideRouteInput,
   type LastLocationRecord,
@@ -12,6 +14,7 @@ import {
   type RideMemberRecord,
   type RideRecord,
   type RideRouteRecord,
+  type SosRouteSummary,
 } from "./handler.ts";
 import type {
   FastestRouteSummary,
@@ -36,6 +39,34 @@ type LocationCall = {
   routeVersion: number;
   recordedAt: string;
 };
+
+Deno.test("production event query does not truncate active ride chat history", async () => {
+  const source = await Deno.readTextFile(
+    new URL("./handler.ts", import.meta.url),
+  );
+  const start = source.indexOf("async listEvents(rideId)");
+  const end = source.indexOf("async listEventAcknowledgements", start);
+  const listEventsSource = source.slice(start, end);
+  assertEquals(start >= 0 && end > start, true);
+  assertEquals(listEventsSource.includes(".limit("), false);
+});
+
+Deno.test("end ride SQL discards chat while preserving other ride events", async () => {
+  const source = await Deno.readTextFile(
+    new URL("../../deploy/android_live_upgrade.sql", import.meta.url),
+  );
+  const start = source.indexOf(
+    "create or replace function public.ride_api_v2_end_ride",
+  );
+  const end = source.indexOf(
+    "create or replace function public.ride_api_v2_leave_ride",
+    start,
+  );
+  const endRideSql = source.slice(start, end);
+
+  assertEquals(endRideSql.includes("delete from public.ride_events"), true);
+  assertEquals(endRideSql.includes("type='talk'"), true);
+});
 
 class FakeRideApiDeps implements RideApiDeps {
   readonly nowIso = "2026-09-21T03:01:00.000Z";
@@ -66,6 +97,19 @@ class FakeRideApiDeps implements RideApiDeps {
     bias?: PlaceSearchBias;
   }> = [];
   placeDetailsCalls: Array<{ placeId: string; sessionToken: string }> = [];
+  rateLimitCalls: Array<
+    {
+      subject: string;
+      action: string;
+      scopeId: string | null;
+      windowSeconds: number;
+      maxCount: number;
+    }
+  > = [];
+  forceRateLimited = new Set<string>();
+  sosRouteSummaryCache = new Map<string, SosRouteSummary>();
+  entitlements = new Map<string, EntitlementRecord>();
+  entitlementReads = 0;
 
   private newId(prefix: string): string {
     return `${prefix}-${this.nextId++}`;
@@ -363,6 +407,9 @@ class FakeRideApiDeps implements RideApiDeps {
     const ride = this.rides.get(rideId)!;
     ride.status = "ended";
     ride.endedAt = new Date().toISOString();
+    this.events = this.events.filter((event) =>
+      event.rideId !== rideId || event.type !== "talk"
+    );
     return Promise.resolve(ride);
   }
 
@@ -441,6 +488,60 @@ class FakeRideApiDeps implements RideApiDeps {
 
   currentTimeIso(): string {
     return this.nowIso;
+  }
+
+  checkRateLimit(
+    subject: string,
+    action: string,
+    scopeId: string | null,
+    windowSeconds: number,
+    maxCount: number,
+  ): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+    this.rateLimitCalls.push(
+      { subject, action, scopeId, windowSeconds, maxCount },
+    );
+    const allowed = !this.forceRateLimited.has(action);
+    return Promise.resolve({
+      allowed,
+      retryAfterSeconds: allowed ? 0 : windowSeconds,
+    });
+  }
+
+  getCachedSosRouteSummary(
+    eventId: string,
+    memberId: string,
+    _maxAgeSeconds: number,
+  ): Promise<SosRouteSummary | null> {
+    return Promise.resolve(
+      this.sosRouteSummaryCache.get(`${eventId}:${memberId}`) ?? null,
+    );
+  }
+
+  cacheSosRouteSummary(
+    eventId: string,
+    memberId: string,
+    summary: SosRouteSummary,
+  ): Promise<void> {
+    this.sosRouteSummaryCache.set(`${eventId}:${memberId}`, summary);
+    return Promise.resolve();
+  }
+
+  getOrCreateEntitlement(userId: string): Promise<EntitlementRecord> {
+    this.entitlementReads++;
+    let entitlement = this.entitlements.get(userId);
+    if (!entitlement) {
+      entitlement = {
+        userId,
+        plan: "free",
+        trialStartedAt: null,
+        trialExpiresAt: null,
+        trialConsumed: false,
+        entitlementSource: "none",
+        entitlementValidUntil: null,
+      };
+      this.entitlements.set(userId, entitlement);
+    }
+    return Promise.resolve(entitlement);
   }
 }
 
@@ -1114,6 +1215,24 @@ Deno.test("ending a ride returns the ended ride and blocks later state reads", a
   assertEquals(laterState, { error: "ride_not_found" });
 });
 
+Deno.test("ending a ride discards chat messages but preserves SOS records", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  deps.seedEvent(ride.id, "leader-1", {
+    type: "talk",
+    payload: { text: "Meet at the next stop" },
+  });
+  deps.seedEvent(ride.id, "leader-1");
+
+  await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "end",
+    rideId: ride.id,
+  });
+
+  assertEquals(deps.events.map((event) => event.type), ["sos"]);
+});
+
 Deno.test("an active rider creates one idempotent open SOS", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide({ status: "active" });
@@ -1165,10 +1284,91 @@ Deno.test("group message presets are normalized and custom text is bounded", asy
   assertEquals((preset.event as RideEventRecord).type, "talk");
   assertEquals((preset.event as RideEventRecord).payload, {
     presetCode: "break_5",
-    text: "Break — 5 minutes",
+    text: "Break - 5 minutes",
     category: "break",
+    senderName: "rider-1",
   });
   assertEquals(invalid, { error: "invalid_message" });
+});
+
+Deno.test("group messages require an active membership in the target ride", async () => {
+  const deps = new FakeRideApiDeps();
+  const rideA = deps.seedRide({ status: "active" });
+  const rideB = deps.seedRide({ status: "active" });
+  const waitingRide = deps.seedRide({ status: "waiting" });
+  deps.seedMember(rideA.id, "rider-1", "rider");
+  deps.seedMember(waitingRide.id, "rider-1", "rider");
+
+  const result = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "create_event",
+    rideId: rideB.id,
+    eventId: "34343434-3434-4434-8434-343434343434",
+    type: "groupMessage",
+    payload: { text: "Injected message" },
+  });
+  const inactive = await handleRideApiAction(
+    deps,
+    { userId: "rider-1" },
+    {
+      action: "create_event",
+      rideId: waitingRide.id,
+      eventId: "36363636-3636-4636-8636-363636363636",
+      type: "groupMessage",
+      payload: { text: "Too early" },
+    },
+  );
+
+  assertEquals(result, { error: "not_a_member" });
+  assertEquals(inactive, { error: "ride_not_active" });
+  assertEquals(deps.events, []);
+});
+
+Deno.test("group message sender identity is always server-derived", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  const member = deps.seedMember(ride.id, "rider-1", "rider");
+  member.displayName = "Actual Rider";
+
+  const result = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "create_event",
+    rideId: ride.id,
+    eventId: "35353535-3535-4535-8535-353535353535",
+    type: "groupMessage",
+    payload: { text: "Hello", senderName: "Forged Rider" },
+  });
+
+  assertEquals(
+    (result.event as RideEventRecord).payload.senderName,
+    "Actual Rider",
+  );
+});
+
+Deno.test("chat history and sender identity survive leave and rejoin", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  await deps.addMember(ride.id, "rider-1", "Aman Kumar", "rider");
+
+  await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "create_event",
+    rideId: ride.id,
+    eventId: "44444444-4444-4444-8444-444444444444",
+    type: "groupMessage",
+    payload: { text: "I will rejoin shortly" },
+  });
+  await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "leave",
+    rideId: ride.id,
+  });
+  const rejoined = await handleRideApiAction(
+    deps,
+    { userId: "rider-1" },
+    { action: "join", code: ride.code, displayName: "Aman Kumar" },
+  );
+
+  const events = rejoined.events as RideEventRecord[];
+  assertEquals(events.length, 1);
+  assertEquals(events[0].payload.senderName, "Aman Kumar");
+  assertEquals(events[0].payload.text, "I will rejoin shortly");
 });
 
 Deno.test("another rider acknowledges SOS and only sender or leader resolves it", async () => {
@@ -1555,4 +1755,339 @@ Deno.test("SOS route summary uses DRIVE and TWO_WHEELER ride modes", async () =>
 
     assertEquals(deps.fastestRouteCalls[0].travelMode, travelMode);
   }
+});
+
+Deno.test("SOS route summary reuses a cached result instead of calling Google Routes again", async () => {
+  const { deps, ride, sender, sos } = sosRouteScenario();
+  deps.latestLocations.push(latestLocation(ride.id, sender.id));
+
+  const first = await handleRideApiAction(
+    deps,
+    { userId: "receiver" },
+    sosRouteRequest(ride.id, sos.id),
+  );
+  const second = await handleRideApiAction(
+    deps,
+    { userId: "receiver" },
+    sosRouteRequest(ride.id, sos.id),
+  );
+
+  assertEquals(deps.fastestRouteCalls.length, 1);
+  assertEquals(second.routeSummary, first.routeSummary);
+});
+
+Deno.test("SOS route summary computes separately per responder", async () => {
+  const { deps, ride, sender, sos } = sosRouteScenario();
+  deps.seedMember(ride.id, "second-receiver", "rider");
+  deps.latestLocations.push(latestLocation(ride.id, sender.id));
+
+  await handleRideApiAction(
+    deps,
+    { userId: "receiver" },
+    sosRouteRequest(ride.id, sos.id),
+  );
+  await handleRideApiAction(
+    deps,
+    { userId: "second-receiver" },
+    sosRouteRequest(ride.id, sos.id),
+  );
+
+  assertEquals(deps.fastestRouteCalls.length, 2);
+});
+
+Deno.test("rate limiting: allowed request passes through and checks every configured window", async () => {
+  const deps = new FakeRideApiDeps();
+
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "create",
+    displayName: "Leader",
+    originName: "Origin",
+    destinationName: "Destination",
+    originLat: 1,
+    originLng: 2,
+    destinationLat: 3,
+    destinationLng: 4,
+  });
+
+  assertEquals("error" in result, false);
+  assertEquals(deps.rateLimitCalls, [{
+    subject: "user:leader-1",
+    action: "create",
+    scopeId: null,
+    windowSeconds: 3600,
+    maxCount: 5,
+  }]);
+});
+
+Deno.test("rate limiting: over-limit request is rejected with 429-mappable error and retry-after", async () => {
+  const deps = new FakeRideApiDeps();
+  deps.forceRateLimited.add("create");
+
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "create",
+    displayName: "Leader",
+    originName: "Origin",
+    destinationName: "Destination",
+    originLat: 1,
+    originLng: 2,
+    destinationLat: 3,
+    destinationLng: 4,
+  });
+
+  assertEquals(result.error, "rate_limited");
+  assertEquals(typeof result.retryAfterSeconds, "number");
+  assertEquals((result.retryAfterSeconds as number) > 0, true);
+});
+
+Deno.test("rate limiting: separate users get independent counters", async () => {
+  const deps = new FakeRideApiDeps();
+  deps.forceRateLimited.add("state");
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "rider-a", "rider");
+  deps.seedMember(ride.id, "rider-b", "rider");
+
+  const resultA = await handleRideApiAction(deps, { userId: "rider-a" }, {
+    action: "state",
+    rideId: ride.id,
+  });
+
+  assertEquals(resultA.error, "rate_limited");
+  assertEquals(
+    deps.rateLimitCalls.some((call) => call.subject === "user:rider-a"),
+    true,
+  );
+  assertEquals(
+    deps.rateLimitCalls.some((call) => call.subject === "user:rider-b"),
+    false,
+  );
+});
+
+Deno.test("rate limiting: state and location are scoped per ride, not just per user", async () => {
+  const deps = new FakeRideApiDeps();
+  const rideOne = deps.seedRide({ status: "active" });
+  const rideTwo = deps.seedRide({ status: "active" });
+  deps.seedMember(rideOne.id, "rider-a", "rider");
+  deps.seedMember(rideTwo.id, "rider-a", "rider");
+
+  await handleRideApiAction(deps, { userId: "rider-a" }, {
+    action: "state",
+    rideId: rideOne.id,
+  });
+  await handleRideApiAction(deps, { userId: "rider-a" }, {
+    action: "state",
+    rideId: rideTwo.id,
+  });
+
+  const scopes = deps.rateLimitCalls.filter((call) => call.action === "state")
+    .map((call) => call.scopeId);
+  assertEquals(scopes, [rideOne.id, rideTwo.id]);
+});
+
+Deno.test("rate limiting: preview and join share one rate-limit bucket", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "waiting" });
+
+  await handleRideApiAction(deps, { userId: "someone" }, {
+    action: "preview",
+    code: ride.code,
+  });
+  await handleRideApiAction(deps, { userId: "someone" }, {
+    action: "join",
+    code: ride.code,
+    displayName: "Someone",
+  });
+
+  const actions = deps.rateLimitCalls.map((call) => call.action);
+  assertEquals(actions, ["ride_lookup", "ride_lookup"]);
+});
+
+Deno.test("rate limiting: SOS creation is never throttled", async () => {
+  const deps = new FakeRideApiDeps();
+  deps.forceRateLimited.add("create");
+  deps.forceRateLimited.add("chat_message");
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "rider-a", "rider");
+
+  const result = await handleRideApiAction(deps, { userId: "rider-a" }, {
+    action: "create_event",
+    rideId: ride.id,
+    eventId: "11111111-1111-4111-8111-111111111111",
+    type: "sos",
+  });
+
+  assertEquals("error" in result, false);
+  assertEquals(
+    deps.rateLimitCalls.some((call) => call.action === "chat_message"),
+    false,
+  );
+});
+
+Deno.test("rate limiting: chat messages are limited even outside the 2-second cooldown window", async () => {
+  const deps = new FakeRideApiDeps();
+  deps.forceRateLimited.add("chat_message");
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "rider-a", "rider");
+
+  const result = await handleRideApiAction(deps, { userId: "rider-a" }, {
+    action: "create_event",
+    rideId: ride.id,
+    eventId: "11111111-1111-4111-8111-111111111111",
+    type: "groupMessage",
+    payload: { presetCode: "all_good" },
+  });
+
+  assertEquals(result.error, "rate_limited");
+});
+
+function baseEntitlement(
+  overrides: Partial<EntitlementRecord> = {},
+): EntitlementRecord {
+  return {
+    userId: "user-1",
+    plan: "free",
+    trialStartedAt: null,
+    trialExpiresAt: null,
+    trialConsumed: false,
+    entitlementSource: "none",
+    entitlementValidUntil: null,
+    ...overrides,
+  };
+}
+
+Deno.test("entitlement_state: a new user gets free with trialConsumed false", async () => {
+  const deps = new FakeRideApiDeps();
+
+  const result = await handleRideApiAction(deps, { userId: "user-1" }, {
+    action: "entitlement_state",
+  });
+
+  assertEquals(result.effectivePlan, "free");
+  assertEquals(result.trialConsumed, false);
+  assertEquals(result.trialExpiresAt, null);
+  assertEquals(result.entitlementValidUntil, null);
+  assertEquals(typeof result.serverTime, "string");
+});
+
+Deno.test("entitlement_state: lazy creation only happens once per user", async () => {
+  const deps = new FakeRideApiDeps();
+
+  await handleRideApiAction(deps, { userId: "user-1" }, {
+    action: "entitlement_state",
+  });
+  await handleRideApiAction(deps, { userId: "user-1" }, {
+    action: "entitlement_state",
+  });
+
+  assertEquals(deps.entitlements.size, 1);
+});
+
+Deno.test("entitlement_state: repeated calls return the same underlying row", async () => {
+  const deps = new FakeRideApiDeps();
+  deps.entitlements.set(
+    "user-1",
+    baseEntitlement({ userId: "user-1", plan: "premium" }),
+  );
+
+  const first = await handleRideApiAction(deps, { userId: "user-1" }, {
+    action: "entitlement_state",
+  });
+  const second = await handleRideApiAction(deps, { userId: "user-1" }, {
+    action: "entitlement_state",
+  });
+
+  assertEquals(first.effectivePlan, second.effectivePlan);
+  assertEquals(deps.entitlementReads, 2);
+});
+
+Deno.test("entitlement_state: client cannot choose another userId", async () => {
+  const deps = new FakeRideApiDeps();
+  deps.entitlements.set(
+    "user-2",
+    baseEntitlement({ userId: "user-2", plan: "premium" }),
+  );
+
+  // Even though the body claims to be user-2, identity comes only from `auth`.
+  const result = await handleRideApiAction(deps, { userId: "user-1" }, {
+    action: "entitlement_state",
+    userId: "user-2",
+  });
+
+  assertEquals(result.effectivePlan, "free");
+});
+
+Deno.test("entitlement_state is rate limited", async () => {
+  const deps = new FakeRideApiDeps();
+  deps.forceRateLimited.add("entitlement_state");
+
+  const result = await handleRideApiAction(deps, { userId: "user-1" }, {
+    action: "entitlement_state",
+  });
+
+  assertEquals(result.error, "rate_limited");
+});
+
+Deno.test("computeEffectivePlan: expired trial reports free", () => {
+  const entitlement = baseEntitlement({
+    plan: "trial",
+    entitlementValidUntil: "2026-01-01T00:00:00.000Z",
+  });
+  const effective = computeEffectivePlan(
+    entitlement,
+    new Date("2026-01-02T00:00:00.000Z"),
+  );
+  assertEquals(effective, "free");
+});
+
+Deno.test("computeEffectivePlan: expired premium reports free", () => {
+  const entitlement = baseEntitlement({
+    plan: "premium",
+    entitlementValidUntil: "2026-01-01T00:00:00.000Z",
+  });
+  const effective = computeEffectivePlan(
+    entitlement,
+    new Date("2026-01-02T00:00:00.000Z"),
+  );
+  assertEquals(effective, "free");
+});
+
+Deno.test("computeEffectivePlan: exactly at expiry reports free (>=, not >)", () => {
+  const entitlement = baseEntitlement({
+    plan: "trial",
+    entitlementValidUntil: "2026-01-01T00:00:00.000Z",
+  });
+  const effective = computeEffectivePlan(
+    entitlement,
+    new Date("2026-01-01T00:00:00.000Z"),
+  );
+  assertEquals(effective, "free");
+});
+
+Deno.test("computeEffectivePlan: valid trial before expiry reports trial", () => {
+  const entitlement = baseEntitlement({
+    plan: "trial",
+    entitlementValidUntil: "2026-01-02T00:00:00.000Z",
+  });
+  const effective = computeEffectivePlan(
+    entitlement,
+    new Date("2026-01-01T00:00:00.000Z"),
+  );
+  assertEquals(effective, "trial");
+});
+
+Deno.test("computeEffectivePlan: missing expiry on a non-free plan fails closed to free", () => {
+  const entitlement = baseEntitlement({
+    plan: "premium",
+    entitlementValidUntil: null,
+  });
+  const effective = computeEffectivePlan(entitlement, new Date());
+  assertEquals(effective, "free");
+});
+
+Deno.test("computeEffectivePlan: invalid expiry timestamp fails closed to free", () => {
+  const entitlement = baseEntitlement({
+    plan: "trial",
+    entitlementValidUntil: "not-a-real-date",
+  });
+  const effective = computeEffectivePlan(entitlement, new Date());
+  assertEquals(effective, "free");
 });

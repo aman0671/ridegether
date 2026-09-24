@@ -123,6 +123,7 @@ begin
   if not found then raise exception 'ride_not_found'; end if;
   if p_user_id is null or r.leader_user_id is distinct from p_user_id then raise exception 'leader_only'; end if;
   update public.rides set status='ended',ended_at=coalesce(ended_at,now()) where id=r.id returning * into r;
+  delete from public.ride_events where ride_id=r.id and type='talk';
   delete from public.last_locations where ride_id=r.id;
   delete from public.ride_access where ride_id=r.id;
   update public.ride_members set left_at=coalesce(left_at,now()) where ride_id=r.id;

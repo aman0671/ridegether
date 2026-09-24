@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 import { createSupabaseRideApiDeps, handleRideApiAction } from "./handler.ts";
+import { logSecurityEvent } from "./security_log.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -7,11 +8,25 @@ const cors = {
     "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-const json = (body: unknown, status = 200) =>
+const json = (
+  body: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { ...cors, "Content-Type": "application/json" },
+    headers: { ...cors, ...extraHeaders, "Content-Type": "application/json" },
   });
+
+// Coarse secondary ceiling on top of the primary per-user limit, so a client
+// rotating accounts still can't brute-force ride codes from one IP. Deliberately
+// generous and never the primary identity signal.
+const IP_ACTION_LIMITS: Record<
+  string,
+  { windowSeconds: number; maxCount: number }
+> = {
+  ride_lookup: { windowSeconds: 60, maxCount: 60 },
+};
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -20,7 +35,10 @@ Deno.serve(async (req) => {
     /^Bearer\s+/i,
     "",
   );
-  if (!token) return json({ error: "unauthorized" }, 401);
+  if (!token) {
+    logSecurityEvent("authentication_failed", { reason: "missing_token" });
+    return json({ error: "unauthorized" }, 401);
+  }
   try {
     const url = Deno.env.get("SUPABASE_URL")!;
     const secret = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -28,7 +46,10 @@ Deno.serve(async (req) => {
       auth: { persistSession: false, autoRefreshToken: false },
     });
     const { data, error } = await client.auth.getUser(token);
-    if (error || !data.user) return json({ error: "unauthorized" }, 401);
+    if (error || !data.user) {
+      logSecurityEvent("authentication_failed", { reason: "invalid_token" });
+      return json({ error: "unauthorized" }, 401);
+    }
     let body: Record<string, unknown>;
     try {
       body = await req.json();
@@ -45,11 +66,46 @@ Deno.serve(async (req) => {
     ) {
       return json({ error: "google_not_configured" }, 503);
     }
+    const ipAction = String(body.action);
+    const ipLimit = IP_ACTION_LIMITS[ipAction];
+    if (ipLimit) {
+      const clientIp = (req.headers.get("x-forwarded-for") ?? "")
+        .split(",")[0].trim() || "unknown";
+      const { data: ipCheck, error: ipError } = await client.rpc(
+        "rate_limit_check",
+        {
+          p_subject: `ip:${clientIp}`,
+          p_action: ipAction,
+          p_scope_id: "-",
+          p_window_seconds: ipLimit.windowSeconds,
+          p_max_count: ipLimit.maxCount,
+        },
+      ).single() as {
+        data: { allowed: boolean; retry_after_seconds: number } | null;
+        error: unknown;
+      };
+      if (ipError) throw ipError;
+      if (!ipCheck?.allowed) {
+        logSecurityEvent("ride_code_guess_rate_limited", {
+          action: ipAction,
+          retryAfterSeconds: ipCheck?.retry_after_seconds ?? 60,
+        });
+        return json({ error: "rate_limited" }, 429, {
+          "Retry-After": String(ipCheck?.retry_after_seconds ?? 60),
+        });
+      }
+    }
     const result = await handleRideApiAction(
       createSupabaseRideApiDeps(client, googleKey),
       { userId: data.user.id },
       body,
     );
+    if (result.error === "rate_limited") {
+      const retryAfter = typeof result.retryAfterSeconds === "number"
+        ? result.retryAfterSeconds
+        : 60;
+      return json(result, 429, { "Retry-After": String(retryAfter) });
+    }
     return json(result, result.error ? 400 : 200);
   } catch (error) {
     console.error(

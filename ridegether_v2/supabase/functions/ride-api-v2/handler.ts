@@ -11,6 +11,14 @@ import {
   searchPlaces,
   type TravelMode,
 } from "./route_helpers.ts";
+import {
+  canonicalizeIntegrityRequestV1,
+  formatCoordinate,
+  integrityMode,
+  sha256Hex,
+  verifyIntegrity,
+} from "./integrity.ts";
+import { logSecurityEvent } from "./security_log.ts";
 
 export type RideStatus = "waiting" | "active" | "ended";
 export type MemberRole = "leader" | "rider";
@@ -138,8 +146,22 @@ export interface CreateRideEventInput {
   routeVersion: number | null;
 }
 
+/** Read/foundation-only for now — no trial-mutation path exists yet. */
+export interface EntitlementRecord {
+  userId: string;
+  plan: "free" | "trial" | "premium";
+  trialStartedAt: string | null;
+  trialExpiresAt: string | null;
+  trialConsumed: boolean;
+  entitlementSource: string;
+  entitlementValidUntil: string | null;
+}
+
 export class RideApiError extends Error {
-  constructor(public readonly code: string) {
+  constructor(
+    public readonly code: string,
+    public readonly retryAfterSeconds?: number,
+  ) {
     super(code);
   }
 }
@@ -246,6 +268,88 @@ export interface RideApiDeps {
     travelMode: TravelMode,
   ): Promise<FastestRouteSummary>;
   currentTimeIso(): string;
+  /** Atomic fixed-window check; `scopeId` is a ride id or null for user-only limits. */
+  checkRateLimit(
+    subject: string,
+    action: string,
+    scopeId: string | null,
+    windowSeconds: number,
+    maxCount: number,
+  ): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
+  getCachedSosRouteSummary(
+    eventId: string,
+    memberId: string,
+    maxAgeSeconds: number,
+  ): Promise<SosRouteSummary | null>;
+  cacheSosRouteSummary(
+    eventId: string,
+    memberId: string,
+    summary: SosRouteSummary,
+  ): Promise<void>;
+  /** Lazily creates a default `free` row on first read. */
+  getOrCreateEntitlement(userId: string): Promise<EntitlementRecord>;
+}
+
+type RateLimitWindow = { windowSeconds: number; maxCount: number };
+
+/** Server-chosen per-action rate limits. Never derive the action key from
+ * client input. `ride_lookup` is shared by `preview` and `join` so a client
+ * can't dodge the limit by alternating between them. */
+const RATE_LIMITS: Record<string, RateLimitWindow[]> = {
+  create: [{ windowSeconds: 3600, maxCount: 5 }],
+  ride_lookup: [{ windowSeconds: 60, maxCount: 10 }],
+  state: [{ windowSeconds: 60, maxCount: 30 }],
+  route_options: [
+    { windowSeconds: 60, maxCount: 6 },
+    { windowSeconds: 3600, maxCount: 30 },
+  ],
+  select_route: [{ windowSeconds: 60, maxCount: 10 }],
+  location: [{ windowSeconds: 60, maxCount: 30 }],
+  chat_message: [{ windowSeconds: 60, maxCount: 20 }],
+  acknowledge_event: [{ windowSeconds: 60, maxCount: 20 }],
+  resolve_event: [{ windowSeconds: 60, maxCount: 20 }],
+  place_search: [
+    { windowSeconds: 10, maxCount: 15 },
+    { windowSeconds: 60, maxCount: 60 },
+  ],
+  place_details: [
+    { windowSeconds: 10, maxCount: 5 },
+    { windowSeconds: 60, maxCount: 30 },
+  ],
+  entitlement_state: [{ windowSeconds: 60, maxCount: 10 }],
+};
+
+async function enforceRateLimit(
+  deps: RideApiDeps,
+  userId: string,
+  action: keyof typeof RATE_LIMITS,
+  scopeId: string | null = null,
+): Promise<void> {
+  const windows = RATE_LIMITS[action];
+  let worstRetryAfter = 0;
+  let limited = false;
+  for (const window of windows) {
+    const result = await deps.checkRateLimit(
+      `user:${userId}`,
+      action,
+      scopeId,
+      window.windowSeconds,
+      window.maxCount,
+    );
+    if (!result.allowed) {
+      limited = true;
+      worstRetryAfter = Math.max(worstRetryAfter, result.retryAfterSeconds);
+    }
+  }
+  if (limited) {
+    logSecurityEvent("rate_limit_exceeded", {
+      action,
+      actorUserId: userId,
+      scopeId: scopeId ?? undefined,
+      retryAfterSeconds: worstRetryAfter,
+    });
+    throw new RideApiError("rate_limited", worstRetryAfter);
+  }
 }
 
 function asNonEmptyString(value: unknown): string | null {
@@ -260,8 +364,8 @@ const eventIdPattern =
 const messagePresets = new Map<string, { text: string; category: string }>([
   ["slow_down", { text: "Slow down", category: "normal" }],
   ["stopping", { text: "I am stopping", category: "normal" }],
-  ["break_5", { text: "Break — 5 minutes", category: "break" }],
-  ["break_10", { text: "Break — 10 minutes", category: "break" }],
+  ["break_5", { text: "Break - 5 minutes", category: "break" }],
+  ["break_10", { text: "Break - 10 minutes", category: "break" }],
   ["fuel_stop", { text: "Fuel stop", category: "break" }],
   ["restroom_stop", { text: "Restroom stop", category: "break" }],
   ["food_water", { text: "Food/water stop", category: "break" }],
@@ -384,6 +488,7 @@ async function handleCreate(
   auth: AuthContext,
   body: Record<string, unknown>,
 ) {
+  await enforceRateLimit(deps, auth.userId, "create");
   const displayName = asNonEmptyString(body.displayName);
   if (!displayName) throw new RideApiError("display_name_required");
 
@@ -415,6 +520,49 @@ async function handleCreate(
     throw new RideApiError("invalid_travel_mode");
   }
 
+  // Phase 6 (observe-only, temporary proof point for the reusable Integrity
+  // pipeline): never affects whether ride creation succeeds. The expected
+  // hash is recomputed here from our own server-verified data — a client-
+  // supplied hash is never trusted directly. `integrityMode()` only decides
+  // whether a future enforce branch would act on the verdict; there is none
+  // yet, so this always just observes and logs.
+  try {
+    const canonical = canonicalizeIntegrityRequestV1("create", auth.userId, {
+      displayName,
+      name: asNonEmptyString(body.name) ?? "",
+      originPlaceId: asNonEmptyString(body.originPlaceId) ?? "",
+      originName,
+      originLat: formatCoordinate(originLat),
+      originLng: formatCoordinate(originLng),
+      destinationPlaceId: asNonEmptyString(body.destinationPlaceId) ?? "",
+      destinationName,
+      destinationLat: formatCoordinate(destinationLat),
+      destinationLng: formatCoordinate(destinationLng),
+      travelMode: String(travelMode),
+      behindThresholdM: String(behindThresholdM),
+    });
+    const expectedRequestHash = await sha256Hex(canonical);
+    const verdict = await verifyIntegrity({
+      integrityToken: body.integrityToken,
+      expectedRequestHash,
+    });
+    if (!verdict.trusted) {
+      logSecurityEvent("integrity_failed", {
+        action: "create",
+        actorUserId: auth.userId,
+        reason: verdict.reason,
+        mode: integrityMode(),
+      });
+    }
+  } catch (error) {
+    logSecurityEvent("integrity_failed", {
+      action: "create",
+      actorUserId: auth.userId,
+      reason: "verification_error",
+      mode: integrityMode(),
+    });
+  }
+
   const created = await deps.createRide({
     leaderUserId: auth.userId,
     displayName,
@@ -434,7 +582,12 @@ async function handleCreate(
   return { ride: created.ride, member: created.member };
 }
 
-async function handlePreview(deps: RideApiDeps, body: Record<string, unknown>) {
+async function handlePreview(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  await enforceRateLimit(deps, auth.userId, "ride_lookup");
   const code = normalizeRideCode(body.code);
   if (!code) throw new RideApiError("ride_not_found");
   const ride = await deps.getRideByCode(code);
@@ -449,6 +602,7 @@ async function handleJoin(
   auth: AuthContext,
   body: Record<string, unknown>,
 ) {
+  await enforceRateLimit(deps, auth.userId, "ride_lookup");
   const code = normalizeRideCode(body.code);
   if (!code) throw new RideApiError("ride_not_found");
   const ride = await deps.getRideByCode(code);
@@ -476,6 +630,7 @@ async function handleState(
 ) {
   const rideId = asNonEmptyString(body.rideId);
   if (!rideId) throw new RideApiError("ride_not_found");
+  await enforceRateLimit(deps, auth.userId, "state", rideId);
   const ride = await requireRide(deps, rideId);
   const member = await requireMember(deps, ride.id, auth.userId);
   return buildStatePayload(deps, ride, member);
@@ -488,6 +643,7 @@ async function handleRouteOptions(
 ) {
   const rideId = asNonEmptyString(body.rideId);
   if (!rideId) throw new RideApiError("ride_not_found");
+  await enforceRateLimit(deps, auth.userId, "route_options", rideId);
   const ride = await requireRide(deps, rideId);
   requireLeader(ride, auth.userId);
 
@@ -519,6 +675,7 @@ async function handleSelectRoute(
 ) {
   const rideId = asNonEmptyString(body.rideId);
   if (!rideId) throw new RideApiError("ride_not_found");
+  await enforceRateLimit(deps, auth.userId, "select_route", rideId);
   const ride = await requireRide(deps, rideId);
   requireLeader(ride, auth.userId);
 
@@ -634,6 +791,7 @@ async function handleLocation(
 ) {
   const rideId = asNonEmptyString(body.rideId);
   if (!rideId) throw new RideApiError("ride_not_found");
+  await enforceRateLimit(deps, auth.userId, "location", rideId);
   const ride = await requireRide(deps, rideId);
   const member = await requireMember(deps, ride.id, auth.userId);
 
@@ -733,6 +891,9 @@ async function handleCreateEvent(
     ? "talk"
     : null;
   if (!type) throw new RideApiError("invalid_event_type");
+  if (type === "talk") {
+    await enforceRateLimit(deps, auth.userId, "chat_message", rideId);
+  }
   const { member } = await requireActiveRideAndMember(deps, auth, rideId);
 
   const existing = await deps.getEvent(rideId, eventId);
@@ -743,7 +904,10 @@ async function handleCreateEvent(
     return { event: existing };
   }
 
-  const payload = parseEventPayload(type, body.payload);
+  const parsedPayload = parseEventPayload(type, body.payload);
+  const payload = type === "talk"
+    ? { ...parsedPayload, senderName: member.displayName }
+    : parsedPayload;
   const latitude = body.latitude == null ? null : Number(body.latitude);
   const longitude = body.longitude == null ? null : Number(body.longitude);
   const accuracyM = body.accuracyM == null ? null : Number(body.accuracyM);
@@ -803,6 +967,7 @@ async function handleAcknowledgeEvent(
   const rideId = asNonEmptyString(body.rideId);
   const eventId = asNonEmptyString(body.eventId);
   if (!rideId || !eventId) throw new RideApiError("event_not_found");
+  await enforceRateLimit(deps, auth.userId, "acknowledge_event", rideId);
   const { member } = await requireActiveRideAndMember(deps, auth, rideId);
   const event = await deps.getEvent(rideId, eventId);
   if (!event || event.type !== "sos") {
@@ -839,6 +1004,7 @@ async function handleResolveEvent(
   const rideId = asNonEmptyString(body.rideId);
   const eventId = asNonEmptyString(body.eventId);
   if (!rideId || !eventId) throw new RideApiError("event_not_found");
+  await enforceRateLimit(deps, auth.userId, "resolve_event", rideId);
   const { ride, member } = await requireActiveRideAndMember(
     deps,
     auth,
@@ -864,7 +1030,7 @@ async function handleSosRouteSummary(
   const eventId = asNonEmptyString(body.eventId);
   if (!rideId || !eventId) throw new RideApiError("event_not_found");
 
-  const { ride } = await requireActiveRideAndMember(deps, auth, rideId);
+  const { ride, member } = await requireActiveRideAndMember(deps, auth, rideId);
 
   const receiverLatitude = body.receiverLatitude;
   const receiverLongitude = body.receiverLongitude;
@@ -887,6 +1053,12 @@ async function handleSosRouteSummary(
   if (event.status === "resolved") {
     throw new RideApiError("sos_not_active");
   }
+
+  // Cache is per (event, responder) since each responder has a different live
+  // position; short TTL absorbs rapid client polling without ever hard-blocking
+  // a genuine emergency request.
+  const cached = await deps.getCachedSosRouteSummary(eventId, member.id, 15);
+  if (cached) return { routeSummary: cached };
 
   const locations = await deps.listLatestLocations(rideId);
   const liveLocation = locations
@@ -929,13 +1101,16 @@ async function handleSosRouteSummary(
     receiverLocationRecordedAt: receiverRecordedAt,
     calculatedAt: deps.currentTimeIso(),
   };
+  await deps.cacheSosRouteSummary(eventId, member.id, routeSummary);
   return { routeSummary };
 }
 
 async function handlePlaceSearch(
   deps: RideApiDeps,
+  auth: AuthContext,
   body: Record<string, unknown>,
 ) {
+  await enforceRateLimit(deps, auth.userId, "place_search");
   const input = asNonEmptyString(body.input);
   const sessionToken = asNonEmptyString(body.sessionToken);
   if (!input || !sessionToken) return { suggestions: [] };
@@ -962,13 +1137,43 @@ async function handlePlaceSearch(
 
 async function handlePlaceDetails(
   deps: RideApiDeps,
+  auth: AuthContext,
   body: Record<string, unknown>,
 ) {
+  await enforceRateLimit(deps, auth.userId, "place_details");
   const placeId = asNonEmptyString(body.placeId);
   const sessionToken = asNonEmptyString(body.sessionToken);
   if (!placeId || !sessionToken) throw new RideApiError("place_required");
   const place = await deps.getPlaceDetails(placeId, sessionToken);
   return { place };
+}
+
+/** Fail-closed: any missing/invalid/expired expiry on a non-free plan reports
+ * `free` rather than risk granting unlimited access from bad data. `NULL`
+ * never means "forever" — a future non-expiring entitlement must model that
+ * explicitly instead. */
+export function computeEffectivePlan(
+  entitlement: EntitlementRecord,
+  now: Date,
+): EntitlementRecord["plan"] {
+  if (entitlement.plan === "free") return "free";
+  if (!entitlement.entitlementValidUntil) return "free";
+  const expiry = new Date(entitlement.entitlementValidUntil).getTime();
+  if (!Number.isFinite(expiry) || now.getTime() >= expiry) return "free";
+  return entitlement.plan;
+}
+
+async function handleEntitlementState(deps: RideApiDeps, auth: AuthContext) {
+  await enforceRateLimit(deps, auth.userId, "entitlement_state");
+  const entitlement = await deps.getOrCreateEntitlement(auth.userId);
+  const now = new Date();
+  return {
+    effectivePlan: computeEffectivePlan(entitlement, now),
+    trialConsumed: entitlement.trialConsumed,
+    trialExpiresAt: entitlement.trialExpiresAt,
+    entitlementValidUntil: entitlement.entitlementValidUntil,
+    serverTime: now.toISOString(),
+  };
 }
 
 /** Single entrypoint the HTTP handler (and tests) dispatch every action through. */
@@ -982,7 +1187,7 @@ export async function handleRideApiAction(
       case "create":
         return await handleCreate(deps, auth, body);
       case "preview":
-        return await handlePreview(deps, body);
+        return await handlePreview(deps, auth, body);
       case "join":
         return await handleJoin(deps, auth, body);
       case "state":
@@ -1012,9 +1217,11 @@ export async function handleRideApiAction(
       case "sos_route_summary":
         return await handleSosRouteSummary(deps, auth, body);
       case "place_search":
-        return await handlePlaceSearch(deps, body);
+        return await handlePlaceSearch(deps, auth, body);
       case "place_details":
-        return await handlePlaceDetails(deps, body);
+        return await handlePlaceDetails(deps, auth, body);
+      case "entitlement_state":
+        return await handleEntitlementState(deps, auth);
       default:
         return { error: "unknown_action" };
     }
@@ -1028,6 +1235,24 @@ export async function handleRideApiAction(
       "active_route_change_not_enabled",
       "invalid_travel_mode",
     ]);
+    const authorizationCodes = new Set([
+      "leader_only",
+      "not_a_member",
+      "leader_must_end",
+      "event_resolve_forbidden",
+      "cannot_acknowledge_own_sos",
+    ]);
+    const errorCode = error && typeof error === "object" && "message" in error
+      ? String(error.message)
+      : null;
+    if (errorCode && authorizationCodes.has(errorCode)) {
+      logSecurityEvent("authorization_failed", {
+        action: typeof body.action === "string" ? body.action : undefined,
+        code: errorCode,
+        actorUserId: auth.userId,
+        scopeId: typeof body.rideId === "string" ? body.rideId : undefined,
+      });
+    }
     if (
       error && typeof error === "object" && "message" in error &&
       knownCodes.has(String(error.message))
@@ -1035,7 +1260,9 @@ export async function handleRideApiAction(
       return { error: String(error.message) };
     }
     if (error instanceof RideApiError) {
-      return { error: error.code };
+      return error.retryAfterSeconds !== undefined
+        ? { error: error.code, retryAfterSeconds: error.retryAfterSeconds }
+        : { error: error.code };
     }
     console.error("ride-api unhandled error", error);
     return { error: "server_error" };
@@ -1262,27 +1489,10 @@ export function createSupabaseRideApiDeps(
     },
 
     async listEvents(rideId) {
-      const [openSosResult, recentResult] = await Promise.all([
-        supabase.from("ride_events").select().eq("ride_id", rideId)
-          .eq("type", "sos").neq("status", "resolved"),
-        supabase.from("ride_events").select().eq("ride_id", rideId)
-          .order("created_at", { ascending: false }).limit(50),
-      ]);
-      if (openSosResult.error) throw openSosResult.error;
-      if (recentResult.error) throw recentResult.error;
-      const byId = new Map<string, RideEventRecord>();
-      for (
-        const row of [
-          ...(openSosResult.data ?? []),
-          ...(recentResult.data ?? []),
-        ]
-      ) {
-        const event = mapEvent(row);
-        byId.set(event.id, event);
-      }
-      return [...byId.values()].sort((a, b) =>
-        b.createdAt.localeCompare(a.createdAt)
-      );
+      const { data, error } = await supabase.from("ride_events").select()
+        .eq("ride_id", rideId).order("created_at", { ascending: false });
+      if (error) throw error;
+      return (data ?? []).map(mapEvent);
     },
 
     async listEventAcknowledgements(rideId) {
@@ -1437,5 +1647,59 @@ export function createSupabaseRideApiDeps(
         googleApiKey,
       ),
     currentTimeIso: () => new Date().toISOString(),
+
+    async checkRateLimit(subject, action, scopeId, windowSeconds, maxCount) {
+      const { data, error } = await supabase.rpc("rate_limit_check", {
+        p_subject: subject,
+        p_action: action,
+        p_scope_id: scopeId ?? "-",
+        p_window_seconds: windowSeconds,
+        p_max_count: maxCount,
+      }).single();
+      if (error) throw error;
+      return {
+        allowed: data.allowed as boolean,
+        retryAfterSeconds: data.retry_after_seconds as number,
+      };
+    },
+
+    async getCachedSosRouteSummary(eventId, memberId, maxAgeSeconds) {
+      const { data, error } = await supabase.rpc(
+        "sos_route_summary_cache_get",
+        {
+          p_event_id: eventId,
+          p_member_id: memberId,
+          p_max_age_seconds: maxAgeSeconds,
+        },
+      );
+      if (error) throw error;
+      return (data as SosRouteSummary | null) ?? null;
+    },
+
+    async cacheSosRouteSummary(eventId, memberId, summary) {
+      const { error } = await supabase.rpc("sos_route_summary_cache_put", {
+        p_event_id: eventId,
+        p_member_id: memberId,
+        p_summary: summary,
+      });
+      if (error) throw error;
+    },
+
+    async getOrCreateEntitlement(userId) {
+      const { data, error } = await supabase
+        .rpc("entitlement_get_or_create", { p_user_id: userId })
+        .single();
+      if (error) throw error;
+      return {
+        userId: data.user_id as string,
+        plan: data.plan as EntitlementRecord["plan"],
+        trialStartedAt: (data.trial_started_at as string | null) ?? null,
+        trialExpiresAt: (data.trial_expires_at as string | null) ?? null,
+        trialConsumed: data.trial_consumed as boolean,
+        entitlementSource: data.entitlement_source as string,
+        entitlementValidUntil:
+          (data.entitlement_valid_until as string | null) ?? null,
+      };
+    },
   };
 }
