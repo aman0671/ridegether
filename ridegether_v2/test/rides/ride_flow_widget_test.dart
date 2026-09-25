@@ -78,10 +78,7 @@ void main() {
       await _joinAs(tester, status: 'active');
 
       expect(find.text('Waiting Room'), findsNothing);
-      expect(
-        find.byKey(const Key('chooseAnotherRouteButton')),
-        findsNothing,
-      );
+      expect(find.byKey(const Key('chooseAnotherRouteButton')), findsNothing);
       expect(
         find.text('No route is available for this ride yet.'),
         findsOneWidget,

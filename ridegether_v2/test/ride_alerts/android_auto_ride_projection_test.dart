@@ -164,6 +164,7 @@ class _FakeMarkerMap implements GroupMarkerMap {
   Future<void> removeMarkers(List<Marker> markers) async {
     removed.addAll(markers);
   }
+
   @override
   Future<ImageDescriptor> registerImage(
     ByteData image, {
@@ -440,24 +441,27 @@ void main() {
     },
   );
 
-  test('retries an instant message when the car host rejects the first send', () async {
-    await projection.attach();
-    carSurface.failNextMessage = true;
-    await coordinator.mergeEvents([
-      _messageEvent(id: 'm-1', memberId: 'other', text: 'Slow down'),
-    ]);
-    await _flush();
-    expect(
-      carSurface.sentEvents.where((event) => event.name == 'showMessage'),
-      isEmpty,
-    );
+  test(
+    'retries an instant message when the car host rejects the first send',
+    () async {
+      await projection.attach();
+      carSurface.failNextMessage = true;
+      await coordinator.mergeEvents([
+        _messageEvent(id: 'm-1', memberId: 'other', text: 'Slow down'),
+      ]);
+      await _flush();
+      expect(
+        carSurface.sentEvents.where((event) => event.name == 'showMessage'),
+        isEmpty,
+      );
 
-    await coordinator.updateMemberNames({'other': 'Alex'});
-    await _flush();
+      await coordinator.updateMemberNames({'other': 'Alex'});
+      await _flush();
 
-    expect(
-      carSurface.sentEvents.where((event) => event.name == 'showMessage'),
-      hasLength(1),
-    );
-  });
+      expect(
+        carSurface.sentEvents.where((event) => event.name == 'showMessage'),
+        hasLength(1),
+      );
+    },
+  );
 }

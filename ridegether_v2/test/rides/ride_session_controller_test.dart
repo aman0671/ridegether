@@ -154,36 +154,49 @@ void main() {
     },
   );
 
-  test('transient cold recovery failure returns to idle without a form banner', () async {
-    final controller = RideSessionController(
-      RideApi(FakeRideApiClient([{'error': 'server_error'}])),
-    );
+  test(
+    'transient cold recovery failure returns to idle without a form banner',
+    () async {
+      final controller = RideSessionController(
+        RideApi(
+          FakeRideApiClient([
+            {'error': 'server_error'},
+          ]),
+        ),
+      );
 
-    expect(await controller.restoreActiveRide('old-ride', 'old-member'), isFalse);
+      expect(
+        await controller.restoreActiveRide('old-ride', 'old-member'),
+        isFalse,
+      );
 
-    expect(controller.state.status, RideSessionStatus.idle);
-    expect(controller.state.errorMessage, isNull);
-  });
+      expect(controller.state.status, RideSessionStatus.idle);
+      expect(controller.state.errorMessage, isNull);
+    },
+  );
 
-  test('transient active-ride refresh failures do not surface a stale banner', () async {
-    final client = FakeRideApiClient([
-      {
-        'ride': {...rideJson, 'status': 'active'},
-        'activeRoute': canonicalRouteJson,
-        'members': [memberJson],
-        'locations': [locationJson],
-        'events': const [],
-        'myMemberId': 'member-1',
-      },
-      {'error': 'server_error'},
-    ]);
-    final controller = RideSessionController(RideApi(client));
-    expect(await controller.restoreActiveRide('ride-1', 'member-1'), isTrue);
+  test(
+    'transient active-ride refresh failures do not surface a stale banner',
+    () async {
+      final client = FakeRideApiClient([
+        {
+          'ride': {...rideJson, 'status': 'active'},
+          'activeRoute': canonicalRouteJson,
+          'members': [memberJson],
+          'locations': [locationJson],
+          'events': const [],
+          'myMemberId': 'member-1',
+        },
+        {'error': 'server_error'},
+      ]);
+      final controller = RideSessionController(RideApi(client));
+      expect(await controller.restoreActiveRide('ride-1', 'member-1'), isTrue);
 
-    await controller.refresh();
+      await controller.refresh();
 
-    expect(controller.state.status, RideSessionStatus.activeRide);
-    expect(controller.state.errorMessage, isNull);
-    expect(controller.state.activeRoute?.version, 1);
-  });
+      expect(controller.state.status, RideSessionStatus.activeRide);
+      expect(controller.state.errorMessage, isNull);
+      expect(controller.state.activeRoute?.version, 1);
+    },
+  );
 }

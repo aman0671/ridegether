@@ -28,9 +28,7 @@ void main() {
   testWidgets('renders its child', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
-        home: Scaffold(
-          body: ResponsiveDialogWidth(child: Text('hello')),
-        ),
+        home: Scaffold(body: ResponsiveDialogWidth(child: Text('hello'))),
       ),
     );
 

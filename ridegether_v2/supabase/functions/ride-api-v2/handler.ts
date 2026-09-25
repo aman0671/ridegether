@@ -416,6 +416,7 @@ function parseEventPayload(
     if (!preset) throw new RideApiError("invalid_message_preset");
     return { presetCode, text: preset.text, category: preset.category };
   }
+  // deno-lint-ignore no-control-regex -- control characters are rejected intentionally.
   if ([...rawText].length > 120 || /[\u0000-\u001f\u007f]/u.test(rawText)) {
     throw new RideApiError("invalid_message");
   }
@@ -577,7 +578,7 @@ async function handleCreate(
         mode: integrityMode(),
       });
     }
-  } catch (error) {
+  } catch {
     logSecurityEvent("integrity_failed", {
       action: "create",
       actorUserId: auth.userId,
@@ -1347,8 +1348,8 @@ function generateRideCode(): string {
   return `${segment(4)}-${segment(4)}`;
 }
 
-// deno-lint-ignore no-explicit-any
 export function createSupabaseRideApiDeps(
+  // deno-lint-ignore no-explicit-any -- Supabase's generated client surface is injected here.
   supabase: any,
   googleApiKey: string,
 ): RideApiDeps {
@@ -1694,9 +1695,9 @@ export function createSupabaseRideApiDeps(
       }
       return {
         ride: mapRide(payload.ride),
-        cleanupUserIds: payload.cleanupUserIds.filter((value): value is string =>
-          typeof value === "string"
-        ),
+        cleanupUserIds: payload.cleanupUserIds.filter((
+          value,
+        ): value is string => typeof value === "string"),
       };
     },
 

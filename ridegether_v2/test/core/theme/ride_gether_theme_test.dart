@@ -31,10 +31,7 @@ void main() {
         rideGetherTheme.colorScheme.surfaceContainerHighest,
         RideGetherColors.bgRaised,
       );
-      expect(
-        rideGetherTheme.colorScheme.primary,
-        RideGetherColors.accentSolid,
-      );
+      expect(rideGetherTheme.colorScheme.primary, RideGetherColors.accentSolid);
       expect(rideGetherTheme.colorScheme.error, RideGetherColors.dangerSolid);
       expect(rideGetherTheme.cardTheme.color, RideGetherColors.bgRaised);
       expect(
@@ -53,10 +50,7 @@ void main() {
         greaterThanOrEqualTo(4.5),
       );
       expect(
-        _contrastRatio(
-          RideGetherColors.textPrimary,
-          RideGetherColors.bgRaised,
-        ),
+        _contrastRatio(RideGetherColors.textPrimary, RideGetherColors.bgRaised),
         greaterThanOrEqualTo(4.5),
       );
       expect(

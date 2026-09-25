@@ -201,18 +201,17 @@ class RideAlertCoordinator {
   }
 
   /// The integration calls this after subscription, never before authorization.
-  Future<void> onSubscribed() =>
-      _refresh ??= _refreshAuthoritative()
-          .catchError((Object error) {
-            if (!_disposed) {
-              _online = false;
-              _diagnostics.add(error.toString());
-              _emit();
-            }
-          })
-          .whenComplete(() {
-            _refresh = null;
-          });
+  Future<void> onSubscribed() => _refresh ??= _refreshAuthoritative()
+      .catchError((Object error) {
+        if (!_disposed) {
+          _online = false;
+          _diagnostics.add(error.toString());
+          _emit();
+        }
+      })
+      .whenComplete(() {
+        _refresh = null;
+      });
   Future<void> _refreshAuthoritative() async {
     if (_disposed) return;
     final refreshed = await api.getState(rideId);

@@ -32,9 +32,7 @@ class AmbientBackground extends StatelessWidget {
                       RideGetherColors.accentGradientStart.withValues(
                         alpha: 0.06,
                       ),
-                      RideGetherColors.accentGradientStart.withValues(
-                        alpha: 0,
-                      ),
+                      RideGetherColors.accentGradientStart.withValues(alpha: 0),
                     ],
                   ),
                 ),

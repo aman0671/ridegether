@@ -13,6 +13,8 @@ class PendingAuth implements AuthClient {
   @override
   String? get currentUserId => null;
   @override
+  bool get currentUserIsAnonymous => true;
+  @override
   Future<String> signInAnonymously() {
     calls++;
     return result.future;

@@ -2,9 +2,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ridegether_v2/features/auth/auth_bootstrap.dart';
 
 class FakeAuthClient implements AuthClient {
-  FakeAuthClient({this.currentUserId, this.createdId = 'new-user'});
+  FakeAuthClient({
+    this.currentUserId,
+    this.currentUserIsAnonymous = false,
+    this.createdId = 'new-user',
+  });
   @override
   String? currentUserId;
+  @override
+  bool currentUserIsAnonymous;
   final String createdId;
   int signInCalls = 0;
 
@@ -12,6 +18,7 @@ class FakeAuthClient implements AuthClient {
   Future<String> signInAnonymously() async {
     signInCalls++;
     currentUserId = createdId;
+    currentUserIsAnonymous = true;
     return createdId;
   }
 }

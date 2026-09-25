@@ -49,9 +49,8 @@ class _WaitingRoomScreenState extends State<WaitingRoomScreen> {
     try {
       await Clipboard.setData(ClipboardData(text: code));
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Join code copied')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Join code copied')));
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(

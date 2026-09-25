@@ -441,9 +441,9 @@ class FakeRideApiDeps implements RideApiDeps {
       status: "ended" as const,
       endedAt: new Date().toISOString(),
     };
-    const cleanupUserIds = (this.membersByRide.get(rideId) ?? []).map((member) =>
-      member.userId
-    );
+    const cleanupUserIds = (this.membersByRide.get(rideId) ?? []).map((
+      member,
+    ) => member.userId);
     this.cleanedRideIds.push(rideId);
     this.rides.delete(rideId);
     this.membersByRide.delete(rideId);
@@ -1510,9 +1510,9 @@ Deno.test("chat history and sender identity survive leave and rejoin", async () 
   assertEquals(events.length, 1);
   assertEquals(events[0].payload.senderName, "Aman Kumar");
   assertEquals(events[0].payload.text, "I will rejoin shortly");
-  const riderMembers = (rejoined.members as RideMemberRecord[]).filter((member) =>
-    member.userId === "rider-1"
-  );
+  const riderMembers = (rejoined.members as RideMemberRecord[]).filter((
+    member,
+  ) => member.userId === "rider-1");
   assertEquals(riderMembers.length, 1);
   assertEquals(riderMembers[0].id, originalMember.id);
   assertEquals(riderMembers[0].leftAt, null);

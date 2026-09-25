@@ -30,7 +30,9 @@ class BrandIconChip extends StatelessWidget {
     final disabled = onPressed == null;
     final Color color = disabled
         ? RideGetherColors.textDisabled
-        : (isActive ? RideGetherColors.accentSolid : RideGetherColors.textSecondary);
+        : (isActive
+              ? RideGetherColors.accentSolid
+              : RideGetherColors.textSecondary);
     return Semantics(
       button: true,
       enabled: !disabled,
@@ -47,11 +49,7 @@ class BrandIconChip extends StatelessWidget {
             customBorder: const CircleBorder(),
             onTap: onPressed,
             child: Center(
-              child: Icon(
-                isActive ? activeIcon : icon,
-                color: color,
-                size: 22,
-              ),
+              child: Icon(isActive ? activeIcon : icon, color: color, size: 22),
             ),
           ),
         ),

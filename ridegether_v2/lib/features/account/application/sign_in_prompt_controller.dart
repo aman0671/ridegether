@@ -1,10 +1,8 @@
 import '../data/sign_in_prompt_store.dart';
 
 class SignInPromptController {
-  SignInPromptController({
-    required this._store,
-    DateTime Function()? clock,
-  }) : _clock = clock ?? DateTime.now;
+  SignInPromptController({required this._store, DateTime Function()? clock})
+    : _clock = clock ?? DateTime.now;
 
   static const suppressionDuration = Duration(days: 14);
 

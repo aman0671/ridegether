@@ -39,34 +39,35 @@ void main() {
     },
   );
 
-  testWidgets('a full-screen tap skips while the video is loading exactly once', (
-    tester,
-  ) async {
-    final initializationGate = Completer<void>();
-    final player = _FakeOpeningVideoPlayer(
-      initializationGate: initializationGate,
-    );
-    var completions = 0;
+  testWidgets(
+    'a full-screen tap skips while the video is loading exactly once',
+    (tester) async {
+      final initializationGate = Completer<void>();
+      final player = _FakeOpeningVideoPlayer(
+        initializationGate: initializationGate,
+      );
+      var completions = 0;
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: OpeningExperience(
-          player: player,
-          onComplete: () => completions += 1,
+      await tester.pumpWidget(
+        MaterialApp(
+          home: OpeningExperience(
+            player: player,
+            onComplete: () => completions += 1,
+          ),
         ),
-      ),
-    );
+      );
 
-    await tester.tap(find.byKey(const Key('opening-surface')));
-    await tester.pump();
-    expect(completions, 1);
+      await tester.tap(find.byKey(const Key('opening-surface')));
+      await tester.pump();
+      expect(completions, 1);
 
-    initializationGate.complete();
-    await tester.pump();
-    player.finish();
-    await tester.pump();
-    expect(completions, 1);
-  });
+      initializationGate.complete();
+      await tester.pump();
+      player.finish();
+      await tester.pump();
+      expect(completions, 1);
+    },
+  );
 
   testWidgets('a full-screen tap skips during playback without visible copy', (
     tester,

@@ -31,15 +31,11 @@ void main() {
     });
 
     test('keeps the Google iOS key outside tracked configuration', () {
-      final debugConfig = File(
-        'ios/Flutter/Debug.xcconfig',
-      ).readAsStringSync();
-      final releaseConfig = File(
-        'ios/Flutter/Release.xcconfig',
-      ).readAsStringSync();
-      final example = File(
-        'ios/Flutter/Secrets.xcconfig.example',
-      ).readAsStringSync();
+      final debugConfig = File('ios/Flutter/Debug.xcconfig').readAsStringSync();
+      final releaseConfig = File('ios/Flutter/Release.xcconfig')
+          .readAsStringSync();
+      final example = File('ios/Flutter/Secrets.xcconfig.example')
+          .readAsStringSync();
 
       expect(debugConfig, contains('#include? "Secrets.xcconfig"'));
       expect(releaseConfig, contains('#include? "Secrets.xcconfig"'));

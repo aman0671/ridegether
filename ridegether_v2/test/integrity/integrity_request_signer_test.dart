@@ -30,43 +30,37 @@ void main() {
       expect(a, b);
     });
 
-    test(
-      'changing a protected field after the hash was generated produces a mismatch',
-      () async {
-        final original = IntegrityRequestSigner.canonicalizeV1(
-          operation: 'create',
-          userId: 'user-1',
-          fields: {'destinationName': 'Destination A'},
-        );
-        final tampered = IntegrityRequestSigner.canonicalizeV1(
-          operation: 'create',
-          userId: 'user-1',
-          fields: {'destinationName': 'Destination B (swapped)'},
-        );
-        expect(original == tampered, isFalse);
+    test('changing a protected field after the hash was generated produces a mismatch', () async {
+      final original = IntegrityRequestSigner.canonicalizeV1(
+        operation: 'create',
+        userId: 'user-1',
+        fields: {'destinationName': 'Destination A'},
+      );
+      final tampered = IntegrityRequestSigner.canonicalizeV1(
+        operation: 'create',
+        userId: 'user-1',
+        fields: {'destinationName': 'Destination B (swapped)'},
+      );
+      expect(original == tampered, isFalse);
 
-        final signerA = IntegrityRequestSigner(
-          _FakeTokenProvider(tokenToReturn: 'token'),
-        );
-        final attestationA = await signerA.attest(
-          operation: 'create',
-          userId: 'user-1',
-          fields: {'destinationName': 'Destination A'},
-        );
-        final signerB = IntegrityRequestSigner(
-          _FakeTokenProvider(tokenToReturn: 'token'),
-        );
-        final attestationB = await signerB.attest(
-          operation: 'create',
-          userId: 'user-1',
-          fields: {'destinationName': 'Destination B (swapped)'},
-        );
-        expect(
-          attestationA!.requestHash == attestationB!.requestHash,
-          isFalse,
-        );
-      },
-    );
+      final signerA = IntegrityRequestSigner(
+        _FakeTokenProvider(tokenToReturn: 'token'),
+      );
+      final attestationA = await signerA.attest(
+        operation: 'create',
+        userId: 'user-1',
+        fields: {'destinationName': 'Destination A'},
+      );
+      final signerB = IntegrityRequestSigner(
+        _FakeTokenProvider(tokenToReturn: 'token'),
+      );
+      final attestationB = await signerB.attest(
+        operation: 'create',
+        userId: 'user-1',
+        fields: {'destinationName': 'Destination B (swapped)'},
+      );
+      expect(attestationA!.requestHash == attestationB!.requestHash, isFalse);
+    });
   });
 
   test('formatCoordinate produces stable fixed-precision text', () {
@@ -75,15 +69,18 @@ void main() {
   });
 
   group('IntegrityRequestSigner.attest', () {
-    test('returns null when the token provider has no token, never throws', () async {
-      final signer = IntegrityRequestSigner(_FakeTokenProvider());
-      final result = await signer.attest(
-        operation: 'create',
-        userId: 'user-1',
-        fields: const {},
-      );
-      expect(result, isNull);
-    });
+    test(
+      'returns null when the token provider has no token, never throws',
+      () async {
+        final signer = IntegrityRequestSigner(_FakeTokenProvider());
+        final result = await signer.attest(
+          operation: 'create',
+          userId: 'user-1',
+          fields: const {},
+        );
+        expect(result, isNull);
+      },
+    );
 
     test('returns the token bound to the computed request hash', () async {
       final provider = _FakeTokenProvider(tokenToReturn: 'the-token');

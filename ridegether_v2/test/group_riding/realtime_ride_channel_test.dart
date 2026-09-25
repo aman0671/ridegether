@@ -271,7 +271,8 @@ class FakeAdapter implements RealtimeChannelAdapter {
   final _eventBroadcasts = StreamController<Map<String, dynamic>>.broadcast();
   final _acknowledgementBroadcasts =
       StreamController<Map<String, dynamic>>.broadcast();
-  final _membershipBroadcasts = StreamController<Map<String, dynamic>>.broadcast();
+  final _membershipBroadcasts =
+      StreamController<Map<String, dynamic>>.broadcast();
   final _disposeCompleter = Completer<void>();
   void Function(RealtimeAdapterStatus status)? _statusListener;
   bool subscribed = false;

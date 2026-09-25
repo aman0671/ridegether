@@ -25,6 +25,7 @@ abstract interface class RealtimeRideChannel {
   Stream<LiveRiderState> get states;
   Stream<RideEvent> get events;
   Stream<RideEventAcknowledgement> get acknowledgements;
+
   /// Fires (with no payload) whenever a member joins or leaves the ride, so a
   /// listener can trigger one immediate authoritative `state` refresh.
   Stream<void> get membershipChanges;
@@ -327,7 +328,10 @@ class SupabaseRealtimeChannelAdapter implements RealtimeChannelAdapter {
           event: 'ride_event_acknowledgement',
           callback: _acknowledgementBroadcasts.add,
         )
-        .onBroadcast(event: 'member_joined', callback: _membershipBroadcasts.add)
+        .onBroadcast(
+          event: 'member_joined',
+          callback: _membershipBroadcasts.add,
+        )
         .onBroadcast(event: 'member_left', callback: _membershipBroadcasts.add);
   }
 

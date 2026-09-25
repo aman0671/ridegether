@@ -26,7 +26,9 @@ class FakeIdentityCleanupDeps implements IdentityCleanupDeps {
   removeAvatar(path: string): Promise<void> {
     this.operations.push(`avatar:${path}`);
     if (this.failAvatarFor.has(path)) {
-      return Promise.reject(new DOMException("private storage detail", "StorageError"));
+      return Promise.reject(
+        new DOMException("private storage detail", "StorageError"),
+      );
     }
     return Promise.resolve();
   }
@@ -34,7 +36,9 @@ class FakeIdentityCleanupDeps implements IdentityCleanupDeps {
   deleteAuthUser(userId: string): Promise<void> {
     this.operations.push(`auth:${userId}`);
     if (this.failAuthFor.has(userId)) {
-      return Promise.reject(new DOMException("private auth detail", "AuthError"));
+      return Promise.reject(
+        new DOMException("private auth detail", "AuthError"),
+      );
     }
     this.users.delete(userId);
     return Promise.resolve();
@@ -67,7 +71,9 @@ Deno.test("automatic cleanup removes an inactive anonymous identity in storage-b
   const deps = new FakeIdentityCleanupDeps();
   deps.users.set("guest-1", { isAnonymous: true });
 
-  const result = await processPendingIdentityCleanup(deps, [pending("guest-1")]);
+  const result = await processPendingIdentityCleanup(deps, [
+    pending("guest-1"),
+  ]);
 
   assertEquals(result, "complete");
   assertEquals(deps.operations, [
@@ -83,7 +89,9 @@ Deno.test("automatic cleanup retains a linked account and its avatar", async () 
   const deps = new FakeIdentityCleanupDeps();
   deps.users.set("linked-1", { isAnonymous: false });
 
-  const result = await processPendingIdentityCleanup(deps, [pending("linked-1")]);
+  const result = await processPendingIdentityCleanup(deps, [
+    pending("linked-1"),
+  ]);
 
   assertEquals(result, "complete");
   assertEquals(deps.operations, [
@@ -98,7 +106,9 @@ Deno.test("cleanup defers a guest that is still referenced by an active ride", a
   deps.users.set("guest-1", { isAnonymous: true });
   deps.activeUsers.add("guest-1");
 
-  const result = await processPendingIdentityCleanup(deps, [pending("guest-1")]);
+  const result = await processPendingIdentityCleanup(deps, [
+    pending("guest-1"),
+  ]);
 
   assertEquals(result, "pending");
   assertEquals(deps.operations, ["active:guest-1"]);
@@ -133,7 +143,9 @@ Deno.test("storage and Auth failures preserve the queue with only an error class
       deps.failAuthFor.add("guest-1");
     }
 
-    const result = await processPendingIdentityCleanup(deps, [pending("guest-1")]);
+    const result = await processPendingIdentityCleanup(deps, [
+      pending("guest-1"),
+    ]);
 
     assertEquals(result, "pending");
     assertEquals(deps.operations.includes("finish:guest-1"), false);

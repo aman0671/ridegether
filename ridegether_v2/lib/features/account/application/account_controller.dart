@@ -6,10 +6,8 @@ import '../data/account_repository.dart';
 import '../domain/account_state.dart';
 
 class AccountController extends ChangeNotifier {
-  AccountController({
-    required this._repository,
-    required this._hasActiveRide,
-  }) : _state = _repository.current {
+  AccountController({required this._repository, required this._hasActiveRide})
+    : _state = _repository.current {
     _authSubscription = _repository.changes.listen(_handleAuthStateChange);
   }
 

@@ -88,9 +88,7 @@ ThemeData _buildTheme() {
       selectedColor: RideGetherColors.accentSolid.withValues(alpha: 0.16),
       side: const BorderSide(color: RideGetherColors.borderSubtle),
       labelStyle: const TextStyle(color: RideGetherColors.textPrimary),
-      secondaryLabelStyle: const TextStyle(
-        color: RideGetherColors.accentSolid,
-      ),
+      secondaryLabelStyle: const TextStyle(color: RideGetherColors.accentSolid),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(RideGetherRadii.button),
       ),
