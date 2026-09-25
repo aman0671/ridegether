@@ -10,10 +10,13 @@ import 'package:ridegether_v2/features/navigation/domain/navigation_progress_sam
 import 'package:ridegether_v2/features/navigation/domain/navigation_status.dart';
 import 'package:ridegether_v2/features/rides/domain/canonical_route.dart';
 
+Future<bool> _cancelMissingDisclosure() async => false;
+
 class NavigationSessionController {
   NavigationSessionController({
     required this._navigationService,
     required this._permissionService,
+    this.requestBackgroundLocationDisclosure,
     required CanonicalRoute route,
     bool initialAudioMuted = true,
     this.deviationThresholdM = 60,
@@ -25,6 +28,8 @@ class NavigationSessionController {
 
   final NavigationService _navigationService;
   final LocationPermissionService _permissionService;
+  final RequestBackgroundLocationDisclosure?
+  requestBackgroundLocationDisclosure;
   final CanonicalRoute _route;
   final List<RoutePoint> _canonicalPolyline;
   final double deviationThresholdM;
@@ -71,7 +76,10 @@ class NavigationSessionController {
 
   Future<void> _start() async {
     _setStatus(NavigationStatus.requestingPermission);
-    final permission = await _permissionService.ensureNavigationPermission();
+    final permission = await _permissionService.ensureNavigationPermission(
+      requestDisclosure:
+          requestBackgroundLocationDisclosure ?? _cancelMissingDisclosure,
+    );
     if (!_permissionReady.isCompleted) {
       _permissionReady.complete(permission == LocationPermissionResult.granted);
     }
@@ -79,6 +87,10 @@ class NavigationSessionController {
 
     if (permission == LocationPermissionResult.denied) {
       _setStatus(NavigationStatus.permissionDenied);
+      return;
+    }
+    if (permission == LocationPermissionResult.cancelled) {
+      _setStatus(NavigationStatus.permissionCancelled);
       return;
     }
     if (permission == LocationPermissionResult.permanentlyDenied) {
@@ -290,20 +302,26 @@ class NavigationSessionController {
 
   Future<void> setAudioMuted(bool muted) {
     final completer = Completer<void>();
-    _audioUpdateTail = _audioUpdateTail.then((_) async {
-      if (_disposed) throw StateError('Navigation has already stopped.');
-      final audio = _navigationService is NavigationAudioController
-          ? _navigationService as NavigationAudioController
-          : null;
-      if (audio == null) {
-        throw UnsupportedError('Navigation audio controls are unavailable.');
-      }
-      await audio.setAudioMuted(muted);
-      _desiredAudioMuted = muted;
-      completer.complete();
-    }).catchError((Object error, StackTrace stackTrace) {
-      if (!completer.isCompleted) completer.completeError(error, stackTrace);
-    });
+    _audioUpdateTail = _audioUpdateTail
+        .then((_) async {
+          if (_disposed) throw StateError('Navigation has already stopped.');
+          final audio = _navigationService is NavigationAudioController
+              ? _navigationService as NavigationAudioController
+              : null;
+          if (audio == null) {
+            throw UnsupportedError(
+              'Navigation audio controls are unavailable.',
+            );
+          }
+          await audio.setAudioMuted(muted);
+          _desiredAudioMuted = muted;
+          completer.complete();
+        })
+        .catchError((Object error, StackTrace stackTrace) {
+          if (!completer.isCompleted) {
+            completer.completeError(error, stackTrace);
+          }
+        });
     return completer.future;
   }
 

@@ -40,6 +40,7 @@ import '../../../core/widgets/brand_danger_button.dart';
 import '../../../core/widgets/brand_gradient_button.dart';
 import '../../../core/widgets/brand_icon_chip.dart';
 import '../../../core/widgets/responsive_dialog_width.dart';
+import 'background_location_disclosure.dart';
 
 void _debugLog(String message) {
   if (kDebugMode) debugPrint(message);
@@ -114,6 +115,7 @@ class LiveNavigationScreen extends StatefulWidget {
     this.navigationHostBuilder,
     this.locationServiceEnabledCheck,
     this.openLocationSettings,
+    this.requestBackgroundLocationDisclosure,
     this.terminalRideExitRequested = false,
   });
   final CanonicalRoute route;
@@ -142,6 +144,8 @@ class LiveNavigationScreen extends StatefulWidget {
   final NavigationHostBuilder? navigationHostBuilder;
   final LocationServiceEnabledCheck? locationServiceEnabledCheck;
   final OpenLocationSettings? openLocationSettings;
+  final RequestBackgroundLocationDisclosure?
+  requestBackgroundLocationDisclosure;
   final bool terminalRideExitRequested;
   @override
   State<LiveNavigationScreen> createState() => _LiveNavigationScreenState();
@@ -287,6 +291,9 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       permissionService:
           widget.permissionService ??
           LocationPermissionService.permissionHandler(),
+      requestBackgroundLocationDisclosure:
+          widget.requestBackgroundLocationDisclosure ??
+          () => BackgroundLocationDisclosure.show(context),
       route: widget.route,
       initialAudioMuted: _navigationAudioMuted,
     );
@@ -320,12 +327,12 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         );
       }
     });
-    if (_groupReady && _groupIsConfigured) {
+    if (_groupReady && _groupIsConfigured && await controller.permissionReady) {
       _publisher?.start(controller.progressSamples);
     }
     try {
       await controller.start();
-      _showRouteSafetyNotice();
+      if (await controller.permissionReady) _showRouteSafetyNotice();
     } catch (error) {
       if (mounted) {
         setState(() {
@@ -640,7 +647,12 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         return;
       }
       _replaceAuthoritativeState();
-      publisher.start(controller.progressSamples);
+      final navigationController = await _controllerReady.future;
+      if (!await navigationController.permissionReady) {
+        await _stopGroupLifecycle();
+        return;
+      }
+      publisher.start(navigationController.progressSamples);
       _groupReady = true;
       _attachOverlayIfPossible();
       if (coordinator != null) {
@@ -1510,6 +1522,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       switch (_status) {
         NavigationStatus.idle || NavigationStatus.requestingPermission =>
           'Allow location access to navigate.',
+        NavigationStatus.permissionCancelled =>
+          'Background location is needed to continue navigation.',
         NavigationStatus.permissionDenied =>
           'Location permission is needed for navigation.',
         NavigationStatus.permissionPermanentlyDenied =>
@@ -1568,6 +1582,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         {
           NavigationStatus.permissionDenied,
           NavigationStatus.permissionPermanentlyDenied,
+          NavigationStatus.permissionCancelled,
           NavigationStatus.error,
         }.contains(_status);
     final showMap = {

@@ -33,8 +33,34 @@ class _GrantedPermissions implements LocationPermissionAdapter {
       LocationPermissionState.granted;
 
   @override
+  Future<LocationPermissionState> backgroundStatus() async =>
+      LocationPermissionState.granted;
+
+  @override
   Future<LocationPermissionState> requestBackground() async =>
       LocationPermissionState.granted;
+}
+
+class _CancelledPermissions implements LocationPermissionAdapter {
+  final calls = <String>[];
+
+  @override
+  Future<LocationPermissionState> requestForeground() async {
+    calls.add('foreground');
+    return LocationPermissionState.granted;
+  }
+
+  @override
+  Future<LocationPermissionState> backgroundStatus() async {
+    calls.add('backgroundStatus');
+    return LocationPermissionState.denied;
+  }
+
+  @override
+  Future<LocationPermissionState> requestBackground() async {
+    calls.add('backgroundRequest');
+    return LocationPermissionState.granted;
+  }
 }
 
 class _TermsRequiredNavigationService implements NavigationService {
@@ -286,6 +312,7 @@ class _ActiveNavigationService
   final statuses = StreamController<NavigationStatus>.broadcast();
   final gps = StreamController<NavigationGpsHealth>.broadcast();
   final mutedValues = <bool>[];
+  final calls = <String>[];
 
   @override
   Stream<NavigationLocation> get snappedLocations => locations.stream;
@@ -301,6 +328,7 @@ class _ActiveNavigationService
 
   @override
   Future<void> initialize() async {
+    calls.add('initialize');
     if (autoEmitLocation) scheduleMicrotask(() => emitLocation());
   }
 
@@ -313,19 +341,27 @@ class _ActiveNavigationService
   );
 
   @override
-  Future<void> loadCanonicalRoute(CanonicalRoute route) async {}
+  Future<void> loadCanonicalRoute(CanonicalRoute route) async {
+    calls.add('loadRoute');
+  }
 
   @override
   Future<void> loadRejoinRoute({
     required RoutePoint rejoinPoint,
     required CanonicalRoute canonicalRoute,
-  }) async {}
+  }) async {
+    calls.add('loadRejoinRoute');
+  }
 
   @override
-  Future<void> startGuidance() async {}
+  Future<void> startGuidance() async {
+    calls.add('startGuidance');
+  }
 
   @override
-  Future<void> stopGuidance() async {}
+  Future<void> stopGuidance() async {
+    calls.add('stopGuidance');
+  }
 
   @override
   Future<void> setAudioMuted(bool muted) async => mutedValues.add(muted);
@@ -477,6 +513,50 @@ void main() {
         'Follow local signs and traffic rules.',
       ),
       findsOneWidget,
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('Not now does not initialize navigation or publish location', (
+    tester,
+  ) async {
+    final navigation = _ActiveNavigationService();
+    final permissions = _CancelledPermissions();
+    final disclosures = <String>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LiveNavigationScreen(
+          route: _route,
+          navigationService: navigation,
+          permissionService: LocationPermissionService(permissions),
+          requestBackgroundLocationDisclosure: () async {
+            disclosures.add('shown');
+            return false;
+          },
+          navigationHostBuilder: (_, _) => const SizedBox(),
+        ),
+      ),
+    );
+    await _pumpUntil(
+      tester,
+      () => find
+          .text('Background location is needed to continue navigation.')
+          .evaluate()
+          .isNotEmpty,
+    );
+
+    expect(permissions.calls, ['foreground', 'backgroundStatus']);
+    expect(disclosures, ['shown']);
+    expect(navigation.calls, isEmpty);
+    expect(
+      find.text(
+        'Routes may not reflect every restriction. '
+        'Follow local signs and traffic rules.',
+      ),
+      findsNothing,
     );
 
     await tester.pumpWidget(const SizedBox());

@@ -1,6 +1,7 @@
 enum NavigationStatus {
   idle,
   requestingPermission,
+  permissionCancelled,
   permissionDenied,
   permissionPermanentlyDenied,
   initializing,

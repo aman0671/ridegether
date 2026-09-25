@@ -241,6 +241,11 @@ class _GrantedPermissions implements LocationPermissionAdapter {
   @override
   Future<LocationPermissionState> requestForeground() async =>
       LocationPermissionState.granted;
+
+  @override
+  Future<LocationPermissionState> backgroundStatus() async =>
+      LocationPermissionState.granted;
+
   @override
   Future<LocationPermissionState> requestBackground() async =>
       LocationPermissionState.granted;

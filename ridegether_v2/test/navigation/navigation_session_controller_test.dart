@@ -15,8 +15,39 @@ class _GrantedPermissions implements LocationPermissionAdapter {
       LocationPermissionState.granted;
 
   @override
+  Future<LocationPermissionState> backgroundStatus() async =>
+      LocationPermissionState.granted;
+
+  @override
   Future<LocationPermissionState> requestBackground() async =>
       LocationPermissionState.granted;
+}
+
+class _CancelledDisclosurePermissions implements LocationPermissionAdapter {
+  _CancelledDisclosurePermissions({
+    this.backgroundRequestResult = LocationPermissionState.granted,
+  });
+
+  final LocationPermissionState backgroundRequestResult;
+  final calls = <String>[];
+
+  @override
+  Future<LocationPermissionState> requestForeground() async {
+    calls.add('foreground');
+    return LocationPermissionState.granted;
+  }
+
+  @override
+  Future<LocationPermissionState> backgroundStatus() async {
+    calls.add('backgroundStatus');
+    return LocationPermissionState.denied;
+  }
+
+  @override
+  Future<LocationPermissionState> requestBackground() async {
+    calls.add('backgroundRequest');
+    return backgroundRequestResult;
+  }
 }
 
 class _FakeNavigationService implements NavigationService {
@@ -127,6 +158,62 @@ void main() {
   tearDown(() async {
     await controller.dispose();
   });
+
+  test(
+    'disclosure cancellation stops before navigation service startup',
+    () async {
+      final permissions = _CancelledDisclosurePermissions();
+      controller = NavigationSessionController(
+        navigationService: service,
+        permissionService: LocationPermissionService(permissions),
+        requestBackgroundLocationDisclosure: () async {
+          permissions.calls.add('disclosure');
+          return false;
+        },
+        route: route,
+      );
+
+      await controller.start();
+
+      expect(controller.currentStatus, NavigationStatus.permissionCancelled);
+      expect(await controller.permissionReady, isFalse);
+      expect(permissions.calls, [
+        'foreground',
+        'backgroundStatus',
+        'disclosure',
+      ]);
+      expect(service.calls, isEmpty);
+    },
+  );
+
+  test(
+    'background permission denial after Continue stops navigation startup',
+    () async {
+      final permissions = _CancelledDisclosurePermissions(
+        backgroundRequestResult: LocationPermissionState.denied,
+      );
+      controller = NavigationSessionController(
+        navigationService: service,
+        permissionService: LocationPermissionService(permissions),
+        requestBackgroundLocationDisclosure: () async {
+          permissions.calls.add('disclosure');
+          return true;
+        },
+        route: route,
+      );
+
+      await controller.start();
+
+      expect(controller.currentStatus, NavigationStatus.permissionDenied);
+      expect(permissions.calls, [
+        'foreground',
+        'backgroundStatus',
+        'disclosure',
+        'backgroundRequest',
+      ]);
+      expect(service.calls, isEmpty);
+    },
+  );
 
   test(
     'stopped guidance cannot restart from later off-route samples',
@@ -368,29 +455,32 @@ void main() {
     await audioController.dispose();
   });
 
-  test('rapid audio requests finish in order with the last value winning', () async {
-    final audioService = _AudioNavigationService();
-    final audioController = NavigationSessionController(
-      navigationService: audioService,
-      permissionService: LocationPermissionService(_GrantedPermissions()),
-      route: route,
-      initialAudioMuted: false,
-    );
-    final firstGate = Completer<void>();
-    audioService.audioGates.add(firstGate);
+  test(
+    'rapid audio requests finish in order with the last value winning',
+    () async {
+      final audioService = _AudioNavigationService();
+      final audioController = NavigationSessionController(
+        navigationService: audioService,
+        permissionService: LocationPermissionService(_GrantedPermissions()),
+        route: route,
+        initialAudioMuted: false,
+      );
+      final firstGate = Completer<void>();
+      audioService.audioGates.add(firstGate);
 
-    final first = audioController.setAudioMuted(true);
-    final second = audioController.setAudioMuted(false);
-    await settle();
-    expect(audioService.mutedValues, [true]);
-    firstGate.complete();
-    await first;
-    await second;
+      final first = audioController.setAudioMuted(true);
+      final second = audioController.setAudioMuted(false);
+      await settle();
+      expect(audioService.mutedValues, [true]);
+      firstGate.complete();
+      await first;
+      await second;
 
-    expect(audioService.mutedValues, [true, false]);
-    expect(audioController.desiredAudioMuted, isFalse);
-    await audioController.dispose();
-  });
+      expect(audioService.mutedValues, [true, false]);
+      expect(audioController.desiredAudioMuted, isFalse);
+      await audioController.dispose();
+    },
+  );
 
   test('native audio failure leaves the ride choice unchanged', () async {
     final audioService = _AudioNavigationService()..failNextAudio = true;
@@ -431,11 +521,14 @@ void main() {
     );
     await settle();
     expect(gpsController.currentGpsHealth, NavigationGpsHealth.available);
-    expect(health, containsAllInOrder([
-      NavigationGpsHealth.available,
-      NavigationGpsHealth.lost,
-      NavigationGpsHealth.available,
-    ]));
+    expect(
+      health,
+      containsAllInOrder([
+        NavigationGpsHealth.available,
+        NavigationGpsHealth.lost,
+        NavigationGpsHealth.available,
+      ]),
+    );
 
     await subscription.cancel();
     await gpsController.dispose();

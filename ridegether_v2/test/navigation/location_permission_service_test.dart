@@ -2,10 +2,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ridegether_v2/features/navigation/application/location_permission_service.dart';
 
 class _FakePermissionAdapter implements LocationPermissionAdapter {
-  _FakePermissionAdapter({required this.foreground, required this.background});
+  _FakePermissionAdapter({
+    this.foreground = LocationPermissionState.granted,
+    this.backgroundStatusValue = LocationPermissionState.denied,
+    this.backgroundRequestValue = LocationPermissionState.granted,
+  });
 
   final LocationPermissionState foreground;
-  final LocationPermissionState background;
+  final LocationPermissionState backgroundStatusValue;
+  final LocationPermissionState backgroundRequestValue;
   final List<String> calls = <String>[];
 
   @override
@@ -15,61 +20,116 @@ class _FakePermissionAdapter implements LocationPermissionAdapter {
   }
 
   @override
+  Future<LocationPermissionState> backgroundStatus() async {
+    calls.add('backgroundStatus');
+    return backgroundStatusValue;
+  }
+
+  @override
   Future<LocationPermissionState> requestBackground() async {
-    calls.add('background');
-    return background;
+    calls.add('backgroundRequest');
+    return backgroundRequestValue;
   }
 }
 
 void main() {
   test(
-    'requests background permission only after foreground succeeds',
+    'discloses after foreground and status before background request',
     () async {
-      final adapter = _FakePermissionAdapter(
-        foreground: LocationPermissionState.granted,
-        background: LocationPermissionState.granted,
-      );
+      final adapter = _FakePermissionAdapter();
 
       final result = await LocationPermissionService(adapter)
-          .ensureNavigationPermission();
+          .ensureNavigationPermission(
+            requestDisclosure: () async {
+              adapter.calls.add('disclosure');
+              return true;
+            },
+          );
 
       expect(result, LocationPermissionResult.granted);
-      expect(adapter.calls, <String>['foreground', 'background']);
+      expect(adapter.calls, [
+        'foreground',
+        'backgroundStatus',
+        'disclosure',
+        'backgroundRequest',
+      ]);
     },
   );
 
-  test('does not request background after foreground denial', () async {
+  test('Not now stops before background request', () async {
     final adapter = _FakePermissionAdapter(
-      foreground: LocationPermissionState.denied,
-      background: LocationPermissionState.granted,
+      backgroundStatusValue: LocationPermissionState.denied,
     );
 
     final result = await LocationPermissionService(adapter)
-        .ensureNavigationPermission();
+        .ensureNavigationPermission(
+          requestDisclosure: () async {
+            adapter.calls.add('disclosure');
+            return false;
+          },
+        );
 
-    expect(result, LocationPermissionResult.denied);
-    expect(adapter.calls, <String>['foreground']);
+    expect(result, LocationPermissionResult.cancelled);
+    expect(adapter.calls, ['foreground', 'backgroundStatus', 'disclosure']);
   });
 
-  test('preserves permanent denial from either permission', () async {
-    final foregroundAdapter = _FakePermissionAdapter(
-      foreground: LocationPermissionState.permanentlyDenied,
-      background: LocationPermissionState.granted,
-    );
-    final backgroundAdapter = _FakePermissionAdapter(
-      foreground: LocationPermissionState.granted,
-      background: LocationPermissionState.permanentlyDenied,
+  test('already granted background skips disclosure and request', () async {
+    final adapter = _FakePermissionAdapter(
+      backgroundStatusValue: LocationPermissionState.granted,
     );
 
     expect(
-      await LocationPermissionService(foregroundAdapter)
-          .ensureNavigationPermission(),
-      LocationPermissionResult.permanentlyDenied,
+      await LocationPermissionService(adapter).ensureNavigationPermission(
+        requestDisclosure: () async {
+          adapter.calls.add('disclosure');
+          return true;
+        },
+      ),
+      LocationPermissionResult.granted,
     );
+    expect(adapter.calls, ['foreground', 'backgroundStatus']);
+  });
+
+  test(
+    'does not check or request background after foreground denial',
+    () async {
+      final adapter = _FakePermissionAdapter(
+        foreground: LocationPermissionState.denied,
+        backgroundStatusValue: LocationPermissionState.granted,
+      );
+
+      expect(
+        await LocationPermissionService(adapter).ensureNavigationPermission(
+          requestDisclosure: () async {
+            adapter.calls.add('disclosure');
+            return true;
+          },
+        ),
+        LocationPermissionResult.denied,
+      );
+      expect(adapter.calls, ['foreground']);
+    },
+  );
+
+  test('background denial after Continue remains denied', () async {
+    final adapter = _FakePermissionAdapter(
+      backgroundRequestValue: LocationPermissionState.permanentlyDenied,
+    );
+
     expect(
-      await LocationPermissionService(backgroundAdapter)
-          .ensureNavigationPermission(),
+      await LocationPermissionService(adapter).ensureNavigationPermission(
+        requestDisclosure: () async {
+          adapter.calls.add('disclosure');
+          return true;
+        },
+      ),
       LocationPermissionResult.permanentlyDenied,
     );
+    expect(adapter.calls, [
+      'foreground',
+      'backgroundStatus',
+      'disclosure',
+      'backgroundRequest',
+    ]);
   });
 }
