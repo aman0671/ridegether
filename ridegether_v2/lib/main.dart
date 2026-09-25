@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'dart:io' show Platform;
@@ -7,6 +8,8 @@ import 'app.dart';
 import 'config/app_config.dart';
 import 'core/navigation/app_router.dart';
 import 'features/group_riding/data/rider_avatar_repository.dart';
+import 'features/integrity/application/integrity_request_signer.dart';
+import 'features/integrity/data/integrity_token_provider.dart';
 import 'features/rides/data/ride_api.dart';
 import 'features/auth/auth_bootstrap.dart';
 import 'features/navigation/infrastructure/navigation_crash_diagnostics.dart';
@@ -16,8 +19,9 @@ import 'features/rides/application/ride_session_controller.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final config = AppConfig.fromEnvironment()..validate();
-  final previousNavigationExit =
-      await NavigationCrashDiagnostics.readPreviousExit();
+  final previousNavigationExit = kDebugMode
+      ? await NavigationCrashDiagnostics.readPreviousExit()
+      : null;
   await Supabase.initialize(
     url: config.supabaseUrl,
     publishableKey: config.supabasePublishableKey,
@@ -28,6 +32,10 @@ Future<void> main() async {
       SupabaseRideApiClient(client, functionName: config.rideApiFunction),
       AuthBootstrap(SupabaseAuthClient(client)),
     ),
+    integritySigner: Platform.isAndroid
+        ? const IntegrityRequestSigner(AndroidIntegrityTokenProvider())
+        : null,
+    currentUserId: () => client.auth.currentUser?.id,
   );
   final appRouter = AppRouter(
     rideApi,
@@ -57,7 +65,9 @@ Future<void> main() async {
         }
       }
     } on Object catch (error) {
-      debugPrint('Active ride recovery deferred: $error');
+      if (kDebugMode) {
+        debugPrint('Active ride recovery deferred: $error');
+      }
     }
   }
   runApp(

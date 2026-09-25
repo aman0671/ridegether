@@ -12,11 +12,16 @@
     <application
         android:label="RideGether"
         android:name=".RideGetherApplication"
+        android:usesCleartextTraffic="false"
         android:icon="@mipmap/ic_launcher">
         <!-- Value is injected from secrets.properties (git-ignored) via the Secrets Gradle Plugin. -->
         <meta-data
             android:name="com.google.android.geo.API_KEY"
             android:value="${MAPS_API_KEY}" />
+        <!-- Non-secret Google Cloud project number linked to this app for Play Integrity. -->
+        <meta-data
+            android:name="ridegether.playIntegrityCloudProjectNumber"
+            android:value="${PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER}" />
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />

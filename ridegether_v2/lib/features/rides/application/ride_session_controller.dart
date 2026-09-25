@@ -145,7 +145,7 @@ class RideSessionController extends ChangeNotifier {
         _setState(
           terminal
               ? const RideSessionState._(status: RideSessionStatus.ended)
-              : RideSessionState.error(failure.message),
+              : const RideSessionState.idle(),
         );
       }
       return false;
@@ -260,11 +260,14 @@ class RideSessionController extends ChangeNotifier {
       }
     } on ApiFailure catch (failure) {
       if (!_disposed && operation == _operation) {
-        final status =
-            failure.code == 'ride_not_found' || failure.code == 'not_a_member'
-            ? RideSessionStatus.ended
-            : _state.status;
-        _setState(_state.withStatus(status, errorMessage: failure.message));
+        final terminal =
+            failure.code == 'ride_not_found' || failure.code == 'not_a_member';
+        _setState(
+          _state.withStatus(
+            terminal ? RideSessionStatus.ended : _state.status,
+            errorMessage: terminal ? failure.message : null,
+          ),
+        );
       }
     }
   }

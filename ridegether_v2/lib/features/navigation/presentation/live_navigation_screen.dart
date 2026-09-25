@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
@@ -39,6 +40,10 @@ import '../../../core/widgets/brand_danger_button.dart';
 import '../../../core/widgets/brand_gradient_button.dart';
 import '../../../core/widgets/brand_icon_chip.dart';
 import '../../../core/widgets/responsive_dialog_width.dart';
+
+void _debugLog(String message) {
+  if (kDebugMode) debugPrint(message);
+}
 
 typedef LiveChannelFactory = RealtimeRideChannel Function({
   required String rideId,
@@ -159,6 +164,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   StreamSubscription<RideEvent>? _rideEventSubscription;
   StreamSubscription<RideEventAcknowledgement>?
   _rideAcknowledgementSubscription;
+  StreamSubscription<void>? _membershipChangeSubscription;
   StreamSubscription<LiveRiderState>? _remoteStateSubscription;
   RideAlertCoordinator? _alertCoordinator;
   StreamSubscription<RideAlertState>? _alertStateSubscription;
@@ -167,6 +173,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   AndroidAutoRideProjection? _autoProjection;
   bool _carAvailable = false;
   final _eventsById = <String, RideEvent>{};
+  final _chatMessages = ValueNotifier<List<RideEvent>>(const []);
   List<RiderMarkerState> _lastMarkerStates = const [];
   bool _eventActionPending = false;
   NavigationProgressSample? _latestProgressSample;
@@ -216,7 +223,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       } catch (error) {
         // No Android Auto/CarPlay host platform is registered (e.g. widget
         // tests, or a device without the plugin). Phone alerts still work.
-        debugPrint('Android Auto surface unavailable: $error');
+        _debugLog('Android Auto surface unavailable: $error');
       }
     }
     final authStates =
@@ -225,7 +232,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _authSubscription = authStates?.listen(
       _handleAuthState,
       onError: (Object error, StackTrace stackTrace) {
-        debugPrint('Live rider auth stream failed: $error');
+        _debugLog('Live rider auth stream failed: $error');
       },
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -245,7 +252,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       _carAvailable = available;
       if (available) await _autoProjection?.attach();
     } on Object catch (error) {
-      debugPrint('Android Auto availability check failed: $error');
+      _debugLog('Android Auto availability check failed: $error');
     }
   }
 
@@ -256,7 +263,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     try {
       await _publisher?.stop();
     } catch (error) {
-      debugPrint('Live rider publisher restart failed: $error');
+      _debugLog('Live rider publisher restart failed: $error');
     }
     await _subscription?.cancel();
     await _progressSubscription?.cancel();
@@ -389,7 +396,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     try {
       await session.refresh();
     } catch (error) {
-      debugPrint('Live rider sign-in refresh failed: $error');
+      _debugLog('Live rider sign-in refresh failed: $error');
       return;
     }
     if (_disposed || generation != _authGeneration) return;
@@ -588,6 +595,12 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     ) {
       unawaited(coordinator?.mergeAcknowledgement(acknowledgement));
     });
+    // A member joining/leaving isn't broadcast with full membership data (to
+    // avoid duplicating membership logic client-side); refresh authoritative
+    // state immediately instead of waiting for the periodic poll.
+    _membershipChangeSubscription = channel.membershipChanges.listen((_) {
+      unawaited(widget.sessionController?.refresh());
+    });
     _alertStateSubscription = coordinator?.states.listen((_) {
       if (mounted && !_disposed) setState(() {});
     });
@@ -636,7 +649,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       }
     } on Object catch (error) {
       _setGroupError('Live rider updates are unavailable.');
-      debugPrint('Live rider channel failed: $error');
+      _debugLog('Live rider channel failed: $error');
       await _stopGroupLifecycle();
     }
   }
@@ -651,7 +664,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         );
       }
     } on MissingPluginException catch (error) {
-      debugPrint('Notification permission check unavailable: $error');
+      _debugLog('Notification permission check unavailable: $error');
     }
   }
 
@@ -694,6 +707,13 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       }
     }
     if (!changed) return;
+    if (!_disposed) {
+      _chatMessages.value =
+          _eventsById.values
+              .where((event) => event.isGroupMessage)
+              .toList(growable: false)
+            ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    }
     // The native ride alert service owns audio once a coordinator is active.
     if (_alertCoordinator == null) {
       if (notify && receivedSos) {
@@ -749,7 +769,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     try {
       await previous;
     } catch (error) {
-      debugPrint('Previous live rider recovery failed: $error');
+      _debugLog('Previous live rider recovery failed: $error');
     }
     if (_disposed || generation != _groupGeneration || !_groupIsConfigured) {
       return;
@@ -758,7 +778,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       await _recoverAfterSubscribe(generation);
     } catch (error) {
       _setGroupError('Live rider updates are unavailable.');
-      debugPrint('Live rider recovery failed: $error');
+      _debugLog('Live rider recovery failed: $error');
     }
   }
 
@@ -779,7 +799,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       unawaited(_alertCoordinator?.onSubscribed());
     } catch (error) {
       _setGroupError('Live rider updates are unavailable.');
-      debugPrint('Live rider state refresh failed: $error');
+      _debugLog('Live rider state refresh failed: $error');
     } finally {
       if (!_disposed &&
           generation == _groupGeneration &&
@@ -934,20 +954,25 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     }
   });
 
-  Future<void> _showMessageComposer() async {
+  Future<void> _showRideChat() async {
     if (_eventActionPending ||
         widget.rideApi == null ||
         widget.rideId == null) {
       return;
     }
-    final selection = await showModalBottomSheet<_MessageSelection>(
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => const _MessageComposerSheet(),
+      builder: (_) => _RideChatSheet(
+        messages: _chatMessages,
+        currentMemberId: widget.currentMemberId,
+        memberNames: {
+          for (final member in widget.members) member.id: member.displayName,
+        },
+        onSend: _sendMessage,
+      ),
     );
-    if (selection == null || !mounted) return;
-    await _sendMessage(presetCode: selection.presetCode, text: selection.text);
   }
 
   /// Shared by the phone composer sheet and car-originated preset/voice actions.
@@ -986,7 +1011,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         });
       }
     } on Object catch (error) {
-      debugPrint('SOS acknowledgement persistence failed: $error');
+      _debugLog('SOS acknowledgement persistence failed: $error');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -1066,8 +1091,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       if (text.isNotEmpty && text.length <= _customMessageMaxLength) {
         unawaited(_sendMessage(text: text));
       }
-    } else if (action is ToggleNavigationAudio) {
-      unawaited(_toggleNavigationAudio());
+    } else if (action is SetNavigationAudioMuted) {
+      unawaited(_setNavigationAudioMuted(action.muted));
     } else if (action is EndNavigation) {
       unawaited(_controller?.stopGuidance());
     }
@@ -1092,9 +1117,13 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   }
 
   Future<void> _toggleNavigationAudio() async {
+    final muted = !_requestedNavigationAudioMuted;
+    await _setNavigationAudioMuted(muted);
+  }
+
+  Future<void> _setNavigationAudioMuted(bool muted) async {
     final controller = _controller;
     if (controller == null) return;
-    final muted = !_requestedNavigationAudioMuted;
     _requestedNavigationAudioMuted = muted;
     try {
       await controller.setAudioMuted(muted);
@@ -1103,7 +1132,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       if (!mounted || !identical(_controller, controller)) return;
       setState(() => _navigationAudioMuted = muted);
     } catch (error) {
-      debugPrint('Navigation audio update failed: $error');
+      _debugLog('Navigation audio update failed: $error');
       if (mounted) {
         _requestedNavigationAudioMuted = _navigationAudioMuted;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1123,10 +1152,11 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
 
     bool enabled;
     try {
-      enabled = await (widget.locationServiceEnabledCheck ??
-          Geolocator.isLocationServiceEnabled)();
+      enabled =
+          await (widget.locationServiceEnabledCheck ??
+              Geolocator.isLocationServiceEnabled)();
     } catch (error) {
-      debugPrint('Location service status check failed: $error');
+      _debugLog('Location service status check failed: $error');
       return;
     }
     if (_disposed || !mounted || _gpsHealth != NavigationGpsHealth.lost) {
@@ -1335,6 +1365,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   @override
   void dispose() {
     _disposed = true;
+    _chatMessages.dispose();
     if (widget.terminalRideExitRequested) _terminalTeardownRequested = true;
     unawaited(_disposeResources());
     super.dispose();
@@ -1361,7 +1392,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     try {
       await _controller?.dispose();
     } catch (error) {
-      debugPrint('Navigation controller dispose failed: $error');
+      _debugLog('Navigation controller dispose failed: $error');
     }
   }
 
@@ -1383,6 +1414,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     final markers = _markerSubscription;
     final rideEvents = _rideEventSubscription;
     final rideAcknowledgements = _rideAcknowledgementSubscription;
+    final membershipChanges = _membershipChangeSubscription;
     final remoteStates = _remoteStateSubscription;
     final alertCoordinator = _alertCoordinator;
     final alertStates = _alertStateSubscription;
@@ -1398,6 +1430,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _markerSubscription = null;
     _rideEventSubscription = null;
     _rideAcknowledgementSubscription = null;
+    _membershipChangeSubscription = null;
     _remoteStateSubscription = null;
     _alertCoordinator = null;
     _alertStateSubscription = null;
@@ -1411,23 +1444,24 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
           try {
             await publisher?.dispose();
           } catch (error) {
-            debugPrint('Live rider publisher dispose failed: $error');
+            _debugLog('Live rider publisher dispose failed: $error');
           }
           try {
             await channel?.dispose();
           } catch (error) {
-            debugPrint('Live rider channel dispose failed: $error');
+            _debugLog('Live rider channel dispose failed: $error');
           }
           try {
             await groupController?.dispose();
           } catch (error) {
-            debugPrint('Live rider controller dispose failed: $error');
+            _debugLog('Live rider controller dispose failed: $error');
           }
           unawaited(connections?.cancel());
           unawaited(groupMessages?.cancel());
           unawaited(markers?.cancel());
           unawaited(rideEvents?.cancel());
           unawaited(rideAcknowledgements?.cancel());
+          unawaited(membershipChanges?.cancel());
           unawaited(remoteStates?.cancel());
           unawaited(alertStates?.cancel());
           unawaited(alertActions?.cancel());
@@ -1435,7 +1469,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
             try {
               await autoProjection.dispose();
             } catch (error) {
-              debugPrint('Android Auto projection teardown failed: $error');
+              _debugLog('Android Auto projection teardown failed: $error');
             }
           }
           if (alertCoordinator != null) {
@@ -1447,13 +1481,13 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                 await alertCoordinator.dispose();
               }
             } catch (error) {
-              debugPrint('Ride alert coordinator teardown failed: $error');
+              _debugLog('Ride alert coordinator teardown failed: $error');
             }
           }
           try {
             await overlay?.clear();
           } catch (error) {
-            debugPrint('Live rider overlay clear failed: $error');
+            _debugLog('Live rider overlay clear failed: $error');
           }
           final clearAvatarSessionCache = widget.avatarSessionCacheClearer;
           if (clearAvatarSessionCache != null) {
@@ -1605,7 +1639,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 Text(_message!, textAlign: TextAlign.center),
-                                if (_diagnostics != null) ...[
+                                if (kDebugMode && _diagnostics != null) ...[
                                   const SizedBox(height: 12),
                                   Text(
                                     'Navigation diagnostics',
@@ -1699,7 +1733,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                     key: const Key('messageButton'),
                     onPressed: _eventActionPending || widget.rideApi == null
                         ? null
-                        : _showMessageComposer,
+                        : _showRideChat,
                     icon: const Icon(Icons.chat_bubble_outline),
                     label: const Text('Message'),
                   ),
@@ -1838,22 +1872,42 @@ class _SosHoldDialogState extends State<_SosHoldDialog> {
   );
 }
 
-class _MessageSelection {
-  const _MessageSelection({this.presetCode, this.text});
+typedef _RideChatSender = Future<void> Function({
+  String? presetCode,
+  String? text,
+});
 
-  final String? presetCode;
-  final String? text;
-}
+class _RideChatSheet extends StatefulWidget {
+  const _RideChatSheet({
+    required this.messages,
+    required this.currentMemberId,
+    required this.memberNames,
+    required this.onSend,
+  });
 
-class _MessageComposerSheet extends StatefulWidget {
-  const _MessageComposerSheet();
+  final ValueListenable<List<RideEvent>> messages;
+  final String? currentMemberId;
+  final Map<String, String> memberNames;
+  final _RideChatSender onSend;
 
   @override
-  State<_MessageComposerSheet> createState() => _MessageComposerSheetState();
+  State<_RideChatSheet> createState() => _RideChatSheetState();
 }
 
-class _MessageComposerSheetState extends State<_MessageComposerSheet> {
+class _RideChatSheetState extends State<_RideChatSheet> {
   final _controller = TextEditingController();
+  bool _sending = false;
+
+  Future<void> _send({String? presetCode, String? text}) async {
+    if (_sending) return;
+    setState(() => _sending = true);
+    try {
+      await widget.onSend(presetCode: presetCode, text: text);
+      if (text != null) _controller.clear();
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -1862,48 +1916,127 @@ class _MessageComposerSheetState extends State<_MessageComposerSheet> {
   }
 
   @override
-  Widget build(BuildContext context) => ResponsiveDialogWidth(
-    child: SafeArea(
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          0,
-          16,
-          16 + MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: SingleChildScrollView(
+  Widget build(BuildContext context) => FractionallySizedBox(
+    heightFactor: 0.9,
+    child: ResponsiveDialogWidth(
+      child: SafeArea(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            0,
+            16,
+            16 + MediaQuery.viewInsetsOf(context).bottom,
+          ),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                'Message the group',
-                style: Theme.of(context).textTheme.titleLarge,
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Ride chat',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close chat',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
               ),
-              const SizedBox(height: 4),
               const Text(
                 'Only type while stopped, or let a passenger use the phone.',
               ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final preset in rideMessagePresets)
-                    ActionChip(
+              const SizedBox(height: 12),
+              Expanded(
+                key: const Key('rideChatSheet'),
+                child: ValueListenableBuilder<List<RideEvent>>(
+                  valueListenable: widget.messages,
+                  builder: (context, messages, _) {
+                    if (messages.isEmpty) {
+                      return const Center(child: Text('No messages yet.'));
+                    }
+                    return ListView.builder(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      itemCount: messages.length,
+                      itemBuilder: (context, index) {
+                        final event = messages[index];
+                        final mine = event.memberId == widget.currentMemberId;
+                        final sender = mine
+                            ? 'You'
+                            : (event.senderName?.trim().isNotEmpty ?? false)
+                            ? event.senderName!.trim()
+                            : widget.memberNames[event.memberId] ?? 'Rider';
+                        final time = TimeOfDay.fromDateTime(
+                          event.createdAt.toLocal(),
+                        ).format(context);
+                        return Align(
+                          alignment: mine
+                              ? Alignment.centerRight
+                              : Alignment.centerLeft,
+                          child: Container(
+                            key: Key('rideChatMessage_${event.id}'),
+                            constraints: const BoxConstraints(maxWidth: 360),
+                            margin: const EdgeInsets.symmetric(vertical: 4),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: mine
+                                  ? Theme.of(context)
+                                        .colorScheme
+                                        .primaryContainer
+                                  : Theme.of(context)
+                                        .colorScheme
+                                        .surfaceContainerHigh,
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  sender,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .labelMedium,
+                                ),
+                                const SizedBox(height: 2),
+                                Text(rideEventDisplayText(event)),
+                                const SizedBox(height: 2),
+                                Text(
+                                  time,
+                                  style: Theme.of(context).textTheme.labelSmall,
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+              SizedBox(
+                height: 44,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: rideMessagePresets.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (context, index) {
+                    final preset = rideMessagePresets[index];
+                    return ActionChip(
                       key: Key('messagePreset_${preset.code}'),
                       avatar: preset.isBreak
                           ? const Icon(Icons.coffee, size: 18)
                           : null,
                       label: Text(preset.label),
-                      onPressed: () => Navigator.pop(
-                        context,
-                        _MessageSelection(presetCode: preset.code),
-                      ),
-                    ),
-                ],
+                      onPressed: _sending
+                          ? null
+                          : () => _send(presetCode: preset.code),
+                    );
+                  },
+                ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 8),
               TextField(
                 key: const Key('customMessageField'),
                 controller: _controller,
@@ -1917,12 +2050,9 @@ class _MessageComposerSheetState extends State<_MessageComposerSheet> {
                 key: const Key('sendCustomMessageButton'),
                 label: 'Send',
                 icon: Icons.send,
-                onPressed: _controller.text.trim().isEmpty
+                onPressed: _sending || _controller.text.trim().isEmpty
                     ? null
-                    : () => Navigator.pop(
-                        context,
-                        _MessageSelection(text: _controller.text.trim()),
-                      ),
+                    : () => _send(text: _controller.text.trim()),
               ),
             ],
           ),

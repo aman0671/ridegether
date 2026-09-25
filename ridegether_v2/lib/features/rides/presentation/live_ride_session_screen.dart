@@ -43,7 +43,7 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
     super.initState();
     if (Platform.isAndroid) _alertPlatform = AndroidRideAlertPlatform();
     _poll = Timer.periodic(
-      const Duration(seconds: 5),
+      const Duration(seconds: 20),
       (_) => widget.sessionController.refresh(),
     );
   }

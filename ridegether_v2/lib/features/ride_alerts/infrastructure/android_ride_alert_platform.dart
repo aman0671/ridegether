@@ -153,7 +153,10 @@ class AndroidRideAlertPlatform implements RideAlertPlatform {
             : null,
       'submitVoiceText' =>
         map['text'] is String ? SubmitVoiceText(map['text'] as String) : null,
-      'toggleNavigationAudio' => const ToggleNavigationAudio(),
+      'setNavigationAudioMuted' =>
+        map['muted'] is bool
+            ? SetNavigationAudioMuted(map['muted'] as bool)
+            : null,
       'endNavigation' => const EndNavigation(),
       _ => null,
     };

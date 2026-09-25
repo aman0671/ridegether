@@ -106,6 +106,8 @@ class _FakeChannel implements RealtimeRideChannel {
   Stream<RideEventAcknowledgement> get acknowledgements =>
       acknowledgementsController.stream;
   @override
+  Stream<void> get membershipChanges => const Stream.empty();
+  @override
   Stream<RideChannelConnectionState> get connectionStates =>
       connectionController.stream;
 
@@ -199,6 +201,7 @@ class _NavService
   final statuses = StreamController<NavigationStatus>.broadcast();
   final gps = StreamController<NavigationGpsHealth>.broadcast();
   final mutedValues = <bool>[];
+  int stopGuidanceCalls = 0;
 
   @override
   Stream<NavigationLocation> get snappedLocations => locations.stream;
@@ -220,7 +223,10 @@ class _NavService
   @override
   Future<void> startGuidance() async {}
   @override
-  Future<void> stopGuidance() async {}
+  Future<void> stopGuidance() async {
+    stopGuidanceCalls++;
+  }
+
   @override
   Future<void> setAudioMuted(bool muted) async => mutedValues.add(muted);
   @override
@@ -637,4 +643,39 @@ void main() {
 
     await _finish(tester);
   });
+
+  testWidgets(
+    'Android Auto audio state and end navigation update the phone controller',
+    (tester) async {
+      final client = _Client();
+      final platform = _FakePlatform();
+      final channel = _FakeChannel();
+      final navigation = _NavService();
+      await tester.pumpWidget(
+        _harness(
+          client: client,
+          platform: platform,
+          channel: channel,
+          navigation: navigation,
+        ),
+      );
+      await tester.pump();
+      channel.emit(RideChannelConnectionState.subscribed);
+      await _pumpUntil(tester, () => client.calls.isNotEmpty);
+
+      platform.actionController.add(const SetNavigationAudioMuted(false));
+      await _pumpUntil(
+        tester,
+        () =>
+            navigation.mutedValues.isNotEmpty &&
+            navigation.mutedValues.last == false,
+      );
+      expect(find.byIcon(Icons.volume_up), findsOneWidget);
+
+      platform.actionController.add(const EndNavigation());
+      await _pumpUntil(tester, () => navigation.stopGuidanceCalls == 1);
+
+      await _finish(tester);
+    },
+  );
 }

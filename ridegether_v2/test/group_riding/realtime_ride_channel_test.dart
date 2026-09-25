@@ -271,6 +271,7 @@ class FakeAdapter implements RealtimeChannelAdapter {
   final _eventBroadcasts = StreamController<Map<String, dynamic>>.broadcast();
   final _acknowledgementBroadcasts =
       StreamController<Map<String, dynamic>>.broadcast();
+  final _membershipBroadcasts = StreamController<Map<String, dynamic>>.broadcast();
   final _disposeCompleter = Completer<void>();
   void Function(RealtimeAdapterStatus status)? _statusListener;
   bool subscribed = false;
@@ -287,12 +288,19 @@ class FakeAdapter implements RealtimeChannelAdapter {
   Stream<Map<String, dynamic>> get acknowledgementBroadcasts =>
       _acknowledgementBroadcasts.stream;
 
+  @override
+  Stream<Map<String, dynamic>> get membershipBroadcasts =>
+      _membershipBroadcasts.stream;
+
   void emit(Map<String, dynamic> payload) => _broadcasts.add(payload);
 
   void emitEvent(Map<String, dynamic> payload) => _eventBroadcasts.add(payload);
 
   void emitAcknowledgement(Map<String, dynamic> payload) =>
       _acknowledgementBroadcasts.add(payload);
+
+  void emitMembershipChange(Map<String, dynamic> payload) =>
+      _membershipBroadcasts.add(payload);
 
   void status(RealtimeAdapterStatus status) => _statusListener?.call(status);
 
@@ -321,6 +329,7 @@ class FakeAdapter implements RealtimeChannelAdapter {
     await _broadcasts.close();
     await _eventBroadcasts.close();
     await _acknowledgementBroadcasts.close();
+    await _membershipBroadcasts.close();
   }
 }
 

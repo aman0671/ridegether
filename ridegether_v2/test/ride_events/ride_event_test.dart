@@ -24,6 +24,7 @@ void main() {
         'presetCode': 'break_5',
         'text': 'Break — 5 minutes',
         'category': 'break',
+        'senderName': 'Aman Kumar',
       },
       'createdAt': '2026-09-19T10:00:00Z',
       'updatedAt': '2026-09-19T10:00:01Z',
@@ -31,7 +32,8 @@ void main() {
 
     expect(event.type, RideEventType.groupMessage);
     expect(event.isBreakMessage, isTrue);
-    expect(rideEventDisplayText(event), 'Break — 5 minutes');
+    expect(event.senderName, 'Aman Kumar');
+    expect(rideEventDisplayText(event), 'Break - 5 minutes');
   });
 
   test('rejects unknown event types and statuses', () {

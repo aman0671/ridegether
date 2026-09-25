@@ -245,6 +245,9 @@ class FakeRideChannel implements RealtimeRideChannel {
   Stream<RideEventAcknowledgement> get acknowledgements => const Stream.empty();
 
   @override
+  Stream<void> get membershipChanges => const Stream.empty();
+
+  @override
   Future<void> connect() async {}
 
   @override

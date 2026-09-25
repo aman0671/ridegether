@@ -1,12 +1,14 @@
 package app.ridegether.ridegether_v2
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.util.Log
 import io.flutter.app.FlutterApplication
 
 class RideGetherApplication : FlutterApplication() {
     override fun onCreate() {
         super.onCreate()
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {

@@ -157,14 +157,19 @@ class AndroidAutoRideProjection {
 
   /// Matches the phone's own "View rider" camera move (zoom 16); never
   /// touches the group route or navigation destination.
-  Future<void> focusRider(double latitude, double longitude) => carSurface
-      .animateCamera(
+  Future<void> focusRider(double latitude, double longitude) async {
+    if (!_attached) return;
+    try {
+      await carSurface.animateCamera(
         CameraUpdate.newLatLngZoom(
           LatLng(latitude: latitude, longitude: longitude),
           16,
         ),
-      )
-      .catchError((Object error) {});
+      );
+    } on Object {
+      // The host can remove its map before publishing the availability event.
+    }
+  }
 
   Future<void> _project(
     RideAlertState state,
@@ -183,6 +188,26 @@ class AndroidAutoRideProjection {
         if (!_isCurrentAttachment(generation, overlay)) return;
       }
     }
+    final messages = state.messages.toList(growable: false)
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    await _sendForAttachment(
+      'syncMessages',
+      {
+        'messages': [
+          for (final message in messages)
+            {
+              'eventId': message.id,
+              'sender': message.memberId == coordinator.memberId
+                  ? 'You'
+                  : message.senderName ?? _names[message.memberId] ?? 'Rider',
+              'text': rideEventDisplayText(message),
+            },
+        ],
+      },
+      generation,
+      overlay,
+    );
+    if (!_isCurrentAttachment(generation, overlay)) return;
     final urgent = state.sos.values
         .where((alert) => alert.shouldAlarm)
         .firstOrNull;
@@ -212,7 +237,7 @@ class AndroidAutoRideProjection {
       if (!_isCurrentAttachment(generation, overlay)) return;
       if (message.memberId == coordinator.memberId) continue;
       if (!_projectedMessageIds.add(message.id)) continue;
-      await _sendForAttachment(
+      final sent = await _sendForAttachment(
         'showMessage',
         {
           'eventId': message.id,
@@ -222,6 +247,7 @@ class AndroidAutoRideProjection {
         generation,
         overlay,
       );
+      if (!sent) _projectedMessageIds.remove(message.id);
       if (!_isCurrentAttachment(generation, overlay)) return;
     }
   }
@@ -234,17 +260,19 @@ class AndroidAutoRideProjection {
       generation == _attachmentGeneration &&
       identical(_overlay, overlay);
 
-  Future<void> _sendForAttachment(
+  Future<bool> _sendForAttachment(
     String event,
     Object data,
     int generation,
     GoogleGroupOverlayController overlay,
   ) async {
-    if (!_isCurrentAttachment(generation, overlay)) return;
+    if (!_isCurrentAttachment(generation, overlay)) return false;
     try {
       await carSurface.sendCustomNavigationAutoEvent(event, data);
+      return true;
     } on Object {
       // Best-effort: the car surface may have just detached mid-send.
+      return false;
     }
   }
 

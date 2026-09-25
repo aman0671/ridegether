@@ -16,6 +16,16 @@ val secretsProperties = Properties().apply {
     source.inputStream().use { load(it) }
 }
 
+// Release/upload signing credentials live in the git-ignored android/key.properties (see
+// key.properties.example). Left empty when absent so debug/profile builds are unaffected;
+// Gradle will fail the release signing task itself if a release build is attempted without it.
+val keystorePropertiesFile = rootProject.file("key.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
+}
+
 android {
     namespace = "app.ridegether.ridegether_v2"
     // flutter.compileSdkVersion resolves to 35 here, but flutter_plugin_android_lifecycle (pulled in
@@ -43,14 +53,28 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         manifestPlaceholders["MAPS_API_KEY"] = secretsProperties.getProperty("MAPS_API_KEY", "")
+        manifestPlaceholders["PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER"] =
+            secretsProperties.getProperty("PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER", "0")
+    }
+
+    signingConfigs {
+        create("release") {
+            keyAlias = keystoreProperties.getProperty("keyAlias")
+            keyPassword = keystoreProperties.getProperty("keyPassword")
+            storeFile = keystoreProperties.getProperty("storeFile")?.let { file(it) }
+            storePassword = keystoreProperties.getProperty("storePassword")
+        }
     }
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
-            proguardFiles("proguard-rules.pro")
+            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 
@@ -71,6 +95,7 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation("androidx.car.app:app:1.7.0")
     implementation("com.google.android.libraries.navigation:navigation:7.9.0")
+    implementation("com.google.android.play:integrity:1.6.0")
     testImplementation("junit:junit:4.13.2")
 }
 

@@ -36,6 +36,44 @@ class RideAlertProductionContractTest {
             assertTrue("Missing $token", prompt.contains(token))
         }
     }
+    @Test fun `message screen exposes the standard car back action`() {
+        val screen = source("kotlin/app/ridegether/ridegether_v2/auto/RideGetherMessageScreen.kt")
+        assertTrue(screen.contains("setStartHeaderAction(Action.BACK)"))
+    }
+    @Test fun `car message screen receives history and keeps send actions separate`() {
+        val navigation = source("kotlin/app/ridegether/ridegether_v2/auto/RideGetherNavigationScreen.kt")
+        val screen = source("kotlin/app/ridegether/ridegether_v2/auto/RideGetherMessageScreen.kt")
+        assertTrue(navigation.contains("\"syncMessages\""))
+        assertTrue(navigation.contains("messageHistory"))
+        assertTrue(screen.contains("Send message"))
+        assertTrue(screen.contains("message.sender"))
+        assertTrue(screen.contains("message.text"))
+    }
+    @Test fun `instant car messages use the host overlay that survives navigation refreshes`() {
+        val navigation = source("kotlin/app/ridegether/ridegether_v2/auto/RideGetherNavigationScreen.kt")
+        assertTrue(navigation.contains("appManager.showToast("))
+        assertTrue(navigation.contains("Toast.LENGTH_LONG"))
+    }
+    @Test fun `car audio toggle controls the native navigator without requiring Flutter`() {
+        val screen = source("kotlin/app/ridegether/ridegether_v2/auto/RideGetherNavigationScreen.kt")
+        assertTrue(screen.contains("private var navigationAudioMuted = true"))
+        assertTrue(screen.contains("setAudioGuidanceSettings("))
+        assertTrue(screen.contains("navigationAudioMuted = muted"))
+        assertFalse(screen.contains("GoogleMapsNavigatorHolder.getNavigator() ?: return"))
+        assertTrue(screen.contains("R.drawable.ic_navigation_audio_muted"))
+        assertTrue(screen.contains("R.drawable.ic_navigation_audio_on"))
+        assertFalse(screen.contains("android.R.drawable.ic_lock_silent_mode"))
+        assertTrue(screen.contains("\"type\" to \"setNavigationAudioMuted\""))
+        assertTrue(screen.contains("\"muted\" to muted"))
+    }
+    @Test fun `car end navigation stops the native navigator before notifying Flutter`() {
+        val screen = source("kotlin/app/ridegether/ridegether_v2/auto/RideGetherNavigationScreen.kt")
+        assertTrue(screen.contains("private var navigationEnded = false"))
+        assertTrue(screen.contains("if (navigationEnded) return@Observer"))
+        assertTrue(screen.contains("navigationEnded = true"))
+        assertTrue(screen.contains("runCatching { GoogleMapsNavigatorHolder.getNavigator()?.stopGuidance() }"))
+        assertTrue(screen.contains("dispatch(mapOf(\"type\" to \"endNavigation\"))"))
+    }
     @Test fun `message chime has focus and resource cleanup`() {
         val service = source("kotlin/app/ridegether/ridegether_v2/alerts/RideAlertService.kt")
         for (token in listOf("R.raw.ride_message_chime", "requestAudioFocus", "abandonAudioFocus", "setOnErrorListener", "setOnCompletionListener")) {

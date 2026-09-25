@@ -3,6 +3,7 @@ package app.ridegether.ridegether_v2.auto
 import android.content.Context
 import android.app.Application
 import androidx.car.app.AppManager
+import androidx.car.app.CarToast
 import androidx.car.app.CarContext
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
@@ -20,8 +21,10 @@ import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Observer
+import app.ridegether.ridegether_v2.R
 import app.ridegether.ridegether_v2.alerts.RideAlertBridge
 import com.google.android.libraries.mapsplatform.turnbyturn.model.NavInfo
+import com.google.android.libraries.navigation.AudioGuidanceSettings
 import com.google.android.libraries.navigation.NavigationApi
 import com.google.android.libraries.navigation.Navigator
 import com.google.android.libraries.navigation.NavigationUpdatesOptions
@@ -34,17 +37,23 @@ import java.util.concurrent.TimeUnit
 /** The single shared guidance screen: existing Navigation SDK map plus four driver-safe actions. */
 class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen(carContext) {
     private var latestNavInfo: RideGetherNavInfo? = null
-    private var navigationAudioMuted = false
+    private var navigationAudioMuted = true
+    private var navigationEnded = false
     private var destroyed = false
+    private val messageHistory = mutableListOf<RideGetherCarMessage>()
 
     private val navInfoObserver = Observer<NavInfo> { navInfo ->
+        if (navigationEnded) return@Observer
         latestNavInfo = navInfo.toRideGetherNavInfo()
         invalidate()
     }
     private val initializationListener =
         object : NavigationApi.NavigatorListener {
             override fun onNavigatorReady(newNavigator: Navigator) {
-                if (!destroyed) registerTurnByTurnFeed()
+                if (!destroyed) {
+                    applyNavigationAudio(newNavigator, navigationAudioMuted)
+                    registerTurnByTurnFeed()
+                }
             }
 
             override fun onError(@NavigationApi.ErrorCode errorCode: Int) = Unit
@@ -80,7 +89,14 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
                                 RideGetherAutoAction.MESSAGE to
                                     iconFor(carContext, android.R.drawable.ic_dialog_email),
                                 RideGetherAutoAction.TOGGLE_AUDIO to
-                                    iconFor(carContext, android.R.drawable.ic_lock_silent_mode),
+                                    iconFor(
+                                        carContext,
+                                        if (navigationAudioMuted) {
+                                            R.drawable.ic_navigation_audio_muted
+                                        } else {
+                                            R.drawable.ic_navigation_audio_on
+                                        },
+                                    ),
                                 RideGetherAutoAction.END_NAVIGATION to
                                     iconFor(
                                         carContext,
@@ -99,6 +115,7 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
                             screenManager.push(
                                 RideGetherMessageScreen(
                                     carContext,
+                                    messages = messageHistory.toList(),
                                     onPresetSelected = { code ->
                                         dispatch(mapOf("type" to "selectPreset", "presetCode" to code))
                                     },
@@ -107,14 +124,17 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
                             )
                         },
                         onToggleAudio = {
-                            dispatch(mapOf("type" to "toggleNavigationAudio"))
+                            val muted = toggleNavigationAudio()
+                            dispatch(
+                                mapOf(
+                                    "type" to "setNavigationAudioMuted",
+                                    "muted" to muted,
+                                )
+                            )
                         },
                         onEndNavigation = {
-                            // Guidance stops on the phone too (shared navigator); reflect a
-                            // non-guiding map immediately rather than waiting for NavInfo to stop.
-                            latestNavInfo = null
+                            endNavigation()
                             dispatch(mapOf("type" to "endNavigation"))
-                            invalidate()
                         },
                     )
                 )
@@ -161,6 +181,37 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
         RideAlertBridge.current()?.dispatchAction(action)
     }
 
+    private fun toggleNavigationAudio(): Boolean {
+        val muted = !navigationAudioMuted
+        navigationAudioMuted = muted
+        invalidate()
+        GoogleMapsNavigatorHolder.getNavigator()?.let { navigator ->
+            applyNavigationAudio(navigator, muted)
+        }
+        return muted
+    }
+
+    private fun endNavigation() {
+        navigationEnded = true
+        latestNavInfo = null
+        invalidate()
+        runCatching { GoogleMapsNavigatorHolder.getNavigator()?.stopGuidance() }
+    }
+
+    private fun applyNavigationAudio(navigator: Navigator, muted: Boolean) {
+        navigator.setAudioGuidanceSettings(
+            AudioGuidanceSettings.builder()
+                .setGuidanceMode(
+                    if (muted) {
+                        AudioGuidanceSettings.GuidanceMode.SILENT
+                    } else {
+                        AudioGuidanceSettings.GuidanceMode.VOICE_ALERTS_AND_GUIDANCE
+                    }
+                )
+                .build()
+        )
+    }
+
     /** Custom events sent from Flutter via `sendCustomNavigationAutoEvent`. */
     override fun onCustomNavigationAutoEventFromFlutter(event: String, data: Any) {
         val map = data as? Map<*, *> ?: return
@@ -171,7 +222,22 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
                 val eventId = map["eventId"] as? String ?: return
                 appManager.dismissAlert(sosAlertId(eventId))
             }
-            "showMessage" -> appManager.showAlert(buildMessageAlert(map))
+            "showMessage" -> {
+                val sender = map["sender"] as? String ?: "Rider"
+                val text = map["text"] as? String ?: return
+                appManager.showToast("$sender: $text", CarToast.LENGTH_LONG)
+            }
+            "syncMessages" -> {
+                val messages = map["messages"] as? List<*> ?: return
+                messageHistory.clear()
+                messages.mapNotNullTo(messageHistory) { raw ->
+                    val message = raw as? Map<*, *> ?: return@mapNotNullTo null
+                    val eventId = message["eventId"] as? String ?: return@mapNotNullTo null
+                    val sender = message["sender"] as? String ?: "Rider"
+                    val text = message["text"] as? String ?: return@mapNotNullTo null
+                    RideGetherCarMessage(eventId, sender, text)
+                }
+            }
             "navigationAudioState" -> {
                 navigationAudioMuted = map["muted"] as? Boolean ?: return
                 invalidate()
@@ -228,15 +294,6 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
         return builder.build()
     }
 
-    private fun buildMessageAlert(map: Map<*, *>): Alert {
-        val eventId = map["eventId"] as? String ?: ""
-        val sender = map["sender"] as? String ?: "Rider"
-        val text = map["text"] as? String ?: ""
-        return Alert.Builder(eventId.hashCode(), CarText.create(sender), MESSAGE_ALERT_DURATION_MS)
-            .setSubtitle(CarText.create(text))
-            .build()
-    }
-
     private fun sosAlertId(eventId: String): Int = eventId.hashCode()
 
     companion object {
@@ -268,8 +325,6 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
             }
             return builder.build()
         }
-
-        const val MESSAGE_ALERT_DURATION_MS = 10_000L
     }
 }
 

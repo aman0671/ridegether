@@ -276,7 +276,10 @@ void main() {
                 'presetCode': 'slow_down',
               });
               events.success({'type': 'submitVoiceText', 'text': 'On my way'});
-              events.success({'type': 'toggleNavigationAudio'});
+              events.success({
+                'type': 'setNavigationAudioMuted',
+                'muted': false,
+              });
               events.success({'type': 'endNavigation'});
               events.success({'type': 'unknown'});
               events.success({'type': 'acknowledge', 'eventId': 42});
@@ -298,7 +301,7 @@ void main() {
         'slow_down',
       ),
       isA<SubmitVoiceText>().having((a) => a.text, 'text', 'On my way'),
-      isA<ToggleNavigationAudio>(),
+      isA<SetNavigationAudioMuted>().having((a) => a.muted, 'muted', isFalse),
       isA<EndNavigation>(),
     ]);
   });

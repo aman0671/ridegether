@@ -120,8 +120,13 @@ class _FakePlatform implements RideAlertPlatform {
 class _FakeCarSurface implements AndroidAutoCarSurface {
   final sentEvents = <({String name, Object data})>[];
   final cameraUpdates = <CameraUpdate>[];
+  bool failNextMessage = false;
   @override
   Future<void> sendCustomNavigationAutoEvent(String event, Object data) async {
+    if (event == 'showMessage' && failNextMessage) {
+      failNextMessage = false;
+      throw StateError('car host was not ready');
+    }
     sentEvents.add((name: event, data: data));
   }
 
@@ -290,8 +295,18 @@ void main() {
   });
 
   test(
-    'focusRider animates the car camera to zoom 16 at the rider\'s coordinates',
+    'focusRider ignores camera requests while the car surface is detached',
     () async {
+      await projection.focusRider(12.5, 77.5);
+
+      expect(carSurface.cameraUpdates, isEmpty);
+    },
+  );
+
+  test(
+    'focusRider animates the attached car camera to the rider coordinates',
+    () async {
+      await projection.attach();
       await projection.focusRider(12.5, 77.5);
 
       expect(carSurface.cameraUpdates, hasLength(1));
@@ -346,8 +361,10 @@ void main() {
     () async {
       await projection.updateNavigationAudioMuted(true);
       await projection.attach();
-      expect(carSurface.sentEvents.last.name, 'navigationAudioState');
-      expect(carSurface.sentEvents.last.data, {'muted': true});
+      final audio = carSurface.sentEvents.lastWhere(
+        (event) => event.name == 'navigationAudioState',
+      );
+      expect(audio.data, {'muted': true});
     },
   );
 
@@ -357,8 +374,29 @@ void main() {
     await projection.detach();
     await projection.updateNavigationAudioMuted(false);
     await projection.attach();
-    expect(carSurface.sentEvents.last.name, 'navigationAudioState');
-    expect(carSurface.sentEvents.last.data, {'muted': false});
+    final audio = carSurface.sentEvents.lastWhere(
+      (event) => event.name == 'navigationAudioState',
+    );
+    expect(audio.data, {'muted': false});
+  });
+
+  test('syncs active ride message history including own messages', () async {
+    await projection.updateMemberNames({'me': 'Aman', 'other': 'Priya'});
+    await projection.attach();
+    await coordinator.mergeEvents([
+      _messageEvent(id: 'm-1', memberId: 'other', text: 'Slow down'),
+      _messageEvent(id: 'm-2', memberId: 'me', text: 'All good'),
+    ]);
+    await _flush();
+
+    final sync = carSurface.sentEvents
+        .where((event) => event.name == 'syncMessages')
+        .last;
+    final messages = (sync.data as Map<String, Object?>)['messages'] as List;
+    expect(messages, hasLength(2));
+    expect((messages.first as Map)['sender'], 'Priya');
+    expect((messages.last as Map)['sender'], 'You');
+    expect((messages.last as Map)['text'], 'All good');
   });
 
   test(
@@ -401,4 +439,25 @@ void main() {
       );
     },
   );
+
+  test('retries an instant message when the car host rejects the first send', () async {
+    await projection.attach();
+    carSurface.failNextMessage = true;
+    await coordinator.mergeEvents([
+      _messageEvent(id: 'm-1', memberId: 'other', text: 'Slow down'),
+    ]);
+    await _flush();
+    expect(
+      carSurface.sentEvents.where((event) => event.name == 'showMessage'),
+      isEmpty,
+    );
+
+    await coordinator.updateMemberNames({'other': 'Alex'});
+    await _flush();
+
+    expect(
+      carSurface.sentEvents.where((event) => event.name == 'showMessage'),
+      hasLength(1),
+    );
+  });
 }

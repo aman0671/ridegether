@@ -33,8 +33,10 @@ class SubmitVoiceText extends RideAlertAction {
   final String text;
 }
 
-class ToggleNavigationAudio extends RideAlertAction {
-  const ToggleNavigationAudio();
+class SetNavigationAudioMuted extends RideAlertAction {
+  const SetNavigationAudioMuted(this.muted);
+
+  final bool muted;
 }
 
 class EndNavigation extends RideAlertAction {

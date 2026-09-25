@@ -568,7 +568,7 @@ void main() {
     await coordinator.mergeEvents([sos('a')]);
     final received = <RideAlertAction>[];
     final subscription = coordinator.actions.listen(received.add);
-    platform.actionController.add(const ToggleNavigationAudio());
+    platform.actionController.add(const SetNavigationAudioMuted(false));
     platform.actionController.add(const ShowSosRider('a'));
     await flush();
     expect(received.length, 2);
@@ -651,6 +651,17 @@ void main() {
     await coordinator.onSubscribed();
     expect(platform.pending, isEmpty);
     expect(coordinator.state.sos['a']!.pendingSync, isFalse);
+  });
+
+  test('subscription refresh failure is contained and can retry', () async {
+    client.offline = true;
+
+    await coordinator.onSubscribed();
+
+    expect(coordinator.state.diagnostics, contains(contains('offline')));
+    client.offline = false;
+    await coordinator.onSubscribed();
+    expect(client.count('state'), 2);
   });
   test('authoritative reconnect resolution is merged before restoring cached SOS audio', () async {
     platform.snapshot = RideAlertSnapshot(

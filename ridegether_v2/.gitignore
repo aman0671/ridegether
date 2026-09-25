@@ -36,6 +36,7 @@ ios/Flutter/Secrets.xcconfig
 .pub/
 /build/
 /coverage/
+**/.gradle/
 
 # Symbolication related
 app.*.symbols

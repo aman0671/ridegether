@@ -75,6 +75,7 @@ class RideEvent {
   bool get isSos => type == RideEventType.sos;
   bool get isGroupMessage => type == RideEventType.groupMessage;
   String? get message => payload['text'] as String?;
+  String? get senderName => payload['senderName'] as String?;
   String? get presetCode => payload['presetCode'] as String?;
   bool get isBreakMessage => payload['category'] == 'break';
   bool isAcknowledgedBy(String memberId) =>
@@ -137,8 +138,8 @@ class RideMessagePreset {
 const rideMessagePresets = <RideMessagePreset>[
   RideMessagePreset('slow_down', 'Slow down'),
   RideMessagePreset('stopping', 'I am stopping'),
-  RideMessagePreset('break_5', 'Break — 5 minutes', isBreak: true),
-  RideMessagePreset('break_10', 'Break — 10 minutes', isBreak: true),
+  RideMessagePreset('break_5', 'Break - 5 minutes', isBreak: true),
+  RideMessagePreset('break_10', 'Break - 10 minutes', isBreak: true),
   RideMessagePreset('fuel_stop', 'Fuel stop', isBreak: true),
   RideMessagePreset('restroom_stop', 'Restroom stop', isBreak: true),
   RideMessagePreset('food_water', 'Food/water stop', isBreak: true),
@@ -148,11 +149,11 @@ const rideMessagePresets = <RideMessagePreset>[
 ];
 
 String rideEventDisplayText(RideEvent event) {
-  final text = event.message?.trim();
-  if (text != null && text.isNotEmpty) return text;
   final code = event.presetCode;
   for (final preset in rideMessagePresets) {
     if (preset.code == code) return preset.label;
   }
+  final text = event.message?.trim();
+  if (text != null && text.isNotEmpty) return text;
   return event.isSos ? 'SOS' : 'Group update';
 }

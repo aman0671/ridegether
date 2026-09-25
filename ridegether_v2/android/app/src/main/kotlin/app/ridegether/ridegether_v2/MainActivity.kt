@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.content.Intent
@@ -12,6 +13,7 @@ import app.ridegether.ridegether_v2.alerts.RideAlertBridge
 import app.ridegether.ridegether_v2.alerts.RideAlertForegroundReadiness
 import app.ridegether.ridegether_v2.alerts.RideAlertService
 import app.ridegether.ridegether_v2.alerts.RideAlertStore
+import app.ridegether.ridegether_v2.integrity.IntegrityBridge
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -30,6 +32,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val alertBridge = RideAlertBridge.install(this, flutterEngine.dartExecutor.binaryMessenger)
+        IntegrityBridge.install(this, flutterEngine.dartExecutor.binaryMessenger)
         consumeShowRiderIntent(intent, alertBridge)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -38,6 +41,10 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "getRuntimeDiagnostics" -> result.success(runtimeDiagnostics())
                 "recordNavigationStage" -> {
+                    if (!isDebuggable()) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
                     val stage = call.argument<String>("stage")
                     if (stage.isNullOrBlank()) {
                         result.error("invalid_stage", "A navigation stage is required.", null)
@@ -94,6 +101,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun previousNavigationExit(): Map<String, Any?>? {
+        if (!isDebuggable()) return null
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val preferences = getSharedPreferences(DIAGNOSTICS_PREFERENCES, Context.MODE_PRIVATE)
         val stage = preferences.getString(LAST_STAGE_KEY, null) ?: return null
@@ -134,6 +142,9 @@ class MainActivity : FlutterActivity() {
 
     private fun isGranted(permission: String): Boolean =
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun isDebuggable(): Boolean =
+        applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
     private fun isAbnormalExit(reason: Int): Boolean =
         reason == ApplicationExitInfo.REASON_CRASH ||

@@ -5,8 +5,10 @@ import '../../auth/auth_bootstrap.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/api/api_failure.dart';
+import '../../entitlement/domain/entitlement_state.dart';
 import '../../group_riding/application/live_state_publisher.dart';
 import '../../group_riding/domain/live_rider_state.dart';
+import '../../integrity/application/integrity_request_signer.dart';
 import '../../ride_events/domain/ride_event.dart';
 import '../../ride_events/domain/sos_route_summary.dart';
 import '../domain/canonical_route.dart';
@@ -69,8 +71,10 @@ class SupabaseRideApiClient implements RideApiClient {
 }
 
 class RideApi implements LiveStateSnapshotPublisher {
-  RideApi(this._client);
+  RideApi(this._client, {this.integritySigner, this.currentUserId});
   final RideApiClient _client;
+  final IntegrityRequestSigner? integritySigner;
+  final String? Function()? currentUserId;
 
   Future<Map<String, dynamic>> _invoke(Map<String, dynamic> body) async {
     try {
@@ -131,7 +135,7 @@ class RideApi implements LiveStateSnapshotPublisher {
     String travelMode = 'TWO_WHEELER',
     int behindThresholdM = 800,
   }) async {
-    final data = await _invoke({
+    final body = <String, dynamic>{
       'action': 'create',
       'displayName': displayName,
       'name': name,
@@ -145,7 +149,38 @@ class RideApi implements LiveStateSnapshotPublisher {
       'destinationLng': destinationLng,
       'travelMode': travelMode,
       'behindThresholdM': behindThresholdM,
-    });
+    };
+    final signer = integritySigner;
+    final userId = currentUserId?.call();
+    if (signer != null && userId != null) {
+      final attestation = await signer.attest(
+        operation: 'create',
+        userId: userId,
+        fields: {
+          'displayName': displayName,
+          'name': name ?? '',
+          'originPlaceId': originPlaceId,
+          'originName': originName,
+          'originLat': IntegrityRequestSigner.formatCoordinate(originLat),
+          'originLng': IntegrityRequestSigner.formatCoordinate(originLng),
+          'destinationPlaceId': destinationPlaceId,
+          'destinationName': destinationName,
+          'destinationLat': IntegrityRequestSigner.formatCoordinate(
+            destinationLat,
+          ),
+          'destinationLng': IntegrityRequestSigner.formatCoordinate(
+            destinationLng,
+          ),
+          'travelMode': travelMode,
+          'behindThresholdM': behindThresholdM.toString(),
+        },
+      );
+      if (attestation != null) {
+        body['integrityToken'] = attestation.integrityToken;
+        body['requestHash'] = attestation.requestHash;
+      }
+    }
+    final data = await _invoke(body);
     return (
       ride: Ride.fromJson(data['ride'] as Map<String, dynamic>),
       member: RideMember.fromJson(data['member'] as Map<String, dynamic>),
@@ -177,6 +212,11 @@ class RideApi implements LiveStateSnapshotPublisher {
   Future<RideState> getState(String rideId) async {
     final data = await _invoke({'action': 'state', 'rideId': rideId});
     return _stateFromJson(data);
+  }
+
+  Future<EntitlementState> getEntitlementState() async {
+    final data = await _invoke({'action': 'entitlement_state'});
+    return entitlementStateFromJson(data);
   }
 
   Future<List<PlaceSuggestion>> searchPlaces(

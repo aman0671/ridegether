@@ -23,6 +23,7 @@ import 'package:ridegether_v2/features/group_riding/presentation/google_group_ov
 import 'package:ridegether_v2/features/ride_events/domain/ride_event.dart';
 import 'package:ridegether_v2/features/rides/domain/ride_location_snapshot.dart';
 import 'package:ridegether_v2/features/rides/domain/ride_member.dart';
+import 'package:ridegether_v2/core/widgets/brand_danger_button.dart';
 
 import '../rides/ride_session_controller_test.dart' as ride_fixtures;
 
@@ -120,6 +121,9 @@ class _ControllableChannel implements RealtimeRideChannel {
 
   @override
   Stream<RideEventAcknowledgement> get acknowledgements => const Stream.empty();
+
+  @override
+  Stream<void> get membershipChanges => const Stream.empty();
 
   @override
   Stream<RideChannelConnectionState> get connectionStates =>
@@ -410,6 +414,22 @@ class _EventClient implements RideApiClient {
         },
       };
     }
+    if (body['action'] == 'resolve_event') {
+      return {
+        'event': {
+          'id': body['eventId'],
+          'rideId': body['rideId'],
+          'memberId': 'member-1',
+          'type': 'sos',
+          'status': 'resolved',
+          'payload': const {'severity': 'urgent'},
+          'createdAt': '2026-09-19T10:00:00Z',
+          'updatedAt': '2026-09-19T10:01:00Z',
+          'resolvedAt': '2026-09-19T10:01:00Z',
+          'resolvedByMemberId': 'member-1',
+        },
+      };
+    }
     return const {'ok': true};
   }
 }
@@ -587,43 +607,75 @@ void main() {
     );
     expect(find.byKey(const Key('activeSosBanner')), findsOneWidget);
 
+    final resolveButton = find.byKey(const Key('resolveSosButton'));
+    tester.widget<BrandDangerButton>(resolveButton).onPressed!();
+    await tester.pumpAndSettle();
+
+    expect(
+      client.calls.where((call) => call['action'] == 'resolve_event'),
+      hasLength(1),
+    );
+    expect(find.byKey(const Key('activeSosBanner')), findsNothing);
+    expect(tester.takeException(), isNull);
+
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });
 
-  testWidgets('Message sheet sends a break preset through the unified action', (
-    tester,
-  ) async {
-    final client = _EventClient();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: LiveNavigationScreen(
-          route: _route,
-          rideId: 'ride-1',
-          rideApi: RideApi(client),
-          navigationService: _ActiveNavigationService(),
-          permissionService: LocationPermissionService(_GrantedPermissions()),
-          navigationHostBuilder: (_, _) => const SizedBox(),
+  testWidgets(
+    'Message button opens ride history and sends without closing it',
+    (tester) async {
+      final client = _EventClient();
+      final history = RideEvent(
+        id: 'message-old',
+        rideId: 'ride-1',
+        memberId: 'member-2',
+        type: RideEventType.groupMessage,
+        status: RideEventStatus.open,
+        createdAt: DateTime.utc(2026, 9, 19, 9, 55),
+        updatedAt: DateTime.utc(2026, 9, 19, 9, 55),
+        payload: const {'text': 'Wait for me', 'senderName': 'Priya'},
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LiveNavigationScreen(
+            route: _route,
+            rideId: 'ride-1',
+            rideApi: RideApi(client),
+            currentMemberId: 'member-1',
+            events: [history],
+            navigationService: _ActiveNavigationService(),
+            permissionService: LocationPermissionService(_GrantedPermissions()),
+            navigationHostBuilder: (_, _) => const SizedBox(),
+          ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('messageButton')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('messagePreset_break_5')));
-    await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('messageButton')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('rideChatSheet')), findsOneWidget);
+      expect(find.text('Priya'), findsOneWidget);
+      expect(find.text('Wait for me'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('messagePreset_slow_down')));
+      await tester.pumpAndSettle();
 
-    final call = client.calls.singleWhere(
-      (candidate) => candidate['action'] == 'create_event',
-    );
-    expect(call['type'], 'groupMessage');
-    expect((call['payload'] as Map)['presetCode'], 'break_5');
-    expect(find.byKey(const Key('groupMessageBanner')), findsOneWidget);
+      final call = client.calls.singleWhere(
+        (candidate) => candidate['action'] == 'create_event',
+      );
+      expect(call['type'], 'groupMessage');
+      expect((call['payload'] as Map)['presetCode'], 'slow_down');
+      expect(find.byKey(const Key('groupMessageBanner')), findsOneWidget);
+      expect(find.byKey(const Key('rideChatSheet')), findsOneWidget);
+      expect(
+        find.byKey(Key('rideChatMessage_${call['eventId']}')),
+        findsOneWidget,
+      );
 
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump();
-  });
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
 
   testWidgets(
     'signed out tears down in order and blocks rebuilds and late recovery',
