@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+const readSiteFile = (path) =>
+  readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+
+const productionCapture = Object.freeze({
+  root: 'a6fdca9c29ea359bedd78a60ffafea4fb3bd67fff0658e764a72b97f59b41d41',
+  styles: '0352ffb09e7f991a0ffbaca2af11fedff74c2973f7cadeec4d10de1cda27734a',
+  app: '4a98150b3b9a6cd87d783f5da3a86b9ee04e2d528ee78f5a91c898d3ddcbab09',
+  terms: 'd1c09e9a1814ecfacd165275b7df29d393c258a280cf5bede8e5794859dd425d',
+});
+
+test('production capture hashes are recorded', () => {
+  for (const hash of Object.values(productionCapture)) {
+    assert.match(hash, /^[a-f0-9]{64}$/);
+  }
+});
+
+test('root preserves RideGether branding and captured query-share behavior', () => {
+  const root = readSiteFile('index.html');
+  const app = readSiteFile('app.js');
+  const styles = readSiteFile('styles.css');
+
+  assert.match(root, /<title>RideGether<\/title>/);
+  assert.match(root, /RideGether/);
+  assert.match(root, /runtime-config\.js/);
+  assert.match(app, /searchParams\.get\(['"]ride['"]\)/);
+  assert.match(app, /\?ride=\$\{encodeURIComponent\(code\)\}/);
+  assert.match(app, /history\.replaceState\([^\n]*\?ride=/);
+  assert.match(app, /window\.RIDEGETHER_CONFIG/);
+  assert.match(styles, /--bg:#07100e/);
+});
+
+test('routes do not rewrite unsupported /ride paths or catch all paths to home', () => {
+  const redirects = readSiteFile('_redirects');
+
+  assert.doesNotMatch(redirects, /^\s*\/ride\/\*\s+/m);
+  assert.doesNotMatch(redirects, /^\s*\/\*\s+/m);
+});
+
+test('Terms link remains available with the captured public content', () => {
+  const app = readSiteFile('app.js');
+  const terms = readSiteFile('terms.html');
+
+  assert.match(app, /href="\/terms\.html"/);
+  assert.match(terms, /<title>RideGether Terms<\/title>/);
+  assert.match(terms, /not a replacement for road awareness/i);
+  assert.match(terms, /does not dispatch police, ambulance, rescue/i);
+});
+
+test('privacy policy has required identity, collection, use, retention, and contact details', () => {
+  const privacy = readSiteFile('privacy/index.html');
+  const required = [
+    /RideGether/,
+    /Ayushman Priyadarshi/,
+    /ayushmanintel@gmail\.com/,
+    /precise location/i,
+    /background location/i,
+    /active ride/i,
+    /same active ride/i,
+    /service providers/i,
+    /advertising/i,
+    /ride ends/i,
+    /account deletion/i,
+    /cleanup retries/i,
+    /security/i,
+    /Effective date: 2026-09-26/,
+  ];
+  for (const expression of required) assert.match(privacy, expression);
+});
+
+test('deletion page contains the exact Netlify form contract and ownership verification', () => {
+  const deletion = readSiteFile('delete-account/index.html');
+
+  assert.match(deletion, /name="ridegether-account-deletion"/);
+  assert.match(deletion, /data-netlify="true"/);
+  assert.match(
+    deletion,
+    /name="form-name"\s+value="ridegether-account-deletion"/,
+  );
+  assert.match(deletion, /name="email"/);
+  assert.match(deletion, /name="bot-field"/);
+  assert.match(deletion, /type="checkbox"[^>]*name="consent"/);
+  assert.match(deletion, /action="\/delete-requested"/);
+  assert.match(deletion, /verify ownership|verify.*control.*email/i);
+  assert.match(deletion, /initiates? a request|request.*does not delete/i);
+});
+
+test('root gitignore excludes Netlify and generated client configuration', () => {
+  const gitignore = readFileSync(new URL('../../.gitignore', import.meta.url), 'utf8');
+
+  assert.match(gitignore, /^\.netlify\/$/m);
+  assert.match(gitignore, /^ridegether_site\/runtime-config\.js$/m);
+  assert.match(gitignore, /^ridegether_site\/(?:dist|_site)\/$/m);
+});
+
+test('deletion confirmation is non-terminal and the site adds no analytics', () => {
+  const requested = readSiteFile('delete-requested/index.html');
+  const site = [
+    readSiteFile('index.html'),
+    readSiteFile('app.js'),
+    readSiteFile('styles.css'),
+    readSiteFile('privacy/index.html'),
+    readSiteFile('delete-account/index.html'),
+    readSiteFile('terms.html'),
+    requested,
+  ].join('\n');
+
+  assert.match(requested, /request.{0,60}(received|submitted|started)/i);
+  assert.doesNotMatch(site, /gtag\(|google-analytics|segment\.com|mixpanel|hotjar/i);
+});
