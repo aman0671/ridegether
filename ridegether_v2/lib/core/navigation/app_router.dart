@@ -1,6 +1,8 @@
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../features/account/application/account_controller.dart';
+import '../../features/account/application/sign_in_prompt_controller.dart';
 import '../../features/rides/application/ride_session_controller.dart';
 import '../../features/group_riding/data/rider_avatar_repository.dart';
 import '../../features/rides/data/ride_api.dart';
@@ -20,18 +22,28 @@ class AppRouter {
     this.avatarRepository,
     this.supabaseClient,
     this.mapId,
+    this.accountController,
+    this.signInPromptController,
   }) : sessionController = RideSessionController(rideApi);
 
   final RideApi rideApi;
   final RiderAvatarRepository? avatarRepository;
   final SupabaseClient? supabaseClient;
   final String? mapId;
+  final AccountController? accountController;
+  final SignInPromptController? signInPromptController;
   final RideSessionController sessionController;
 
   late final GoRouter router = GoRouter(
     initialLocation: _initialLocation,
     routes: [
-      GoRoute(path: '/', builder: (context, state) => const HomeScreen()),
+      GoRoute(
+        path: '/',
+        builder: (context, state) => HomeScreen(
+          accountController: accountController,
+          signInPromptController: signInPromptController,
+        ),
+      ),
       GoRoute(
         path: '/create',
         builder: (context, state) {
