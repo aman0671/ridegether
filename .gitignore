@@ -7,6 +7,12 @@
 !.env.example
 *.jks
 *.keystore
+*service-account*.json
+*service_account*.json
+*serviceAccount*.json
+!*service-account*.example.json
+!*service_account*.example.json
+!*serviceAccount*.example.json
 .sanitize-history.py
 .secret-audit.py
 /AGENT.md
