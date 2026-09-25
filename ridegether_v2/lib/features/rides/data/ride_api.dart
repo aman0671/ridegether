@@ -32,6 +32,8 @@ typedef PlaceSuggestion = ({String placeId, String description});
 
 typedef PlaceDetails = ({String placeId, String name, double lat, double lng});
 
+enum AccountDeletionResult { complete, pending }
+
 abstract interface class RideApiClient {
   Future<Map<String, dynamic>> invoke(Map<String, dynamic> body);
 }
@@ -303,6 +305,22 @@ class RideApi implements LiveStateSnapshotPublisher {
 
   Future<void> leaveRide(String rideId) async {
     await _invoke({'action': 'leave', 'rideId': rideId});
+  }
+
+  Future<AccountDeletionResult> deleteAccount({
+    required bool endLedRides,
+  }) async {
+    final data = await _invoke({
+      'action': 'delete_account',
+      'endLedRides': endLedRides,
+    });
+    return switch (data['deletion']) {
+      'complete' => AccountDeletionResult.complete,
+      'pending' => AccountDeletionResult.pending,
+      _ => throw const ApiFailure(
+        'Could not confirm account deletion. Please try again.',
+      ),
+    };
   }
 
   Future<RideEvent> createSos({

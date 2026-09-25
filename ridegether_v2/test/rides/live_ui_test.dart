@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +13,7 @@ import 'package:ridegether_v2/features/navigation/application/current_location_p
 import 'package:ridegether_v2/features/rides/application/ride_session_controller.dart';
 import 'package:ridegether_v2/features/rides/data/ride_api.dart';
 import 'package:ridegether_v2/features/rides/presentation/create_ride_screen.dart';
+import 'package:ridegether_v2/features/rides/presentation/live_ride_session_screen.dart';
 
 import 'ride_session_controller_test.dart' as f;
 
@@ -42,9 +42,8 @@ class PendingCurrentLocationProvider implements CurrentLocationProvider {
 
 class FailingCurrentLocationProvider implements CurrentLocationProvider {
   @override
-  Future<DeviceLocation> getCurrentLocation() => Future.error(
-    const CurrentLocationException('Location unavailable'),
-  );
+  Future<DeviceLocation> getCurrentLocation() =>
+      Future.error(const CurrentLocationException('Location unavailable'));
 }
 
 class SequencedCurrentLocationProvider implements CurrentLocationProvider {
@@ -588,18 +587,17 @@ void main() {
     );
     final appRouter = await openWaitingRoom(tester, client);
 
-    final riderTiles = tester.widgetList<ListTile>(find.byType(ListTile)).toList();
-    expect(
-      riderTiles.map((tile) => (tile.title! as Text).data),
-      ['Leader', 'Aman Kumar'],
-    );
+    final riderTiles = tester
+        .widgetList<ListTile>(find.byType(ListTile))
+        .toList();
+    expect(riderTiles.map((tile) => (tile.title! as Text).data), [
+      'Leader',
+      'Aman Kumar',
+    ]);
     for (final tile in riderTiles) {
       expect(tile.subtitle, isNull);
     }
-    expect(
-      find.byKey(const Key('chooseAnotherRouteButton')),
-      findsOneWidget,
-    );
+    expect(find.byKey(const Key('chooseAnotherRouteButton')), findsOneWidget);
     expect(find.byKey(const Key('copyJoinCodeButton')), findsOneWidget);
 
     await disposeWaitingRoom(tester, appRouter);
@@ -615,10 +613,7 @@ void main() {
     );
     final appRouter = await openWaitingRoom(tester, client);
 
-    expect(
-      find.byKey(const Key('chooseAnotherRouteButton')),
-      findsNothing,
-    );
+    expect(find.byKey(const Key('chooseAnotherRouteButton')), findsNothing);
     expect(find.byKey(const Key('copyJoinCodeButton')), findsOneWidget);
 
     await disposeWaitingRoom(tester, appRouter);
@@ -632,10 +627,7 @@ void main() {
     );
     final appRouter = await openWaitingRoom(tester, client);
 
-    expect(
-      find.byKey(const Key('chooseAnotherRouteButton')),
-      findsNothing,
-    );
+    expect(find.byKey(const Key('chooseAnotherRouteButton')), findsNothing);
 
     await disposeWaitingRoom(tester, appRouter);
   });
@@ -665,10 +657,10 @@ void main() {
       '/ride/ride-1/waiting',
     );
     expect(appRouter.sessionController.state.activeRoute?.version, 1);
-    expect(
-      client.calls.map((call) => call['action']),
-      ['join', 'route_options'],
-    );
+    expect(client.calls.map((call) => call['action']), [
+      'join',
+      'route_options',
+    ]);
 
     await disposeWaitingRoom(tester, appRouter);
   });
@@ -709,7 +701,8 @@ void main() {
       SystemChannels.platform,
       (call) async {
         if (call.method == 'Clipboard.setData') {
-          copiedText = (call.arguments as Map<Object?, Object?>)['text'] as String;
+          copiedText =
+              (call.arguments as Map<Object?, Object?>)['text'] as String;
         }
         return null;
       },
@@ -735,7 +728,9 @@ void main() {
     await disposeWaitingRoom(tester, appRouter);
   });
 
-  testWidgets('clipboard failure keeps the Waiting Room usable', (tester) async {
+  testWidgets('clipboard failure keeps the Waiting Room usable', (
+    tester,
+  ) async {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       SystemChannels.platform,
       (call) async {
@@ -890,7 +885,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pump();
 
-    final search = client.calls.lastWhere((call) => call['action'] == 'place_search');
+    final search = client.calls.lastWhere(
+      (call) => call['action'] == 'place_search',
+    );
     expect(search['latitude'], 28.6139);
     expect(search['longitude'], 77.2090);
   });
@@ -926,7 +923,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pump();
 
-    final search = client.calls.lastWhere((call) => call['action'] == 'place_search');
+    final search = client.calls.lastWhere(
+      (call) => call['action'] == 'place_search',
+    );
     expect(provider.calls, 2);
     expect(search['latitude'], 28.6139);
     expect(search['longitude'], 77.2090);
@@ -957,7 +956,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pump();
 
-    final search = client.calls.lastWhere((call) => call['action'] == 'place_search');
+    final search = client.calls.lastWhere(
+      (call) => call['action'] == 'place_search',
+    );
     expect(search.containsKey('latitude'), isFalse);
     expect(search.containsKey('longitude'), isFalse);
     expect(find.text('Delhi result'), findsOneWidget);
@@ -1066,4 +1067,62 @@ void main() {
       expect(find.text('No routes found.'), findsOneWidget);
     },
   );
+
+  testWidgets('End Ride confirmation never offers account deletion', (
+    tester,
+  ) async {
+    final client = WaitingRoomClient(
+      status: 'active',
+      myMemberId: 'member-1',
+      members: [f.memberJson],
+      activeRoute: {...f.canonicalRouteJson, 'encodedPolyline': '???_pR'},
+    );
+    final sessionController = RideSessionController(RideApi(client));
+    await sessionController.join('ABCD-1234', 'Leader');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LiveRideSessionScreen(sessionController: sessionController),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('End ride'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Delete account'), findsNothing);
+    expect(find.textContaining('delete your account'), findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    sessionController.dispose();
+  });
+
+  testWidgets('Leave Ride confirmation never offers account deletion', (
+    tester,
+  ) async {
+    final client = WaitingRoomClient(
+      status: 'active',
+      myMemberId: 'member-2',
+      members: [f.memberJson, waitingMemberJson],
+      activeRoute: {...f.canonicalRouteJson, 'encodedPolyline': '???_pR'},
+    );
+    final sessionController = RideSessionController(RideApi(client));
+    await sessionController.join('ABCD-1234', 'Rider');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LiveRideSessionScreen(sessionController: sessionController),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Leave ride'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Delete account'), findsNothing);
+    expect(find.textContaining('delete your account'), findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    sessionController.dispose();
+  });
 }

@@ -1,8 +1,13 @@
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../features/account/application/account_controller.dart';
 import '../../features/account/application/sign_in_prompt_controller.dart';
+import '../../features/account/presentation/account_screen.dart';
+import '../../features/ride_alerts/infrastructure/android_ride_alert_platform.dart';
 import '../../features/rides/application/ride_session_controller.dart';
 import '../../features/group_riding/data/rider_avatar_repository.dart';
 import '../../features/rides/data/ride_api.dart';
@@ -32,7 +37,7 @@ class AppRouter {
   final String? mapId;
   final AccountController? accountController;
   final SignInPromptController? signInPromptController;
-  final RideSessionController sessionController;
+  RideSessionController sessionController;
 
   late final GoRouter router = GoRouter(
     initialLocation: _initialLocation,
@@ -44,6 +49,17 @@ class AppRouter {
           signInPromptController: signInPromptController,
         ),
       ),
+      if (accountController != null)
+        GoRoute(
+          path: '/account',
+          builder: (context, state) => AccountScreen(
+            accountController: accountController!,
+            rideApi: rideApi,
+            sessionController: sessionController,
+            onDeletionComplete: _clearAfterAccountDeletion,
+            onReturnHome: () => router.go('/'),
+          ),
+        ),
       GoRoute(
         path: '/create',
         builder: (context, state) {
@@ -89,6 +105,24 @@ class AppRouter {
       ),
     ],
   );
+
+  Future<void> _clearAfterAccountDeletion() async {
+    avatarRepository?.clearSelected();
+    avatarRepository?.clearSessionCache();
+    if (Platform.isAndroid &&
+        sessionController.state.status == RideSessionStatus.activeRide) {
+      try {
+        await AndroidRideAlertPlatform().endRide();
+      } on Object catch (error) {
+        if (kDebugMode) {
+          debugPrint('Native alert cleanup failed: ${error.runtimeType}');
+        }
+      }
+    }
+    final previous = sessionController;
+    sessionController = RideSessionController(rideApi);
+    previous.dispose();
+  }
 
   String get _initialLocation {
     final state = sessionController.state;

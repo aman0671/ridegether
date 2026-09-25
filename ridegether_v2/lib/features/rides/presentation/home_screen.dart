@@ -61,6 +61,18 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (widget.accountController != null)
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            IconButton(
+                              key: const Key('homeAccountButton'),
+                              tooltip: 'Account',
+                              onPressed: () => context.go('/account'),
+                              icon: const Icon(Icons.person_outline),
+                            ),
+                          ],
+                        ),
                       // A single Text.rich so the plain string "RideGether" still
                       // matches find.text('RideGether') in existing smoke tests.
                       Text.rich(
