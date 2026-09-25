@@ -9,4 +9,5 @@
 *.keystore
 .sanitize-history.py
 .secret-audit.py
+/AGENT.md
 ridegether_v2/supabase/.temp/

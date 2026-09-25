@@ -1,5 +1,9 @@
 # RideGether personal-laptop resume and first-push guide
 
+Current first-push preparation evidence and the sanitized checkout location:
+[`2026-09-24-first-push-audit.md`](2026-09-24-first-push-audit.md).
+Use that record before the historical transfer instructions below.
+
 For work after Android production-hardening Phase 20, follow
 [`2026-09-24-android-release-ios-roadmap.md`](superpowers/plans/2026-09-24-android-release-ios-roadmap.md).
 It is the authoritative sequence for Play Console work, trusted motorcycle
