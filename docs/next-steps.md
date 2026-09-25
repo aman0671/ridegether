@@ -106,6 +106,27 @@ opening experience.
 - Validate cold/warm launch, portrait/landscape, phone/tablet, and the installed
   launcher icon on physical devices.
 
+## Play compliance checkpoint — implementation complete, operator gates pending
+
+Tasks 1-7 have published code/site-source commits and passing local tests. The
+operator worksheet is
+[play-console-1.0.0+21-compliance-worksheet.md](play-console-1.0.0+21-compliance-worksheet.md).
+
+- Implemented: account identity linking, restrained home prompt, Account screen
+  and deletion API/UI, background-location disclosure, and local privacy and
+  deletion-request pages.
+- Website source is reviewable locally but has not been deployed. The root
+  continues query-based sharing through `/?ride=<CODE>`; `/ride/:code` remains
+  unsupported and no rewrite was added.
+- Pending separately: Netlify preview and production deployment; Play privacy
+  URL entry; account-deletion URL entry; Data Safety audit/submission; Background
+  Location declaration; demonstration video (30 seconds maximum target); tester
+  access; Play review.
+- Task 5 live browser opening and non-production deletion tests remain pending.
+  No production account deletion or site deployment has occurred.
+- Android Auto templates remain unchanged. Keep template changes blocked until a
+  Play-installed vehicle test. iOS CI remains proposal-only and CarPlay deferred.
+
 ## Step 3 — Publish Android in Google Play
 
 The pre-Play product improvements are implemented: the opening video is
@@ -122,9 +143,10 @@ automated results, APK hashes, and remaining two-device evidence.
 - Create a private upload keystore, configure release signing, and register the
   release SHA-1/SHA-256 with the restricted Google Android key.
 - Produce and verify a release Android App Bundle (`.aab`).
-- Prepare the privacy policy, Data safety declaration, permission explanations,
-  screenshots, feature graphic, icon, store description, support details, and
-  release notes.
+- Deploy the reviewed privacy/account-deletion site and enter its URLs, complete
+  the Data safety declaration and background-location permission evidence, then
+  prepare screenshots, feature graphic, icon, store description, support details,
+  and release notes.
 - Run Play internal/closed testing and satisfy the Play Console requirements in
   effect when this step begins.
 - Promote the tested build to production only after crash-free device evidence

@@ -29,7 +29,7 @@ choice is saved for a later ride or app launch.
 | Android Auto | Mute/unmute converges with phone; navigation, rider markers, Message, SOS, and End navigation remain correct | Observe | — | Required | Pending DHU/device test | `docs/android-auto-test-checklist.md` |
 | Android Auto install source | Real head unit discovers the navigation app only from a Play trusted source; notification-only surface is not counted as app discovery | Observe | — | Required | Root cause identified; Play internal build pending | Official Android for Cars testing guidance |
 | Tablet | Visual layout review on Galaxy tablet | — | — | — | Deferred | Requested for later |
-| Backend | Deploy only `ride-api-v2` with JWT verification and smoke-test live autocomplete bias | — | — | — | Blocked: Supabase CLI, Node, npm, and npx are not installed | Local function tests passed; live deployment not attempted |
+| Backend | Deploy only `ride-api-v2` with JWT verification and smoke-test live autocomplete bias | — | — | — | Automated local database/Edge tests pass; production deployment pending | Tasks 1-2 pgTAP and Deno evidence in the compliance progress ledger |
 | Release APK | Build diagnostic release APK and record SHA-256 | Installed and launched | — | — | Pass on Phone A | ARM64 APK installed with app data preserved; process/activity remained running |
 | Play gate | Closed-app/background SOS delivery and notification-policy design | Required | Required | Observe | Pending separate Play project | — |
 | Play gate | Upload keystore, release signing, Play App Signing, and Google-key certificate fingerprints | — | — | — | Pending separate Play project | — |
@@ -60,5 +60,32 @@ Temurin JDK 21.0.12.1.
 | `app-release.apk` | 64,315,441 | `B7A53CB8EDDF1473D78A404E6EBBEF456A7A7DB42EB3AFAD1F61A1B06CC334F0` |
 
 The current Supabase breaking-change feed was reviewed on 2026-09-22. None
-blocks this Edge Function deployment. The local deploy gate is the missing CLI;
-the function was not deployed with a guessed project or alternate credentials.
+blocks the Edge Function design. Local database and Edge tests have passed for
+Tasks 1-2; production deployment remains pending and no project or alternate
+credentials were guessed.
+
+## Play Compliance Worksheet (2026-09-26)
+
+The local implementation and operator evidence are summarized in
+[`play-console-1.0.0+21-compliance-worksheet.md`](play-console-1.0.0+21-compliance-worksheet.md).
+This worksheet is not evidence of production deployment, Play Console entry,
+submission, review, or rollout.
+
+| Compliance item | Implemented code evidence | Operator status |
+|---|---|---|
+| Privacy policy | Local static `/privacy` page names RideGether, Ayushman Priyadarshi, and `ayushmanintel@gmail.com`; captures location, sharing, providers, retention, deletion, cleanup retries, and security | Production website deployment and Play URL entry unchecked |
+| Account deletion | Local `/delete-account` request form, ownership-verification language, non-terminal confirmation page, and in-app Account deletion flow; complete/pending behavior tested | Production deploy/form registration, Play URL entry, and live test-account deletion unchecked |
+| Background Location | Foreground-first permission flow, pre-prompt disclosure, Continue/Not now/back/denial behavior, and no-start cancellation tests pass | Play declaration, video capture/upload, physical runtime prompt, and Play-installed background ride test unchecked |
+| Data Safety | Worksheet has field-by-field audit for all required data categories and SDK/provider follow-up questions | Production SDK audit and Play form submission unchecked |
+| Video | Declared feature is active-ride live location and safety updates; target maximum is 30 seconds | Recording and upload unchecked |
+
+### Required Operator Gates
+
+- [ ] Deploy the reviewed site to Netlify preview, verify root/query-share behavior, policy pages, form POST, and request confirmation; do not deploy production before preview approval.
+- [ ] Deploy the accepted site to production and verify public URLs and Netlify Forms registration.
+- [ ] Enter the privacy-policy URL: `https://ridegether.netlify.app/privacy`.
+- [ ] Enter the account-deletion URL separately: `https://ridegether.netlify.app/delete-account`.
+- [ ] Complete and submit Data Safety after the bundled SDK/provider audit.
+- [ ] Complete the Background Location Permissions Declaration and upload the video (target maximum: 30 seconds).
+- [ ] Grant internal tester access and validate the Play-installed build; Play review remains pending.
+- [ ] Keep Android Auto template changes blocked until a Play-installed real-vehicle test; keep the iOS CI workflow proposal-only and CarPlay deferred.

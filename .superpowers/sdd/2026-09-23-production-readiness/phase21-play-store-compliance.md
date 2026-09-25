@@ -1,61 +1,51 @@
 # Phase 21 — Google Play compliance preparation
 
-Status: **Factual answers prepared; three launch blockers remain**
+Status: **Tasks 1-7 code/site sources are implemented and locally tested. Play Console and production operator gates remain pending.** The operator-facing worksheet is [docs/play-console-1.0.0+21-compliance-worksheet.md](../../../docs/play-console-1.0.0+21-compliance-worksheet.md).
 
-## Data Safety facts
+## Implemented Behavior Evidence
 
-| Category | RideGether behavior |
-|---|---|
-| Precise location | Collected during an active ride for navigation, live rider positions, route progress, SOS responder routing, and safety alerts. Sent to Supabase and displayed only to members of the same active ride. Google Navigation/Maps SDKs also process location to provide navigation. |
-| Personal information | User-entered display name and optional profile photo. Authentication creates a persistent anonymous Supabase user identifier. |
-| User content | Private ride chat messages and SOS events/acknowledgements. Chat is deleted when the ride ends; SOS currently has no automatic retention limit. |
-| Routes/places | Origin, destination, selected route, travel mode, and ride lifecycle are stored for ride operation. Google Places/Routes process place and route requests through the backend. |
-| Security signals | Google Play Integrity verdict information is processed for abuse prevention. Integrity tokens are not retained in application logs. |
-| Ads | No ads SDK or ads are currently present. Declare **No ads** for this build. Revisit after Phase 11. |
-| Purchases | No Google Play Billing client or purchasable product is currently active. Do not claim paid products until Phase 10 is implemented and tested. |
-| Encryption | App traffic is HTTPS-only; Android cleartext traffic is disabled. |
-| Deletion | No user-accessible account deletion mechanism exists yet. Do not claim account deletion support. |
+| Area | Proven behavior | Evidence/status |
+|---|---|---|
+| Guest identity | Google/email linking, stable guest UUID behavior, active-ride conflict protection, and local deletion sign-out | Task 3 publish commit; 13 focused tests and scoped analysis pass. Supabase provider configuration remains pending. |
+| Account prompt | One dismissible home-only prompt; 14-day suppression; no ride-flow prompts | Task 4 publish commit; 21 account/ride/app smoke tests and scoped analysis pass. |
+| Account deletion | Exact `delete_account`/`endLedRides` contract; leader/rider confirmations; pending retry; sign-out/cache clear only after `complete` | Task 5 publish commit; 75 account/API/ride-flow/app-smoke tests and scoped analysis pass. Live test-account deletion remains pending. |
+| Background location | Foreground first; status check; approved disclosure before background request; cancellation/denial stops navigation and publishing | Task 6 publish commit; 65 navigation/phone-alert tests and scoped analysis pass. Play-installed/device verification remains pending. |
+| Public policy pages | Local privacy, deletion request, and non-terminal confirmation pages; static Netlify form and captured query-share root | Task 7 publish commit; site contract 8/8 and offline Netlify build pass. Production deploy/form registration remain pending. |
 
-Data Safety answers must be updated again after Billing, Ads, account deletion, and retention cleanup are implemented.
+## Data Safety Audit Inputs
 
-## App access
+These facts are implementation evidence, not submitted Play Console answers. Complete the field-by-field SDK/provider audit in [the compliance worksheet](../../../docs/play-console-1.0.0+21-compliance-worksheet.md) before selecting Data Safety responses.
 
-- The phone app automatically signs in anonymously; reviewers do not need supplied credentials.
-- A reviewer can create a ride with a display name, origin, and destination, or join using a code created on another device.
-- Navigation testing requires location permission and a physical/emulated location.
-- Android Auto testing requires the phone app to have an active ride and a compatible host/DHU.
+- Precise foreground/background location supports navigation, live rider positions, route progress, and safety updates during an active ride. Background access is requested only after the in-app disclosure and is not used for advertising.
+- Anonymous user IDs are created automatically. Email linking is optional. Display names identify ride members; profile photos are optional.
+- Messages, SOS/events/acknowledgements, route/navigation state, and ride membership support active group rides. Task 1 database tests cover ride-end deletion of locations, routes, events, acknowledgements, and messages.
+- Account deletion removes or anonymizes account-linked data and owned storage after backend preparation and identity cleanup. A `pending` result retains a restricted cleanup row with identifier/retry metadata until cleanup completes; the app does not claim completion while pending.
+- Traffic is HTTPS-only and Android cleartext traffic is disabled. Encryption-at-rest claims and bundled SDK diagnostics/telemetry must be verified against provider/SDK documentation before the form is submitted.
+- No advertising use is present in the implemented flows. Recheck the final bundled SDK inventory before answering the Play form.
 
-## Audience and content
+## Background Location Declaration And Video
 
-- Intended audience: adults using motorcycles/scooters or cars for group road travel.
-- The app is not designed for children.
-- Content-rating answers must disclose private user-to-user custom messages, location sharing, and emergency/SOS communication. Final questionnaire classifications must be selected in Play Console rather than guessed here.
+**Declared core feature:** active-ride live location and safety updates.
 
-## Location declaration
+Background location lets group members continue receiving live rider positions, route progress, and safety updates while a user-started active ride continues with the app not visible. Foreground permission is handled first. If background access is still needed, the app shows the approved disclosure before Android’s runtime prompt. Not now, system-back, or denial stops navigation/location publishing; retry begins only from a later deliberate navigation action.
 
-RideGether declares fine and background location. Background use supports live rider positions, route progress, and ride safety alerts during a user-started active ride when the phone app is not visible. It is core functionality and is not used for advertising.
-
-Google requires a separate prominent in-app disclosure before the runtime background-location prompt, plus a declaration and demonstration video. The current app does not yet show that disclosure. Proposed disclosure text:
+Approved disclosure:
 
 > RideGether collects location data to provide live rider positions, route progress, and ride safety alerts during an active ride, even when the app is closed or not in use. Your location is shared only with riders in the same active ride and is not used for advertising.
 
-Official guidance: [Background location requirements](https://support.google.com/googleplay/android-developer/answer/9799150), [prominent disclosure guidance](https://support.google.com/googleplay/android-developer/answer/11150561).
+The video target is **30 seconds maximum**. The shot list is: open RideGether; follow the normal path to the full disclosure; tap Continue; show the Android runtime permission prompt; grant it and show a live ride with RideGether backgrounded; if the active Play form asks for decline evidence, show Not now/system-back and a later deliberate retry. No video has been recorded or uploaded.
 
-## Account deletion
+## Pending Operator Gates
 
-RideGether automatically creates a persistent anonymous Supabase account. Treat this as account creation for the conservative Play-policy interpretation. Before production, add both:
+- [ ] Set the site’s runtime configuration in Netlify’s environment, without placing values in source control.
+- [ ] Review/deploy the site to a Netlify preview; verify root/query-share behavior, `/privacy`, `/delete-account`, form POST, and `/delete-requested`. No production deploy has happened.
+- [ ] Deploy the accepted site to production and verify both public URLs and Netlify Forms registration.
+- [ ] Enter `https://ridegether.netlify.app/privacy` in the Play Console privacy-policy field.
+- [ ] Enter `https://ridegether.netlify.app/delete-account` in the separate account-deletion URL field.
+- [ ] Complete the SDK/provider Data Safety audit and submit the Data Safety form.
+- [ ] Complete the Background Location Permissions Declaration and upload the short video.
+- [ ] Grant internal tester access, upload/test the approved Play build, and complete Play review.
+- [ ] Keep Android Auto template changes blocked until validation on a Play-installed build in a real motorcycle vehicle.
+- [ ] Keep the iOS CI workflow proposal-only and CarPlay deferred.
 
-1. An in-app deletion request/action.
-2. A functional public web page where users can request deletion.
-
-Deletion must cover the Supabase auth account, avatar object, memberships/personal display data, and data governed by the approved retention policy. Official guidance: [Google Play account deletion requirements](https://support.google.com/googleplay/android-developer/answer/13327111).
-
-## Privacy policy
-
-A final policy must name the same RideGether developer/entity shown in Play Console and accurately cover location, display names, avatars, chat, SOS, routes, Supabase, Google Maps/Navigation/Places/Routes, Play Integrity, retention, deletion, security, and contact information. It must be hosted at an active non-editable public URL and linked both in the app and Play listing.
-
-## Launch blockers
-
-1. Add the prominent background-location disclosure before the runtime permission request.
-2. Implement account deletion in the app and provide its public request URL.
-3. Publish and link a final privacy policy with the chosen developer identity/contact information.
+No production website deploy, Play Console submission, internal rollout, review, or vehicle validation is claimed complete. Official guidance: [Background location requirements](https://support.google.com/googleplay/android-developer/answer/9799150), [prominent disclosure guidance](https://support.google.com/googleplay/android-developer/answer/11150561), and [account deletion requirements](https://support.google.com/googleplay/android-developer/answer/13327111).
