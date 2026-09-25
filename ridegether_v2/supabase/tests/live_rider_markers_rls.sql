@@ -51,6 +51,9 @@ select is(
   0::bigint,
   'the owner cannot select a sibling object'
 );
+-- Supabase Storage sets this transaction flag before its API deletes the
+-- metadata row. Direct SQL deletes are otherwise rejected before RLS runs.
+select set_config('storage.allow_delete_query', 'true', true);
 select lives_ok(
   $$delete from storage.objects where id = '00000000-0000-0000-0000-000000000301'$$,
   'the owner can delete the canonical avatar'
@@ -89,11 +92,15 @@ select is(
 select set_config('realtime.topic', 'ride:00000000-0000-0000-0000-000000000101:live', true);
 select lives_ok(
   $$insert into realtime.messages (topic, extension, payload, event, private)
-      values ('ride:00000000-0000-0000-0000-000000000101:live', 'broadcast', '{}'::jsonb, 'location', true)$$,
+      values ('ride:00000000-0000-0000-0000-000000000101:live', 'broadcast', '{}'::jsonb, 'ridegether-rls-location', true)$$,
   'a same-ride rider can insert a broadcast for the shared ride topic'
 );
 select is(
-  (select count(*) from realtime.messages where extension = 'broadcast'),
+  (select count(*)
+   from realtime.messages
+   where extension = 'broadcast'
+     and topic = 'ride:00000000-0000-0000-0000-000000000101:live'
+     and event = 'ridegether-rls-location'),
   1::bigint,
   'a same-ride rider can select broadcasts for the shared ride topic'
 );
@@ -109,13 +116,17 @@ select is(
 );
 select set_config('realtime.topic', 'ride:00000000-0000-0000-0000-000000000101:live', true);
 select is(
-  (select count(*) from realtime.messages where extension = 'broadcast'),
+  (select count(*)
+   from realtime.messages
+   where extension = 'broadcast'
+     and topic = 'ride:00000000-0000-0000-0000-000000000101:live'
+     and event = 'ridegether-rls-location'),
   0::bigint,
   'an unrelated rider cannot select broadcasts for another ride topic'
 );
 select throws_ok(
   $$insert into realtime.messages (topic, extension, payload, event, private)
-      values ('ride:00000000-0000-0000-0000-000000000101:live', 'broadcast', '{}'::jsonb, 'location', true)$$,
+      values ('ride:00000000-0000-0000-0000-000000000101:live', 'broadcast', '{}'::jsonb, 'ridegether-rls-location-denied', true)$$,
   '42501',
   null,
   'an unrelated rider cannot insert a broadcast for another ride topic'
@@ -133,7 +144,11 @@ select is(
 );
 select set_config('realtime.topic', 'ride:00000000-0000-0000-0000-000000000101:live', true);
 select is(
-  (select count(*) from realtime.messages where extension = 'broadcast'),
+  (select count(*)
+   from realtime.messages
+   where extension = 'broadcast'
+     and topic = 'ride:00000000-0000-0000-0000-000000000101:live'
+     and event = 'ridegether-rls-location'),
   0::bigint,
   'a same-ride rider loses Broadcast access when the ride ends'
 );
@@ -153,13 +168,17 @@ select is(
 );
 select set_config('realtime.topic', 'ride:00000000-0000-0000-0000-000000000101:live', true);
 select is(
-  (select count(*) from realtime.messages where extension = 'broadcast'),
+  (select count(*)
+   from realtime.messages
+   where extension = 'broadcast'
+     and topic = 'ride:00000000-0000-0000-0000-000000000101:live'
+     and event = 'ridegether-rls-location'),
   0::bigint,
   'a rider loses Broadcast access after ride access is removed'
 );
 select throws_ok(
   $$insert into realtime.messages (topic, extension, payload, event, private)
-      values ('ride:00000000-0000-0000-0000-000000000101:live', 'broadcast', '{}'::jsonb, 'location', true)$$,
+      values ('ride:00000000-0000-0000-0000-000000000101:live', 'broadcast', '{}'::jsonb, 'ridegether-rls-location-removed', true)$$,
   '42501',
   null,
   'a rider cannot insert a broadcast after ride access is removed'
