@@ -51,21 +51,28 @@ Deno.test("production event query does not truncate active ride chat history", a
   assertEquals(listEventsSource.includes(".limit("), false);
 });
 
-Deno.test("end ride SQL discards chat while preserving other ride events", async () => {
+Deno.test("end ride SQL deletes the complete ride after queuing identities", async () => {
   const source = await Deno.readTextFile(
-    new URL("../../deploy/android_live_upgrade.sql", import.meta.url),
+    new URL(
+      "../../migrations/20260925000000_play_compliance_deletion.sql",
+      import.meta.url,
+    ),
   );
   const start = source.indexOf(
-    "create or replace function public.ride_api_v2_end_ride",
+    "create function public.ride_api_v2_end_ride",
   );
   const end = source.indexOf(
-    "create or replace function public.ride_api_v2_leave_ride",
+    "create or replace function public.ride_api_v2_prepare_account_deletion",
     start,
   );
   const endRideSql = source.slice(start, end);
 
-  assertEquals(endRideSql.includes("delete from public.ride_events"), true);
-  assertEquals(endRideSql.includes("type='talk'"), true);
+  assertEquals(start >= 0 && end > start, true);
+  assertEquals(
+    endRideSql.includes("insert into private.pending_identity_cleanup"),
+    true,
+  );
+  assertEquals(endRideSql.includes("delete from public.rides"), true);
 });
 
 class FakeRideApiDeps implements RideApiDeps {
@@ -79,6 +86,10 @@ class FakeRideApiDeps implements RideApiDeps {
   atomicStartCalls = 0;
   atomicEndCalls = 0;
   atomicLeaveCalls = 0;
+  atomicDeleteAccountCalls = 0;
+  cleanedRideIds: string[] = [];
+  cleanupUserIds: string[] = [];
+  cleanupResult: "complete" | "pending" = "complete";
   locationCalls: LocationCall[] = [];
   avatarCalls: Array<{ memberId: string; avatarPath: string | null }> = [];
   events: RideEventRecord[] = [];
@@ -156,6 +167,7 @@ class FakeRideApiDeps implements RideApiDeps {
       role,
       joinedAt: new Date().toISOString(),
       avatarPath: null,
+      leftAt: null,
     } as RideMemberRecord;
     this.membersByRide.get(rideId)!.push(member);
     return member;
@@ -244,7 +256,9 @@ class FakeRideApiDeps implements RideApiDeps {
 
   getMember(rideId: string, userId: string): Promise<RideMemberRecord | null> {
     return Promise.resolve(
-      this.membersByRide.get(rideId)?.find((m) => m.userId === userId) ?? null,
+      this.membersByRide.get(rideId)?.find((m) =>
+        m.userId === userId && m.leftAt === null
+      ) ?? null,
     );
   }
 
@@ -254,6 +268,15 @@ class FakeRideApiDeps implements RideApiDeps {
     displayName: string,
     role: MemberRole,
   ): Promise<RideMemberRecord> {
+    const existing = this.membersByRide.get(rideId)?.find((member) =>
+      member.userId === userId
+    );
+    if (existing) {
+      existing.displayName = displayName;
+      existing.role = role;
+      existing.leftAt = null;
+      return Promise.resolve(existing);
+    }
     const member: RideMemberRecord = {
       id: this.newId("member"),
       rideId,
@@ -262,13 +285,18 @@ class FakeRideApiDeps implements RideApiDeps {
       role,
       joinedAt: new Date().toISOString(),
       avatarPath: null,
+      leftAt: null,
     } as RideMemberRecord;
     this.membersByRide.get(rideId)!.push(member);
     return Promise.resolve(member);
   }
 
   listMembers(rideId: string): Promise<RideMemberRecord[]> {
-    return Promise.resolve(this.membersByRide.get(rideId) ?? []);
+    return Promise.resolve(
+      (this.membersByRide.get(rideId) ?? []).filter((member) =>
+        member.leftAt === null
+      ),
+    );
   }
 
   listLatestLocations(rideId: string): Promise<LastLocationRecord[]> {
@@ -402,25 +430,68 @@ class FakeRideApiDeps implements RideApiDeps {
     return this.markRideActive(rideId);
   }
 
-  endRide(rideId: string, _userId: string): Promise<RideRecord> {
+  endRide(
+    rideId: string,
+    _userId: string,
+  ): Promise<{ ride: RideRecord; cleanupUserIds: string[] }> {
     this.atomicEndCalls++;
     const ride = this.rides.get(rideId)!;
-    ride.status = "ended";
-    ride.endedAt = new Date().toISOString();
-    this.events = this.events.filter((event) =>
-      event.rideId !== rideId || event.type !== "talk"
+    const endedRide = {
+      ...ride,
+      status: "ended" as const,
+      endedAt: new Date().toISOString(),
+    };
+    const cleanupUserIds = (this.membersByRide.get(rideId) ?? []).map((member) =>
+      member.userId
     );
-    return Promise.resolve(ride);
+    this.cleanedRideIds.push(rideId);
+    this.rides.delete(rideId);
+    this.membersByRide.delete(rideId);
+    this.routesByRide.delete(rideId);
+    this.events = this.events.filter((event) => event.rideId !== rideId);
+    this.latestLocations = this.latestLocations.filter((location) =>
+      location.rideId !== rideId
+    );
+    return Promise.resolve({ ride: endedRide, cleanupUserIds });
   }
 
   leaveRide(rideId: string, userId: string): Promise<void> {
     this.atomicLeaveCalls++;
-    const members = this.membersByRide.get(rideId) ?? [];
-    this.membersByRide.set(
-      rideId,
-      members.filter((member) => member.userId !== userId),
+    const member = this.membersByRide.get(rideId)?.find((candidate) =>
+      candidate.userId === userId && candidate.leftAt === null
     );
+    if (member) member.leftAt = new Date().toISOString();
     return Promise.resolve();
+  }
+
+  async deleteAccount(
+    userId: string,
+    endLedRides: boolean,
+  ): Promise<{ cleanupUserIds: string[] }> {
+    this.atomicDeleteAccountCalls++;
+    const cleanupUserIds = [userId];
+    const ledRide = [...this.rides.values()].find((ride) =>
+      ride.leaderUserId === userId
+    );
+    if (ledRide && !endLedRides) {
+      throw new Error("leader_must_end_before_account_delete");
+    }
+    if (ledRide) {
+      const ended = await this.endRide(ledRide.id, userId);
+      cleanupUserIds.push(...ended.cleanupUserIds);
+    }
+    for (const members of this.membersByRide.values()) {
+      const member = members.find((candidate) => candidate.userId === userId);
+      if (member) member.leftAt = new Date().toISOString();
+    }
+    return { cleanupUserIds: [...new Set(cleanupUserIds)] };
+  }
+
+  processPendingIdentityCleanup(
+    userIds: string[],
+  ): Promise<"complete" | "pending"> {
+    this.cleanupUserIds.push(...userIds);
+    return Promise.resolve(this.cleanupResult);
   }
 
   upsertLatestLocation(input: LocationCall): Promise<void> {
@@ -1212,10 +1283,11 @@ Deno.test("ending a ride returns the ended ride and blocks later state reads", a
 
   assertEquals((result.ride as RideRecord).status, "ended");
   assertEquals(deps.atomicEndCalls, 1);
+  assertEquals(deps.cleanedRideIds, [ride.id]);
   assertEquals(laterState, { error: "ride_not_found" });
 });
 
-Deno.test("ending a ride discards chat messages but preserves SOS records", async () => {
+Deno.test("ending a ride deletes all ride-scoped event data", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide({ status: "active" });
   deps.seedMember(ride.id, "leader-1", "leader");
@@ -1230,7 +1302,71 @@ Deno.test("ending a ride discards chat messages but preserves SOS records", asyn
     rideId: ride.id,
   });
 
-  assertEquals(deps.events.map((event) => event.type), ["sos"]);
+  assertEquals(deps.events, []);
+});
+
+Deno.test("account deletion requires explicit confirmation from an active leader", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "leader-1", "leader");
+
+  const rejectedDeletion = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    { action: "delete_account", endLedRides: false },
+  );
+
+  assertEquals(rejectedDeletion, {
+    error: "leader_must_end_before_account_delete",
+  });
+  assertEquals(deps.cleanedRideIds, []);
+});
+
+Deno.test("account deletion validates endLedRides as a literal boolean", async () => {
+  const deps = new FakeRideApiDeps();
+
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "rider-1" },
+    { action: "delete_account", endLedRides: "false" },
+  );
+
+  assertEquals(result, { error: "invalid_end_led_rides" });
+  assertEquals(deps.atomicDeleteAccountCalls, 0);
+});
+
+Deno.test("rider account deletion prepares and completes identity cleanup", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  deps.seedMember(ride.id, "rider-1", "rider");
+
+  const riderDeletion = await handleRideApiAction(
+    deps,
+    { userId: "rider-1" },
+    { action: "delete_account", endLedRides: false },
+  );
+
+  assertEquals(riderDeletion, { deletion: "complete" });
+  assertEquals(deps.cleanupUserIds, ["rider-1"]);
+});
+
+Deno.test("confirmed leader account deletion ends the ride before cleanup", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active" });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  deps.seedMember(ride.id, "guest-1", "rider");
+
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    { action: "delete_account", endLedRides: true },
+  );
+
+  assertEquals(result, { deletion: "complete" });
+  assertEquals(deps.atomicEndCalls, 1);
+  assertEquals(deps.cleanedRideIds, [ride.id]);
+  assertEquals(deps.cleanupUserIds.sort(), ["guest-1", "leader-1"]);
 });
 
 Deno.test("an active rider creates one idempotent open SOS", async () => {
@@ -1346,7 +1482,12 @@ Deno.test("group message sender identity is always server-derived", async () => 
 Deno.test("chat history and sender identity survive leave and rejoin", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide({ status: "active" });
-  await deps.addMember(ride.id, "rider-1", "Aman Kumar", "rider");
+  const originalMember = await deps.addMember(
+    ride.id,
+    "rider-1",
+    "Aman Kumar",
+    "rider",
+  );
 
   await handleRideApiAction(deps, { userId: "rider-1" }, {
     action: "create_event",
@@ -1369,6 +1510,12 @@ Deno.test("chat history and sender identity survive leave and rejoin", async () 
   assertEquals(events.length, 1);
   assertEquals(events[0].payload.senderName, "Aman Kumar");
   assertEquals(events[0].payload.text, "I will rejoin shortly");
+  const riderMembers = (rejoined.members as RideMemberRecord[]).filter((member) =>
+    member.userId === "rider-1"
+  );
+  assertEquals(riderMembers.length, 1);
+  assertEquals(riderMembers[0].id, originalMember.id);
+  assertEquals(riderMembers[0].leftAt, null);
 });
 
 Deno.test("another rider acknowledges SOS and only sender or leader resolves it", async () => {

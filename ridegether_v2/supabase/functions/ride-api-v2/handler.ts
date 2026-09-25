@@ -18,6 +18,11 @@ import {
   sha256Hex,
   verifyIntegrity,
 } from "./integrity.ts";
+import {
+  type IdentityCleanupDeps,
+  type PendingIdentityCleanup,
+  processPendingIdentityCleanup as runPendingIdentityCleanup,
+} from "./identity_cleanup.ts";
 import { logSecurityEvent } from "./security_log.ts";
 
 export type RideStatus = "waiting" | "active" | "ended";
@@ -52,6 +57,7 @@ export interface RideMemberRecord {
   role: MemberRole;
   joinedAt: string;
   avatarPath: string | null;
+  leftAt: string | null;
 }
 
 export interface RideRouteRecord {
@@ -249,8 +255,17 @@ export interface RideApiDeps {
     travelMode: TravelMode,
   ): Promise<RideRecord | null>;
   startRide(rideId: string, userId: string): Promise<RideRecord>;
-  endRide(rideId: string, userId: string): Promise<RideRecord>;
+  endRide(rideId: string, userId: string): Promise<{
+    ride: RideRecord;
+    cleanupUserIds: string[];
+  }>;
   leaveRide(rideId: string, userId: string): Promise<void>;
+  deleteAccount(userId: string, endLedRides: boolean): Promise<{
+    cleanupUserIds: string[];
+  }>;
+  processPendingIdentityCleanup(
+    userIds: string[],
+  ): Promise<"complete" | "pending">;
   searchPlaces(
     input: string,
     sessionToken: string,
@@ -356,6 +371,14 @@ function asNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0
     ? value.trim()
     : null;
+}
+
+function safeErrorClass(error: unknown): string {
+  if (error && typeof error === "object" && "name" in error) {
+    const name = String(error.name).trim();
+    if (name) return name.slice(0, 80);
+  }
+  return "UnknownError";
 }
 
 const eventIdPattern =
@@ -765,7 +788,17 @@ async function handleEnd(
   if (!rideId) throw new RideApiError("ride_not_found");
   const ride = await requireRide(deps, rideId);
   requireLeader(ride, auth.userId);
-  return { ride: await deps.endRide(ride.id, auth.userId) };
+  const ended = await deps.endRide(ride.id, auth.userId);
+  try {
+    await deps.processPendingIdentityCleanup(ended.cleanupUserIds);
+  } catch (error) {
+    logSecurityEvent("identity_cleanup_failed", {
+      actorUserId: auth.userId,
+      scopeId: ride.id,
+      errorClass: safeErrorClass(error),
+    });
+  }
+  return { ride: ended.ride };
 }
 
 async function handleLeave(
@@ -782,6 +815,29 @@ async function handleLeave(
   }
   await deps.leaveRide(ride.id, auth.userId);
   return { left: true };
+}
+
+async function handleDeleteAccount(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  if (typeof body.endLedRides !== "boolean") {
+    throw new RideApiError("invalid_end_led_rides");
+  }
+  const prepared = await deps.deleteAccount(auth.userId, body.endLedRides);
+  try {
+    const deletion = await deps.processPendingIdentityCleanup(
+      prepared.cleanupUserIds,
+    );
+    return { deletion };
+  } catch (error) {
+    logSecurityEvent("identity_cleanup_failed", {
+      actorUserId: auth.userId,
+      errorClass: safeErrorClass(error),
+    });
+    return { deletion: "pending" };
+  }
 }
 
 async function handleLocation(
@@ -1204,6 +1260,8 @@ export async function handleRideApiAction(
         return await handleEnd(deps, auth, body);
       case "leave":
         return await handleLeave(deps, auth, body);
+      case "delete_account":
+        return await handleDeleteAccount(deps, auth, body);
       case "location":
         return await handleLocation(deps, auth, body);
       case "set_avatar":
@@ -1231,6 +1289,8 @@ export async function handleRideApiAction(
       "leader_only",
       "not_a_member",
       "leader_must_end",
+      "leader_must_end_before_account_delete",
+      "invalid_end_led_rides",
       "route_required",
       "active_route_change_not_enabled",
       "invalid_travel_mode",
@@ -1239,6 +1299,7 @@ export async function handleRideApiAction(
       "leader_only",
       "not_a_member",
       "leader_must_end",
+      "leader_must_end_before_account_delete",
       "event_resolve_forbidden",
       "cannot_acknowledge_own_sos",
     ]);
@@ -1320,6 +1381,7 @@ export function createSupabaseRideApiDeps(
     role: row.role as MemberRole,
     joinedAt: row.joined_at as string,
     avatarPath: (row.avatar_path as string | null) ?? null,
+    leftAt: (row.left_at as string | null) ?? null,
   });
 
   const mapRoute = (row: Record<string, unknown>): RideRouteRecord => ({
@@ -1618,11 +1680,24 @@ export function createSupabaseRideApiDeps(
     },
 
     async endRide(rideId, userId) {
-      const { data, error } = await supabase
-        .rpc("ride_api_v2_end_ride", { p_ride_id: rideId, p_user_id: userId })
-        .single();
+      const { data, error } = await supabase.rpc("ride_api_v2_end_ride", {
+        p_ride_id: rideId,
+        p_user_id: userId,
+      });
       if (error) throw error;
-      return mapRide(data);
+      const payload = data as {
+        ride?: Record<string, unknown>;
+        cleanupUserIds?: unknown[];
+      } | null;
+      if (!payload?.ride || !Array.isArray(payload.cleanupUserIds)) {
+        throw new Error("invalid_end_response");
+      }
+      return {
+        ride: mapRide(payload.ride),
+        cleanupUserIds: payload.cleanupUserIds.filter((value): value is string =>
+          typeof value === "string"
+        ),
+      };
     },
 
     async leaveRide(rideId, userId) {
@@ -1631,6 +1706,102 @@ export function createSupabaseRideApiDeps(
         p_user_id: userId,
       });
       if (error) throw error;
+    },
+
+    async deleteAccount(userId, endLedRides) {
+      const { data, error } = await supabase.rpc(
+        "ride_api_v2_prepare_account_deletion",
+        {
+          p_user_id: userId,
+          p_end_led_rides: endLedRides,
+        },
+      );
+      if (error) throw error;
+      const payload = data as { cleanupUserIds?: unknown[] } | null;
+      if (!payload || !Array.isArray(payload.cleanupUserIds)) {
+        throw new Error("invalid_account_deletion_response");
+      }
+      return {
+        cleanupUserIds: payload.cleanupUserIds.filter(
+          (value): value is string => typeof value === "string",
+        ),
+      };
+    },
+
+    async processPendingIdentityCleanup(userIds) {
+      const uniqueUserIds = [...new Set(userIds)];
+      if (uniqueUserIds.length === 0) return "complete";
+
+      const { data, error } = await supabase.rpc(
+        "ride_api_v2_get_pending_identity_cleanup",
+        { p_user_ids: uniqueUserIds },
+      );
+      if (error) throw error;
+      const pending = ((data ?? []) as Array<Record<string, unknown>>).map(
+        (row): PendingIdentityCleanup => ({
+          userId: row.user_id as string,
+          avatarPath: (row.avatar_path as string | null) ?? null,
+          deleteLinkedAccount: row.delete_linked_account === true,
+        }),
+      );
+
+      const cleanupDeps: IdentityCleanupDeps = {
+        async getUser(cleanupUserId) {
+          const { data: userData, error: userError } = await supabase.auth.admin
+            .getUserById(cleanupUserId);
+          if (userError) {
+            const status = Number((userError as { status?: unknown }).status);
+            const code = String((userError as { code?: unknown }).code ?? "");
+            if (status === 404 || code === "user_not_found") return null;
+            throw userError;
+          }
+          return userData?.user
+            ? { isAnonymous: userData.user.is_anonymous === true }
+            : null;
+        },
+        async hasActiveMembership(cleanupUserId) {
+          const { data: active, error: activeError } = await supabase.rpc(
+            "ride_api_v2_has_active_membership",
+            { p_user_id: cleanupUserId },
+          );
+          if (activeError) throw activeError;
+          return active === true;
+        },
+        async removeAvatar(path) {
+          const { error: storageError } = await supabase.storage
+            .from("ride-avatars").remove([path]);
+          if (storageError) throw storageError;
+        },
+        async deleteAuthUser(cleanupUserId) {
+          const { error: authError } = await supabase.auth.admin.deleteUser(
+            cleanupUserId,
+          );
+          if (authError) throw authError;
+        },
+        async finish(cleanupUserId) {
+          const { error: finishError } = await supabase.rpc(
+            "ride_api_v2_finish_identity_cleanup",
+            { p_user_id: cleanupUserId },
+          );
+          if (finishError) throw finishError;
+        },
+        async recordFailure(cleanupUserId, reason) {
+          logSecurityEvent("identity_cleanup_failed", {
+            actorUserId: cleanupUserId,
+            errorClass: reason,
+          });
+          const { error: recordError } = await supabase.rpc(
+            "ride_api_v2_record_identity_cleanup_failure",
+            {
+              p_user_id: cleanupUserId,
+              p_error_class: reason,
+            },
+          );
+          if (recordError) throw recordError;
+        },
+      };
+
+      return await runPendingIdentityCleanup(cleanupDeps, pending);
     },
 
     searchPlaces: (input, sessionToken, bias) =>

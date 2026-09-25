@@ -53,6 +53,14 @@ test("account deletion requires explicit leader confirmation", () => {
     sql,
     /create or replace function public\.ride_api_v2_finish_identity_cleanup/i,
   );
+  assert.match(
+    sql,
+    /create or replace function public\.ride_api_v2_get_pending_identity_cleanup/i,
+  );
+  assert.match(
+    sql,
+    /create or replace function public\.ride_api_v2_record_identity_cleanup_failure/i,
+  );
   assert.match(sql, /leader_must_end_before_account_delete/);
   assert.match(sql, /delete_linked_account\s*=\s*true/i);
   assert.match(sql, /delete from public\.user_entitlements/i);

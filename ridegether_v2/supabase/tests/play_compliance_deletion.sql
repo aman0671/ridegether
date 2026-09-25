@@ -1,6 +1,6 @@
 begin;
 
-select plan(38);
+select plan(43);
 
 insert into auth.users (
   instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
@@ -10,7 +10,8 @@ values
   ('00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000001', 'authenticated', 'authenticated', 'leader@example.test', 'not-used', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
   ('00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000002', 'authenticated', 'authenticated', 'guest@example.test', 'not-used', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
   ('00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000003', 'authenticated', 'authenticated', 'linked@example.test', 'not-used', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
-  ('00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000004', 'authenticated', 'authenticated', 'other-leader@example.test', 'not-used', now(), '{}'::jsonb, '{}'::jsonb, now(), now());
+  ('00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000004', 'authenticated', 'authenticated', 'other-leader@example.test', 'not-used', now(), '{}'::jsonb, '{}'::jsonb, now(), now()),
+  ('00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000005', 'authenticated', 'authenticated', 'remaining-guest@example.test', 'not-used', now(), '{}'::jsonb, '{}'::jsonb, now(), now());
 
 insert into public.rides (
   id, code, leader_user_id, status, origin_name, origin_lat, origin_lng,
@@ -29,7 +30,8 @@ values
   ('00000000-0000-0000-0000-000000000202', '00000000-0000-0000-0000-000000000101', '00000000-0000-0000-0000-000000000002', 'Guest', 'rider', '00000000-0000-0000-0000-000000000002/avatar.jpg'),
   ('00000000-0000-0000-0000-000000000203', '00000000-0000-0000-0000-000000000101', '00000000-0000-0000-0000-000000000003', 'Linked', 'rider', '00000000-0000-0000-0000-000000000003/avatar.jpg'),
   ('00000000-0000-0000-0000-000000000204', '00000000-0000-0000-0000-000000000102', '00000000-0000-0000-0000-000000000004', 'Other leader', 'leader', null),
-  ('00000000-0000-0000-0000-000000000205', '00000000-0000-0000-0000-000000000102', '00000000-0000-0000-0000-000000000002', 'Guest', 'rider', '00000000-0000-0000-0000-000000000002/avatar.jpg');
+  ('00000000-0000-0000-0000-000000000205', '00000000-0000-0000-0000-000000000102', '00000000-0000-0000-0000-000000000002', 'Guest', 'rider', '00000000-0000-0000-0000-000000000002/avatar.jpg'),
+  ('00000000-0000-0000-0000-000000000206', '00000000-0000-0000-0000-000000000102', '00000000-0000-0000-0000-000000000005', 'Remaining guest', 'rider', '00000000-0000-0000-0000-000000000005/avatar.jpg');
 
 insert into public.ride_access (ride_id, user_id, member_id)
 values
@@ -37,7 +39,8 @@ values
   ('00000000-0000-0000-0000-000000000101', '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000202'),
   ('00000000-0000-0000-0000-000000000101', '00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000203'),
   ('00000000-0000-0000-0000-000000000102', '00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000204'),
-  ('00000000-0000-0000-0000-000000000102', '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000205');
+  ('00000000-0000-0000-0000-000000000102', '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000205'),
+  ('00000000-0000-0000-0000-000000000102', '00000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-000000000206');
 
 insert into public.last_locations (
   ride_id, member_id, latitude, longitude, recorded_at
@@ -274,13 +277,28 @@ select throws_ok(
   'an active leader must explicitly combine end ride and account deletion'
 );
 
+create temporary table prepared_leader_deletion as
+select public.ride_api_v2_prepare_account_deletion(
+  '00000000-0000-0000-0000-000000000004',
+  true
+) as result;
+
 select is(
-  public.ride_api_v2_prepare_account_deletion(
-    '00000000-0000-0000-0000-000000000004',
-    true
-  )->>'status',
+  (select result->>'status' from prepared_leader_deletion),
   'prepared',
   'a confirmed leader deletion prepares successfully'
+);
+
+select is(
+  (select count(*)
+   from prepared_leader_deletion,
+     jsonb_array_elements_text(result->'cleanupUserIds') as cleanup(user_id)
+   where cleanup.user_id in (
+     '00000000-0000-0000-0000-000000000004',
+     '00000000-0000-0000-0000-000000000005'
+   )),
+  2::bigint,
+  'combined leader deletion returns every ended-ride cleanup identity'
 );
 
 select is((select count(*) from public.rides where id = '00000000-0000-0000-0000-000000000102'), 0::bigint, 'confirmed leader deletion ends and deletes the led ride');
@@ -296,6 +314,37 @@ select lives_ok(
 );
 
 select is((select count(*) from private.pending_identity_cleanup where user_id = '00000000-0000-0000-0000-000000000004'), 1::bigint, 'idempotent preparation keeps one cleanup row');
+
+select is(
+  (select count(*)
+   from public.ride_api_v2_get_pending_identity_cleanup(
+     array['00000000-0000-0000-0000-000000000004']::uuid[]
+   )),
+  1::bigint,
+  'the service cleanup reader returns the requested pending identity'
+);
+
+select lives_ok(
+  $$select public.ride_api_v2_record_identity_cleanup_failure(
+      '00000000-0000-0000-0000-000000000004',
+      'StorageError'
+    )$$,
+  'a redacted cleanup failure can be recorded'
+);
+
+select is(
+  (select attempts from private.pending_identity_cleanup
+   where user_id = '00000000-0000-0000-0000-000000000004'),
+  1,
+  'recording a cleanup failure increments attempts'
+);
+
+select is(
+  (select last_error from private.pending_identity_cleanup
+   where user_id = '00000000-0000-0000-0000-000000000004'),
+  'StorageError',
+  'recording a cleanup failure stores only the supplied error class'
+);
 
 select lives_ok(
   $$select public.ride_api_v2_finish_identity_cleanup(

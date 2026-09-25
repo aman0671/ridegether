@@ -3,7 +3,8 @@ export type SecurityEventName =
   | "authorization_failed"
   | "rate_limit_exceeded"
   | "ride_code_guess_rate_limited"
-  | "integrity_failed";
+  | "integrity_failed"
+  | "identity_cleanup_failed";
 
 export type SecurityEventFields = {
   action?: string;
@@ -13,6 +14,7 @@ export type SecurityEventFields = {
   retryAfterSeconds?: number;
   reason?: string;
   mode?: string;
+  errorClass?: string;
 };
 
 type SecurityLogWriter = (line: string) => void;
@@ -34,6 +36,7 @@ export function logSecurityEvent(
       "scopeId",
       "reason",
       "mode",
+      "errorClass",
     ] as const
   ) {
     const value = fields[key];

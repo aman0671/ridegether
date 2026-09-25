@@ -393,6 +393,8 @@ as $fn$
 declare
   led_ride record;
   captured_avatar_path text;
+  led_cleanup_user_ids uuid[];
+  cleanup_user_ids uuid[] := array[p_user_id];
 begin
   if p_user_id is null then
     raise exception 'unauthorized';
@@ -417,8 +419,21 @@ begin
     where leader_user_id = p_user_id
     order by created_at
   loop
+    select coalesce(array_agg(distinct member.user_id), array[]::uuid[])
+    into led_cleanup_user_ids
+    from public.ride_members as member
+    where member.ride_id = led_ride.id;
+
+    cleanup_user_ids := cleanup_user_ids || led_cleanup_user_ids;
+
     perform public.ride_api_v2_end_ride(led_ride.id, p_user_id);
   end loop;
+
+  cleanup_user_ids := array(
+    select distinct user_id
+    from unnest(cleanup_user_ids) as t(user_id)
+    order by user_id
+  );
 
   delete from public.ride_members
   where user_id = p_user_id;
@@ -442,7 +457,7 @@ begin
 
   return jsonb_build_object(
     'status', 'prepared',
-    'cleanupUserIds', jsonb_build_array(p_user_id)
+    'cleanupUserIds', to_jsonb(cleanup_user_ids)
   );
 end;
 $fn$;
@@ -475,6 +490,55 @@ begin
 end;
 $fn$;
 
+-- The private schema is intentionally not exposed through PostgREST. These
+-- service-only RPCs give ride-api-v2 the minimum queue surface it needs.
+create or replace function public.ride_api_v2_get_pending_identity_cleanup(
+  p_user_ids uuid[]
+)
+returns table (
+  user_id uuid,
+  avatar_path text,
+  delete_linked_account boolean
+)
+language sql
+security invoker
+stable
+set search_path = ''
+as $fn$
+  select
+    pending.user_id,
+    pending.avatar_path,
+    pending.delete_linked_account
+  from private.pending_identity_cleanup as pending
+  where pending.user_id = any(coalesce(p_user_ids, array[]::uuid[]))
+  order by pending.user_id;
+$fn$;
+
+create or replace function public.ride_api_v2_record_identity_cleanup_failure(
+  p_user_id uuid,
+  p_error_class text
+)
+returns void
+language plpgsql
+security invoker
+set search_path = ''
+as $fn$
+begin
+  if p_user_id is null then
+    raise exception 'unauthorized';
+  end if;
+
+  update private.pending_identity_cleanup
+  set
+    attempts = attempts + 1,
+    last_error = left(
+      coalesce(nullif(trim(p_error_class), ''), 'UnknownError'),
+      80
+    )
+  where user_id = p_user_id;
+end;
+$fn$;
+
 revoke all on function public.ride_api_v2_join(uuid, uuid, text)
   from public, anon, authenticated;
 grant execute on function public.ride_api_v2_join(uuid, uuid, text)
@@ -503,4 +567,14 @@ grant execute on function public.ride_api_v2_has_active_membership(uuid)
 revoke all on function public.ride_api_v2_finish_identity_cleanup(uuid)
   from public, anon, authenticated;
 grant execute on function public.ride_api_v2_finish_identity_cleanup(uuid)
+  to service_role;
+
+revoke all on function public.ride_api_v2_get_pending_identity_cleanup(uuid[])
+  from public, anon, authenticated;
+grant execute on function public.ride_api_v2_get_pending_identity_cleanup(uuid[])
+  to service_role;
+
+revoke all on function public.ride_api_v2_record_identity_cleanup_failure(uuid, text)
+  from public, anon, authenticated;
+grant execute on function public.ride_api_v2_record_identity_cleanup_failure(uuid, text)
   to service_role;

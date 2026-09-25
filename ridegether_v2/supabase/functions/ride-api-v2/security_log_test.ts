@@ -40,3 +40,24 @@ Deno.test("security events omit absent optional fields", () => {
     reason: "missing_token",
   });
 });
+
+Deno.test("identity cleanup failures log only internal ids and the error class", () => {
+  const lines: string[] = [];
+  logSecurityEvent(
+    "identity_cleanup_failed",
+    {
+      actorUserId: "user-1",
+      errorClass: "StorageError",
+      email: "must-not-appear@example.test",
+      token: "must-not-appear",
+    } as never,
+    (line) => lines.push(line),
+  );
+
+  assertEquals(JSON.parse(lines[0]), {
+    kind: "security_event",
+    event: "identity_cleanup_failed",
+    actorUserId: "user-1",
+    errorClass: "StorageError",
+  });
+});
