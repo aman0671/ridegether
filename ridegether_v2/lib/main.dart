@@ -8,6 +8,8 @@ import 'app.dart';
 import 'config/app_config.dart';
 import 'core/navigation/app_router.dart';
 import 'features/group_riding/data/rider_avatar_repository.dart';
+import 'features/account/application/account_controller.dart';
+import 'features/account/data/account_repository.dart';
 import 'features/integrity/application/integrity_request_signer.dart';
 import 'features/integrity/data/integrity_token_provider.dart';
 import 'features/rides/data/ride_api.dart';
@@ -27,17 +29,28 @@ Future<void> main() async {
     publishableKey: config.supabasePublishableKey,
   );
   final client = Supabase.instance.client;
+  late final AppRouter appRouter;
+  final accountController = AccountController(
+    repository: SupabaseAccountRepository(client),
+    hasActiveRide: () =>
+        appRouter.sessionController.state.status ==
+        RideSessionStatus.activeRide,
+  );
+  final authBootstrap = AuthBootstrap(
+    SupabaseAuthClient(client),
+    accountController: accountController,
+  );
   final rideApi = RideApi(
     AuthenticatedRideApiClient(
       SupabaseRideApiClient(client, functionName: config.rideApiFunction),
-      AuthBootstrap(SupabaseAuthClient(client)),
+      authBootstrap,
     ),
     integritySigner: Platform.isAndroid
         ? const IntegrityRequestSigner(AndroidIntegrityTokenProvider())
         : null,
     currentUserId: () => client.auth.currentUser?.id,
   );
-  final appRouter = AppRouter(
+  appRouter = AppRouter(
     rideApi,
     supabaseClient: client,
     avatarRepository: RiderAvatarRepository(
@@ -49,6 +62,7 @@ Future<void> main() async {
     ),
     mapId: config.googleMapId.isEmpty ? null : config.googleMapId,
   );
+  await authBootstrap.ensureAuthenticatedUserId();
   if (Platform.isAndroid) {
     final alertPlatform = AndroidRideAlertPlatform();
     try {
