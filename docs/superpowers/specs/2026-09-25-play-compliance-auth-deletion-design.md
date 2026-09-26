@@ -100,7 +100,7 @@ The screen provides a plain-language consequence summary and an explicit final c
 
 For a non-leader member in an active ride, deletion first makes that membership inactive, removes or anonymizes that rider's identifiable active-ride content, removes owned Storage objects, and deletes the Auth user. Shared non-identifying system events may remain only when required to keep the active ride consistent.
 
-An active ride leader cannot leave or delete their account. The app and website explain that the leader must return to the normal ride flow and end the ride first. After the end action completes, the leader may open account deletion and delete the linked account separately. There is no combined **End ride and delete account** action. The existing backend continues to reject `delete_account` with `endLedRides: false` while the caller leads an active ride; clients do not send `endLedRides: true`.
+An active ride leader cannot leave or delete their account. The app and website explain that the leader must return to the normal ride flow and end the ride first. After the end action completes, the leader may open account deletion and delete the linked account separately. There is no combined **End ride and delete account** action. The backend accepts `delete_account` only with the literal value `endLedRides: false`; `true`, strings, missing values, and other types are rejected. A caller who still leads an active ride receives `leader_must_end_before_account_delete`.
 
 The backend deletion order is:
 
@@ -231,7 +231,8 @@ Edge Function and database tests cover:
 - retention of linked accounts and deletion of eligible guest accounts;
 - protection of a guest identity referenced by another active ride;
 - idempotent end, cleanup retry, and account deletion;
-- leader account-deletion handling; and
+- rejection of `endLedRides: true` so account deletion can never end a ride;
+- leader account-deletion rejection until the separate ride-end action completes; and
 - Storage cleanup ordering and failure recovery.
 
 Android checks cover manifest permissions, the disclosure contract, release lint/unit tests, and a release app bundle build with obfuscation and split debug information. Existing Flutter and `ride-api-v2` suites must remain green.
@@ -243,7 +244,7 @@ Manual validation covers guest leave/rejoin, Google linking, email magic-link li
 1. Approve this revision and write a detailed implementation plan for the post-`+21` changes.
 2. With failing Flutter tests first, hide account deletion from anonymous guests and replace the leader's combined end-and-delete action with instructions to end the ride first.
 3. With failing website contract tests first, clarify the privacy-policy message scope and replace the manual deletion form with Google/email authenticated self-service deletion.
-4. Verify the existing `delete_account` backend contract for regular riders, leaders, terminal success, and pending cleanup; change backend code only if a failing contract test proves it necessary.
+4. With a failing Edge Function contract test first, reject `endLedRides: true` and verify regular-rider deletion, leader rejection, terminal success, and pending cleanup.
 5. Configure approved Supabase Google and email return URLs for the draft and eventual production deletion page without exposing provider secrets.
 6. Produce a protected Netlify draft preview and manually validate both authentication methods, regular-rider deletion, leader rejection, success, retry, and sign-out states.
 7. Run focused and full Flutter, website, Android, Edge Function, and security checks.
