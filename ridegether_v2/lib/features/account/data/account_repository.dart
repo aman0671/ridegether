@@ -21,6 +21,10 @@ abstract interface class AccountRepository {
     required String email,
     required String redirectTo,
   });
+  Future<void> signInWithPassword({
+    required String email,
+    required String password,
+  });
   Future<void> signOutLocal();
 }
 
@@ -94,6 +98,18 @@ class SupabaseAccountRepository implements AccountRepository {
       );
     } on Object {
       throw const AccountLinkException('existing_account_link_failed');
+    }
+  }
+
+  @override
+  Future<void> signInWithPassword({
+    required String email,
+    required String password,
+  }) async {
+    try {
+      await _client.auth.signInWithPassword(email: email, password: password);
+    } on Object {
+      throw const AccountLinkException('sign_in_failed');
     }
   }
 

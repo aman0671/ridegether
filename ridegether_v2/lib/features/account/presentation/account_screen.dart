@@ -38,7 +38,9 @@ class AccountScreen extends StatefulWidget {
 
 class _AccountScreenState extends State<AccountScreen> {
   final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
   bool _showEmailEntry = false;
+  bool _showPasswordEntry = false;
   bool _deleting = false;
   bool _deletionPending = false;
   String? _errorMessage;
@@ -65,6 +67,7 @@ class _AccountScreenState extends State<AccountScreen> {
   void dispose() {
     widget.accountController.removeListener(_handleAccountStateChanged);
     _emailController.dispose();
+    _passwordController.dispose();
     super.dispose();
   }
 
@@ -204,6 +207,16 @@ class _AccountScreenState extends State<AccountScreen> {
     );
   }
 
+  Future<void> _signInWithPassword() async {
+    await widget.accountController.signInWithPassword(
+      email: _emailController.text,
+      password: _passwordController.text,
+    );
+    if (!widget.accountController.state.isAnonymous) {
+      TextInput.finishAutofillContext();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isAnonymous = widget.accountController.state.isAnonymous;
@@ -303,8 +316,20 @@ class _AccountScreenState extends State<AccountScreen> {
         TextButton(
           onPressed: state.isBusy
               ? null
-              : () => setState(() => _showEmailEntry = true),
+              : () => setState(() {
+                  _showEmailEntry = true;
+                  _showPasswordEntry = false;
+                }),
           child: const Text('Use email'),
+        ),
+        TextButton(
+          onPressed: state.isBusy
+              ? null
+              : () => setState(() {
+                  _showEmailEntry = false;
+                  _showPasswordEntry = true;
+                }),
+          child: const Text('Sign in with password'),
         ),
         if (_showEmailEntry) ...[
           TextField(
@@ -323,6 +348,44 @@ class _AccountScreenState extends State<AccountScreen> {
             ),
           ),
         ],
+        if (_showPasswordEntry)
+          AutofillGroup(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  key: const Key('accountPasswordEmailField'),
+                  controller: _emailController,
+                  keyboardType: TextInputType.emailAddress,
+                  autofillHints: const [
+                    AutofillHints.username,
+                    AutofillHints.email,
+                  ],
+                  decoration: const InputDecoration(labelText: 'Email'),
+                ),
+                TextField(
+                  key: const Key('accountPasswordField'),
+                  controller: _passwordController,
+                  obscureText: true,
+                  enableSuggestions: false,
+                  autocorrect: false,
+                  autofillHints: const [AutofillHints.password],
+                  decoration: const InputDecoration(labelText: 'Password'),
+                  onSubmitted: state.isBusy
+                      ? null
+                      : (_) => _signInWithPassword(),
+                ),
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: FilledButton(
+                    key: const Key('accountPasswordSignInButton'),
+                    onPressed: state.isBusy ? null : _signInWithPassword,
+                    child: const Text('Sign in'),
+                  ),
+                ),
+              ],
+            ),
+          ),
         if (state.errorCode != null)
           Text(
             _accountErrorText(state.errorCode!),
@@ -337,6 +400,8 @@ class _AccountScreenState extends State<AccountScreen> {
     'identity_in_use_active_ride' =>
       'Finish your active ride before switching to an existing account.',
     'existing_account' => 'A sign-in link was sent to that email address.',
+    'invalid_credentials' => 'Enter a valid email address and password.',
+    'sign_in_failed' => 'Could not sign in. Check your details and try again.',
     _ => 'Could not link this account. Please try again.',
   };
 }

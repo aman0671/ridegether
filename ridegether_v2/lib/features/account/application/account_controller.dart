@@ -87,6 +87,32 @@ class AccountController extends ChangeNotifier {
     );
   }
 
+  Future<void> signInWithPassword({
+    required String email,
+    required String password,
+  }) async {
+    final normalized = email.trim();
+    if (!_isValidEmail(normalized) || password.isEmpty) {
+      _setError('invalid_credentials');
+      return;
+    }
+    if (_hasActiveRide()) {
+      _setError('identity_in_use_active_ride');
+      return;
+    }
+
+    _setBusy();
+    try {
+      await _repository.signInWithPassword(
+        email: normalized,
+        password: password,
+      );
+      _finishOperation();
+    } on Object {
+      _setError('sign_in_failed');
+    }
+  }
+
   Future<void> signOutAfterDeletion() async {
     _setBusy();
     try {

@@ -89,6 +89,9 @@ class FakeAccountRepository implements AccountRepository {
   int googleCalls = 0;
   int emailCalls = 0;
   int signOutCalls = 0;
+  int passwordCalls = 0;
+  String? capturedEmail;
+  String? capturedPassword;
 
   @override
   AccountState get current => _current;
@@ -124,6 +127,21 @@ class FakeAccountRepository implements AccountRepository {
     required String email,
     required String redirectTo,
   }) async {}
+
+  @override
+  Future<void> signInWithPassword({
+    required String email,
+    required String password,
+  }) async {
+    passwordCalls++;
+    capturedEmail = email;
+    capturedPassword = password;
+    _current = const AccountState(
+      currentUserId: 'reviewer-42',
+      isAnonymous: false,
+    );
+    _changes.add(_current);
+  }
 
   @override
   Future<void> signOutLocal() async {
@@ -242,6 +260,37 @@ void main() {
       expect(find.text('Delete account'), findsOneWidget);
     },
   );
+
+  testWidgets('guest can sign in with reusable email and password', (
+    tester,
+  ) async {
+    final harness = await _pumpAccount(tester);
+
+    await tester.tap(find.text('Sign in with password'));
+    await tester.pump();
+
+    final passwordField = tester.widget<TextField>(
+      find.byKey(const Key('accountPasswordField')),
+    );
+    expect(passwordField.obscureText, isTrue);
+    expect(passwordField.autofillHints, contains(AutofillHints.password));
+
+    await tester.enterText(
+      find.byKey(const Key('accountPasswordEmailField')),
+      'reviewer@example.com',
+    );
+    await tester.enterText(
+      find.byKey(const Key('accountPasswordField')),
+      'review-password',
+    );
+    await tester.tap(find.byKey(const Key('accountPasswordSignInButton')));
+    await tester.pumpAndSettle();
+
+    expect(harness.accountRepository.passwordCalls, 1);
+    expect(harness.accountRepository.capturedEmail, 'reviewer@example.com');
+    expect(harness.accountRepository.capturedPassword, 'review-password');
+    expect(find.text('Account linked'), findsOneWidget);
+  });
 
   testWidgets('linked account sees deletion help and delete account controls', (
     tester,

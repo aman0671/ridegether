@@ -15,11 +15,14 @@ class FakeAccountRepository implements AccountRepository {
   bool activeRide = false;
   Object? googleFailure;
   Object? emailFailure;
+  Object? passwordFailure;
   int googleCalls = 0;
   int emailCalls = 0;
   int signOutCalls = 0;
   int existingEmailLinkCalls = 0;
+  int passwordCalls = 0;
   String? capturedEmail;
+  String? capturedPassword;
 
   @override
   AccountState get current => _current;
@@ -52,6 +55,18 @@ class FakeAccountRepository implements AccountRepository {
   }) async {
     existingEmailLinkCalls++;
     capturedEmail = email;
+  }
+
+  @override
+  Future<void> signInWithPassword({
+    required String email,
+    required String password,
+  }) async {
+    passwordCalls++;
+    capturedEmail = email;
+    capturedPassword = password;
+    if (passwordFailure case final error?) throw error;
+    emit(const AccountState(currentUserId: 'reviewer-42', isAnonymous: false));
   }
 
   @override
@@ -173,6 +188,75 @@ void main() {
       expect(repository.existingEmailLinkCalls, 0);
     },
   );
+
+  test(
+    'password sign-in replaces the guest only after successful auth',
+    () async {
+      final repository = FakeAccountRepository(
+        initialState: const AccountState(currentUserId: 'anon-123'),
+      );
+      final controller = AccountController(
+        repository: repository,
+        hasActiveRide: () => repository.activeRide,
+      );
+      addTearDown(controller.dispose);
+      addTearDown(repository.close);
+
+      await controller.signInWithPassword(
+        email: '  reviewer@example.com  ',
+        password: 'review-password',
+      );
+
+      expect(repository.passwordCalls, 1);
+      expect(repository.capturedEmail, 'reviewer@example.com');
+      expect(repository.capturedPassword, 'review-password');
+      expect(repository.signOutCalls, 0);
+      expect(controller.state.currentUserId, 'reviewer-42');
+      expect(controller.state.isAnonymous, isFalse);
+    },
+  );
+
+  test('failed password sign-in preserves the current guest session', () async {
+    final repository = FakeAccountRepository(
+      initialState: const AccountState(currentUserId: 'anon-123'),
+    )..passwordFailure = const AccountLinkException('sign_in_failed');
+    final controller = AccountController(
+      repository: repository,
+      hasActiveRide: () => repository.activeRide,
+    );
+    addTearDown(controller.dispose);
+    addTearDown(repository.close);
+
+    await controller.signInWithPassword(
+      email: 'reviewer@example.com',
+      password: 'incorrect-password',
+    );
+
+    expect(repository.signOutCalls, 0);
+    expect(controller.state.currentUserId, 'anon-123');
+    expect(controller.state.isAnonymous, isTrue);
+    expect(controller.state.errorCode, 'sign_in_failed');
+  });
+
+  test('password sign-in is blocked during an active ride', () async {
+    final repository = FakeAccountRepository(
+      initialState: const AccountState(currentUserId: 'anon-123'),
+    )..activeRide = true;
+    final controller = AccountController(
+      repository: repository,
+      hasActiveRide: () => repository.activeRide,
+    );
+    addTearDown(controller.dispose);
+    addTearDown(repository.close);
+
+    await controller.signInWithPassword(
+      email: 'reviewer@example.com',
+      password: 'review-password',
+    );
+
+    expect(repository.passwordCalls, 0);
+    expect(controller.state.errorCode, 'identity_in_use_active_ride');
+  });
 
   test(
     'active-ride identity conflict never signs out or sends an OTP',

@@ -51,6 +51,12 @@ class FakeAccountRepository implements AccountRepository {
   }) async {}
 
   @override
+  Future<void> signInWithPassword({
+    required String email,
+    required String password,
+  }) async {}
+
+  @override
   Future<void> signOutLocal() async {}
 
   Future<void> close() => _changes.close();
