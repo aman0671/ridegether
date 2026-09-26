@@ -125,7 +125,7 @@ The privacy policy accurately describes:
 
 - account identifiers and optional profile data;
 - precise foreground and background location during an active ride;
-- messages sent through RideGether's in-ride chat, ride alerts, SOS events, acknowledgments, and route state; the policy explicitly states that RideGether does not access WhatsApp, SMS, or messages from other applications;
+- RideGether group messages, ride alerts, SOS events, acknowledgments, and route state;
 - sharing only with authorized participants in the same active ride and necessary service providers;
 - no advertising use of location data;
 - deletion when a ride ends, account-deletion behavior, and narrowly scoped cleanup retries; and
@@ -162,7 +162,7 @@ Complete these items against the final `1.0.0+22` behavior before submitting the
 
 - **Background Location Permissions Declaration:** Declare one core feature that requires `ACCESS_BACKGROUND_LOCATION` and explain why that feature cannot work without background access. Keep the declaration consistent with the application, prominent disclosure, privacy policy, and store listing.
 - **Background-location demonstration video:** Record the final Android build opening RideGether, following the normal flow to the complete prominent disclosure, choosing both the consent and decline paths as required by the form, showing the Android runtime permission prompt, and demonstrating the declared ride-safety/location feature while the app is in the background. Target 30 seconds or less and provide an accessible YouTube or Google Drive link accepted by Play Console.
-- **Data safety form:** Audit the final application and bundled SDK behavior, then declare collection, use, optionality, sharing, security, retention, and deletion for precise location, account identifiers, profile data, RideGether in-ride chat messages, SOS and ride information, and any other collected data. Answers must match the implemented behavior and privacy policy; the privacy policy does not replace this form.
+- **Data safety form:** Audit the final application and bundled SDK behavior, then declare collection, use, optionality, sharing, security, retention, and deletion for precise location, account identifiers, profile data, RideGether group messages, SOS and ride information, and any other collected data. Answers must match the implemented behavior and privacy policy; the privacy policy does not replace this form.
 - **Account-deletion URL:** Enter `https://ridegether.netlify.app/delete-account` in the designated Play Console field and confirm that a visitor can authenticate with Google or email and complete linked-account deletion without being sent back to the app.
 - **Privacy-policy URL:** Enter `https://ridegether.netlify.app/privacy` in the Play Console privacy-policy field, link the same page from inside RideGether, and confirm that it is public, active, non-editable, clearly labeled, and describes foreground and background location handling.
 
@@ -214,7 +214,7 @@ Flutter tests cover:
 
 Website tests cover:
 
-- privacy-policy wording that limits messages to RideGether's in-ride chat and excludes WhatsApp, SMS, and other applications;
+- privacy-policy wording that identifies the collected content as RideGether group messages;
 - Google and email-magic-link entry points without anonymous sign-in or automatic account creation;
 - approved authentication return URLs and session restoration on `/delete-account`;
 - explicit confirmation before calling `delete_account` with `endLedRides: false`;
