@@ -41,7 +41,6 @@ class _AccountScreenState extends State<AccountScreen> {
   bool _showEmailEntry = false;
   bool _deleting = false;
   bool _deletionPending = false;
-  bool? _pendingEndLedRides;
   String? _errorMessage;
 
   @override
@@ -95,16 +94,31 @@ class _AccountScreenState extends State<AccountScreen> {
         .firstOrNull;
     final isLeader = hasRide && currentMember?.isLeader == true;
 
+    if (isLeader) {
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('End the ride before deleting your account'),
+          content: const Text(
+            'You are leading an active ride. End the ride from the ride screen, then return here to delete your account.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(
-          isLeader ? 'End ride and delete account?' : 'Delete account?',
-        ),
+        title: const Text('Delete account?'),
         content: Text(
-          isLeader
-              ? 'This will end the ride for everyone and permanently delete your RideGether account and associated data.'
-              : hasRide
+          hasRide
               ? 'You will leave the ride, and your account data will be deleted.'
               : 'Your RideGether account and associated data will be permanently deleted.',
         ),
@@ -115,33 +129,28 @@ class _AccountScreenState extends State<AccountScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(
-              isLeader ? 'End ride and delete account' : 'Delete account',
-            ),
+            child: const Text('Delete account'),
           ),
         ],
       ),
     );
     if (confirmed != true || !mounted) return;
-    await _deleteAccount(endLedRides: isLeader);
+    await _deleteAccount();
   }
 
-  Future<void> _deleteAccount({required bool endLedRides}) async {
+  Future<void> _deleteAccount() async {
     setState(() {
       _deleting = true;
       _deletionPending = false;
       _errorMessage = null;
     });
     try {
-      final result = await widget.rideApi.deleteAccount(
-        endLedRides: endLedRides,
-      );
+      final result = await widget.rideApi.deleteAccount();
       if (result == AccountDeletionResult.pending) {
         if (!mounted) return;
         setState(() {
           _deleting = false;
           _deletionPending = true;
-          _pendingEndLedRides = endLedRides;
         });
         return;
       }
@@ -178,6 +187,7 @@ class _AccountScreenState extends State<AccountScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isAnonymous = widget.accountController.state.isAnonymous;
     return Scaffold(
       appBar: AppBar(title: const Text('Account')),
       body: ListView(
@@ -195,53 +205,53 @@ class _AccountScreenState extends State<AccountScreen> {
             trailing: const Icon(Icons.open_in_new),
             onTap: () => _openExternal(rideGetherPrivacyUrl),
           ),
-          ListTile(
-            leading: const Icon(Icons.delete_outline),
-            title: const Text('Account deletion help'),
-            trailing: const Icon(Icons.open_in_new),
-            onTap: () => _openExternal(rideGetherDeletionHelpUrl),
-          ),
-          const Divider(),
-          const SizedBox(height: 12),
-          OutlinedButton.icon(
-            key: const Key('deleteAccountButton'),
-            onPressed: _deleting ? null : _confirmDeletion,
-            icon: const Icon(Icons.delete_forever_outlined),
-            label: const Text('Delete account'),
-          ),
-          if (_deleting) ...[
-            const SizedBox(height: 16),
-            const Center(child: CircularProgressIndicator()),
-            const Center(child: Text('Processing account deletion...')),
-          ],
-          if (_deletionPending && !_deleting) ...[
-            const SizedBox(height: 16),
-            const Text(
-              'Deletion is still processing. Your account has not been confirmed deleted. Retry to check the cleanup status.',
-              key: Key('deletionPendingMessage'),
+          if (!isAnonymous) ...[
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('Account deletion help'),
+              trailing: const Icon(Icons.open_in_new),
+              onTap: () => _openExternal(rideGetherDeletionHelpUrl),
             ),
-            const SizedBox(height: 8),
-            FilledButton.icon(
-              key: const Key('retryDeletionButton'),
-              onPressed: () =>
-                  _deleteAccount(endLedRides: _pendingEndLedRides ?? false),
-              icon: const Icon(Icons.refresh),
-              label: const Text('Retry deletion'),
+            const Divider(),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              key: const Key('deleteAccountButton'),
+              onPressed: _deleting ? null : _confirmDeletion,
+              icon: const Icon(Icons.delete_forever_outlined),
+              label: const Text('Delete account'),
             ),
-          ],
-          if (_errorMessage case final message?) ...[
-            const SizedBox(height: 16),
-            Text(
-              message,
-              key: const Key('accountActionError'),
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-            if (!_deleting && _pendingEndLedRides != null)
-              TextButton(
-                onPressed: () =>
-                    _deleteAccount(endLedRides: _pendingEndLedRides!),
-                child: const Text('Retry deletion'),
+            if (_deleting) ...[
+              const SizedBox(height: 16),
+              const Center(child: CircularProgressIndicator()),
+              const Center(child: Text('Processing account deletion...')),
+            ],
+            if (_deletionPending && !_deleting) ...[
+              const SizedBox(height: 16),
+              const Text(
+                'Deletion is still processing. Your account has not been confirmed deleted. Retry to check the cleanup status.',
+                key: Key('deletionPendingMessage'),
               ),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                key: const Key('retryDeletionButton'),
+                onPressed: _deleteAccount,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry deletion'),
+              ),
+            ],
+            if (_errorMessage case final message?) ...[
+              const SizedBox(height: 16),
+              Text(
+                message,
+                key: const Key('accountActionError'),
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+              if (!_deleting)
+                TextButton(
+                  onPressed: _deleteAccount,
+                  child: const Text('Retry deletion'),
+                ),
+            ],
           ],
         ],
       ),

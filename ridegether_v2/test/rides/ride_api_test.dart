@@ -328,15 +328,21 @@ void main() {
     expect(ride.isActive, true);
   });
 
-  test('deleteAccount sends the exact deletion action and boolean', () async {
-    final client = FakeRideApiClient({'deletion': 'pending'});
-    final api = RideApi(client);
+  test(
+    'deleteAccount always sends the literal false endLedRides value',
+    () async {
+      final client = FakeRideApiClient({'deletion': 'pending'});
+      final api = RideApi(client);
 
-    final result = await api.deleteAccount(endLedRides: false);
+      final result = await api.deleteAccount();
 
-    expect(client.lastBody, {'action': 'delete_account', 'endLedRides': false});
-    expect(result, AccountDeletionResult.pending);
-  });
+      expect(client.lastBody, {
+        'action': 'delete_account',
+        'endLedRides': false,
+      });
+      expect(result, AccountDeletionResult.pending);
+    },
+  );
 
   test(
     'setAvatar associates an owner-scoped path with the ride member',

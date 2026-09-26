@@ -307,12 +307,10 @@ class RideApi implements LiveStateSnapshotPublisher {
     await _invoke({'action': 'leave', 'rideId': rideId});
   }
 
-  Future<AccountDeletionResult> deleteAccount({
-    required bool endLedRides,
-  }) async {
+  Future<AccountDeletionResult> deleteAccount() async {
     final data = await _invoke({
       'action': 'delete_account',
-      'endLedRides': endLedRides,
+      'endLedRides': false,
     });
     return switch (data['deletion']) {
       'complete' => AccountDeletionResult.complete,

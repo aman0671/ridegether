@@ -80,8 +80,8 @@ class FakeRideApiClient implements RideApiClient {
 }
 
 class FakeAccountRepository implements AccountRepository {
-  FakeAccountRepository()
-    : _current = const AccountState(currentUserId: 'user-1');
+  FakeAccountRepository({AccountState? initialState})
+    : _current = initialState ?? const AccountState(currentUserId: 'user-1');
 
   AccountState _current;
   final StreamController<AccountState> _changes =
@@ -167,6 +167,7 @@ Future<_Harness> _pumpAccount(
   Future<bool> Function(Uri uri, LaunchMode mode)? launchExternal,
   Future<void> Function()? onDeletionComplete,
   VoidCallback? onReturnHome,
+  AccountState? initialAccountState,
 }) async {
   final client = FakeRideApiClient(
     rideStatus: rideStatus ?? 'active',
@@ -179,7 +180,9 @@ Future<_Harness> _pumpAccount(
   if (rideStatus != null) {
     await sessionController.join('ABCD-1234', 'Rider');
   }
-  final accountRepository = FakeAccountRepository();
+  final accountRepository = FakeAccountRepository(
+    initialState: initialAccountState,
+  );
   final accountController = AccountController(
     repository: accountRepository,
     hasActiveRide: () =>
@@ -209,17 +212,22 @@ Future<_Harness> _pumpAccount(
   return harness;
 }
 
+const _linkedAccountState = AccountState(
+  currentUserId: 'user-1',
+  isAnonymous: false,
+);
+
 void main() {
   testWidgets(
-    'guest account screen has linking, policy, and deletion actions',
+    'guest account screen has linking and policy, but no deletion controls',
     (tester) async {
       final harness = await _pumpAccount(tester);
 
       expect(find.text('Continue with Google'), findsOneWidget);
       expect(find.text('Use email'), findsOneWidget);
       expect(find.text('Privacy Policy'), findsOneWidget);
-      expect(find.text('Account deletion help'), findsOneWidget);
-      expect(find.text('Delete account'), findsOneWidget);
+      expect(find.text('Account deletion help'), findsNothing);
+      expect(find.text('Delete account'), findsNothing);
 
       await tester.tap(find.text('Use email'));
       await tester.pump();
@@ -233,12 +241,28 @@ void main() {
     },
   );
 
+  testWidgets('linked account sees deletion help and delete account controls', (
+    tester,
+  ) async {
+    await _pumpAccount(
+      tester,
+      rideStatus: null,
+      initialAccountState: _linkedAccountState,
+    );
+
+    expect(find.text('Privacy Policy'), findsOneWidget);
+    expect(find.text('Account deletion help'), findsOneWidget);
+    expect(find.text('Delete account'), findsOneWidget);
+  });
+
   testWidgets('policy URLs launch externally and remain visible on failure', (
     tester,
   ) async {
     final launched = <(Uri, LaunchMode)>[];
     await _pumpAccount(
       tester,
+      rideStatus: null,
+      initialAccountState: _linkedAccountState,
       launchExternal: (uri, mode) async {
         launched.add((uri, mode));
         return false;
@@ -264,15 +288,22 @@ void main() {
     expect(find.text(_deletionUrl), findsOneWidget);
   });
 
-  testWidgets('active leader must explicitly end ride and delete account', (
+  testWidgets('linked active leader is told to end the ride before deleting', (
     tester,
   ) async {
-    final harness = await _pumpAccount(tester, rideStatus: 'active');
+    final harness = await _pumpAccount(
+      tester,
+      rideStatus: 'active',
+      initialAccountState: _linkedAccountState,
+    );
 
     await tester.tap(find.text('Delete account'));
     await tester.pumpAndSettle();
 
-    expect(find.text('End ride and delete account'), findsOneWidget);
+    expect(
+      find.text('End the ride before deleting your account'),
+      findsOneWidget,
+    );
     expect(
       find.descendant(
         of: find.byType(AlertDialog),
@@ -280,25 +311,17 @@ void main() {
       ),
       findsNothing,
     );
-    await tester.tap(find.text('Cancel'));
+    expect(find.text('End ride and delete account'), findsNothing);
+
+    await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
     expect(
       harness.client.calls.where((body) => body['action'] == 'delete_account'),
       isEmpty,
     );
-
-    await tester.tap(find.text('Delete account'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('End ride and delete account'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(harness.client.calls.last, {
-      'action': 'delete_account',
-      'endLedRides': true,
-    });
   });
 
-  testWidgets('active rider is told they will leave and lose account data', (
+  testWidgets('linked active non-leader confirms deletion sending false', (
     tester,
   ) async {
     final harness = await _pumpAccount(
@@ -306,6 +329,7 @@ void main() {
       rideStatus: 'active',
       myMemberId: 'member-2',
       members: const [_leader, _rider],
+      initialAccountState: _linkedAccountState,
     );
 
     await tester.tap(find.byKey(const Key('deleteAccountButton')));
@@ -337,6 +361,7 @@ void main() {
     final harness = await _pumpAccount(
       tester,
       rideStatus: null,
+      initialAccountState: _linkedAccountState,
       deletionResponses: [
         {'deletion': 'pending'},
         {'deletion': 'complete'},
