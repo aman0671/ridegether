@@ -1,5 +1,8 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { createDeletionController } from './deletion_controller.mjs';
+import {
+  createDeletionController,
+  getDeletionView,
+} from './deletion_controller.mjs';
 import { createDeleteAccountInvoker } from './delete_api.mjs';
 
 const CONFIG = window.RIDEGETHER_CONFIG || {};
@@ -29,9 +32,12 @@ const STATUS_COPY = {
   pending:
     'Deletion is still processing. Your account has not been confirmed deleted. Retry to check the cleanup status.',
   leaderBlocked: 'End the ride in the RideGether app before deleting your account, then return here.',
-  complete: 'Your account has been deleted. You are now signed out.',
+  complete: 'Your account has been deleted.',
   error: 'Something went wrong. Please check your connection and try again.',
 };
+
+const LOCAL_SIGN_OUT_WARNING =
+  'Your account has been deleted, but this browser session could not be cleared. Close this page and clear its site data before using this browser again.';
 
 function show(element, visible) {
   element?.classList.toggle('hidden', !visible);
@@ -42,15 +48,17 @@ function setStatus(message) {
 }
 
 function render(state) {
-  setStatus(STATUS_COPY[state.phase] ?? '');
-  const signedIn = ['ready', 'deleting', 'pending', 'leaderBlocked', 'complete'].includes(
-    state.phase,
-  );
-  show(els.signedOutSection, !signedIn);
-  show(els.signedInSection, signedIn);
+  const view = getDeletionView(state);
+  const status = state.warningCode === 'local_sign_out_failed'
+    ? LOCAL_SIGN_OUT_WARNING
+    : STATUS_COPY[state.phase] ?? '';
+  setStatus(status);
+  show(els.signedOutSection, view.showAuthentication);
+  show(els.signedInSection, view.showAccount);
+  show(els.startDeleteButton, view.showStartDelete);
   show(els.confirmationGroup, false);
-  show(els.retryDeleteButton, state.phase === 'pending');
-  show(els.signOutButton, signedIn);
+  show(els.retryDeleteButton, view.showRetry);
+  show(els.signOutButton, view.showSignOut);
   if (els.startDeleteButton) els.startDeleteButton.disabled = state.phase === 'deleting';
   if (els.confirmDeleteButton) els.confirmDeleteButton.disabled = state.phase === 'deleting';
 }

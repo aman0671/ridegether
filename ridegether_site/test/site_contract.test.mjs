@@ -154,4 +154,6 @@ test('the deletion browser source uses a dedicated storage key and safe defaults
   assert.doesNotMatch(source, /signInAnonymously/);
   assert.doesNotMatch(source, /service_role/);
   assert.doesNotMatch(source, /endLedRides:\s*true/);
+  assert.match(source, /local_sign_out_failed/);
+  assert.doesNotMatch(source, /now signed out/i);
 });

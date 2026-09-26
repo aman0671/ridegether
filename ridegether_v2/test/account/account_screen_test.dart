@@ -238,6 +238,8 @@ void main() {
       await tester.tap(find.text('Send link'));
       await tester.pumpAndSettle();
       expect(harness.accountRepository.emailCalls, 1);
+      expect(find.text('Account deletion help'), findsOneWidget);
+      expect(find.text('Delete account'), findsOneWidget);
     },
   );
 

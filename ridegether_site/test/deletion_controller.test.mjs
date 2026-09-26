@@ -1,35 +1,41 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  createDeletionController,
-  isLinkedAccountUser,
-} from '../delete-account/deletion_controller.mjs';
+import * as deletionModule from '../delete-account/deletion_controller.mjs';
+
+const { createDeletionController, isLinkedAccountUser } = deletionModule;
 
 const REDIRECT_URL = 'https://ridegether.netlify.app/delete-account';
 
 function makeAuth({
   session = null,
   signInWithOAuthError,
+  signInWithOAuthResultError,
   signInWithOtpError,
+  signInWithOtpResultError,
   signOutError,
+  signOutResultError,
+  getSessionResultError,
 } = {}) {
   const calls = { signInWithOAuth: [], signInWithOtp: [], signOut: [] };
   return {
     calls,
     async getSession() {
-      return { data: { session } };
+      return { data: { session }, error: getSessionResultError };
     },
     async signInWithOAuth(args) {
       calls.signInWithOAuth.push(args);
       if (signInWithOAuthError) throw signInWithOAuthError;
+      return { data: null, error: signInWithOAuthResultError };
     },
     async signInWithOtp(args) {
       calls.signInWithOtp.push(args);
       if (signInWithOtpError) throw signInWithOtpError;
+      return { data: null, error: signInWithOtpResultError };
     },
     async signOut(args) {
       calls.signOut.push(args);
       if (signOutError) throw signOutError;
+      return { error: signOutResultError };
     },
   };
 }
@@ -73,6 +79,28 @@ test('no session becomes signedOut', async () => {
   await controller.initialize();
 
   assert.equal(states.at(-1).phase, 'signedOut');
+});
+
+test('a returned getSession error becomes a neutral auth error', async () => {
+  const auth = makeAuth({
+    session: null,
+    getSessionResultError: new Error('session storage failed'),
+  });
+  const { states, onStateChange } = collectStates();
+  const controller = createDeletionController({
+    auth,
+    invokeDeleteAccount: async () => ({ deletion: 'complete' }),
+    redirectUrl: REDIRECT_URL,
+    onStateChange,
+  });
+
+  await controller.initialize();
+
+  assert.deepEqual(states.at(-1), {
+    phase: 'error',
+    errorCode: 'auth_failed',
+    authenticated: false,
+  });
 });
 
 test('an anonymous guest becomes guest and cannot call deletion', async () => {
@@ -135,6 +163,25 @@ test('Google sign-in uses signInWithOAuth with the redirect URL', async () => {
   assert.deepEqual(auth.calls.signInWithOAuth, [
     { provider: 'google', options: { redirectTo: REDIRECT_URL } },
   ]);
+});
+
+test('a returned Google auth error becomes a neutral auth error', async () => {
+  const auth = makeAuth({ signInWithOAuthResultError: new Error('provider disabled') });
+  const { states, onStateChange } = collectStates();
+  const controller = createDeletionController({
+    auth,
+    invokeDeleteAccount: async () => ({ deletion: 'complete' }),
+    redirectUrl: REDIRECT_URL,
+    onStateChange,
+  });
+
+  await controller.signInWithGoogle();
+
+  assert.deepEqual(states.at(-1), {
+    phase: 'error',
+    errorCode: 'auth_failed',
+    authenticated: false,
+  });
 });
 
 test('email sign-in trims input and disables account creation', async () => {
@@ -220,7 +267,7 @@ test('complete signs out with local scope and becomes complete', async () => {
 test('a local sign-out failure after complete remains complete with a warning code', async () => {
   const auth = makeAuth({
     session: { user: { is_anonymous: false, identities: [{ provider: 'google' }] } },
-    signOutError: new Error('local storage unavailable'),
+    signOutResultError: new Error('local storage unavailable'),
   });
   const { states, onStateChange } = collectStates();
   const controller = createDeletionController({
@@ -238,6 +285,104 @@ test('a local sign-out failure after complete remains complete with a warning co
   assert.equal(final.warningCode, 'local_sign_out_failed');
   assert.equal(JSON.stringify(final).includes('local storage unavailable'), false);
   assert.equal(JSON.stringify(final).toLowerCase().includes('cleared'), false);
+});
+
+test('an authenticated deletion error remains retryable', async () => {
+  const auth = makeAuth({
+    session: { user: { is_anonymous: false, identities: [{ provider: 'google' }] } },
+  });
+  let calls = 0;
+  const { states, onStateChange } = collectStates();
+  const controller = createDeletionController({
+    auth,
+    invokeDeleteAccount: async () => {
+      calls++;
+      return calls === 1 ? { error: 'server_error' } : { deletion: 'complete' };
+    },
+    redirectUrl: REDIRECT_URL,
+    onStateChange,
+  });
+
+  await controller.initialize();
+  await controller.confirmDeletion();
+  assert.deepEqual(states.at(-1), {
+    phase: 'error',
+    errorCode: 'server_error',
+    authenticated: true,
+  });
+
+  await controller.retryDeletion();
+  assert.equal(calls, 2);
+  assert.equal(states.at(-1).phase, 'complete');
+});
+
+test('a returned manual sign-out error does not claim the browser is signed out', async () => {
+  const auth = makeAuth({ signOutResultError: new Error('storage unavailable') });
+  const { states, onStateChange } = collectStates();
+  const controller = createDeletionController({
+    auth,
+    invokeDeleteAccount: async () => ({ deletion: 'complete' }),
+    redirectUrl: REDIRECT_URL,
+    onStateChange,
+  });
+
+  await controller.signOut();
+
+  assert.deepEqual(states.at(-1), {
+    phase: 'error',
+    errorCode: 'local_sign_out_failed',
+    authenticated: true,
+  });
+});
+
+test('view state hides destructive controls outside the ready phase', () => {
+  assert.equal(typeof deletionModule.getDeletionView, 'function');
+
+  assert.deepEqual(deletionModule.getDeletionView({ phase: 'signedOut' }), {
+    showAuthentication: true,
+    showAccount: false,
+    showStartDelete: false,
+    showRetry: false,
+    showSignOut: false,
+  });
+  assert.deepEqual(deletionModule.getDeletionView({ phase: 'ready' }), {
+    showAuthentication: false,
+    showAccount: true,
+    showStartDelete: true,
+    showRetry: false,
+    showSignOut: true,
+  });
+  assert.deepEqual(deletionModule.getDeletionView({ phase: 'pending' }), {
+    showAuthentication: false,
+    showAccount: true,
+    showStartDelete: false,
+    showRetry: true,
+    showSignOut: true,
+  });
+  assert.deepEqual(deletionModule.getDeletionView({
+    phase: 'error',
+    authenticated: true,
+  }), {
+    showAuthentication: false,
+    showAccount: true,
+    showStartDelete: false,
+    showRetry: true,
+    showSignOut: true,
+  });
+  assert.deepEqual(deletionModule.getDeletionView({ phase: 'leaderBlocked' }), {
+    showAuthentication: false,
+    showAccount: true,
+    showStartDelete: false,
+    showRetry: false,
+    showSignOut: true,
+  });
+  assert.deepEqual(deletionModule.getDeletionView({ phase: 'complete' }), {
+    showAuthentication: false,
+    showAccount: true,
+    showStartDelete: false,
+    showRetry: false,
+    showSignOut: false,
+  });
 });
 
 test('pending remains authenticated and retryDeletion invokes the same false-only adapter again', async () => {

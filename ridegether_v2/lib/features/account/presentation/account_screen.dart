@@ -44,7 +44,26 @@ class _AccountScreenState extends State<AccountScreen> {
   String? _errorMessage;
 
   @override
+  void initState() {
+    super.initState();
+    widget.accountController.addListener(_handleAccountStateChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant AccountScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.accountController == widget.accountController) return;
+    oldWidget.accountController.removeListener(_handleAccountStateChanged);
+    widget.accountController.addListener(_handleAccountStateChanged);
+  }
+
+  void _handleAccountStateChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   void dispose() {
+    widget.accountController.removeListener(_handleAccountStateChanged);
     _emailController.dispose();
     super.dispose();
   }
@@ -193,10 +212,7 @@ class _AccountScreenState extends State<AccountScreen> {
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          ListenableBuilder(
-            listenable: widget.accountController,
-            builder: (context, _) => _buildIdentitySection(context),
-          ),
+          _buildIdentitySection(context),
           const SizedBox(height: 24),
           const Divider(),
           ListTile(

@@ -10,6 +10,27 @@ export function isLinkedAccountUser(user) {
   return identities.some((identity) => LINKED_PROVIDERS.has(identity?.provider));
 }
 
+export function getDeletionView(state) {
+  const phase = state?.phase;
+  const authenticatedError = phase === 'error' && state?.authenticated === true;
+  const showAccount = authenticatedError || [
+    'ready',
+    'deleting',
+    'pending',
+    'leaderBlocked',
+    'complete',
+  ].includes(phase);
+  return {
+    showAuthentication:
+      !showAccount && phase !== 'loading' && phase !== 'complete',
+    showAccount,
+    showStartDelete: phase === 'ready',
+    showRetry: phase === 'pending' || authenticatedError,
+    showSignOut:
+      authenticatedError || ['ready', 'pending', 'leaderBlocked'].includes(phase),
+  };
+}
+
 export function createDeletionController({
   auth,
   invokeDeleteAccount,
@@ -25,7 +46,18 @@ export function createDeletionController({
 
   async function initialize() {
     emit({ phase: 'loading' });
-    const { data } = await auth.getSession();
+    let sessionResult;
+    try {
+      sessionResult = await auth.getSession();
+    } catch {
+      emit({ phase: 'error', errorCode: 'auth_failed', authenticated: false });
+      return;
+    }
+    if (sessionResult?.error) {
+      emit({ phase: 'error', errorCode: 'auth_failed', authenticated: false });
+      return;
+    }
+    const { data } = sessionResult;
     const user = data?.session?.user ?? null;
     if (!user) {
       emit({ phase: 'signedOut' });
@@ -44,12 +76,15 @@ export function createDeletionController({
 
   async function signInWithGoogle() {
     try {
-      await auth.signInWithOAuth({
+      const { error } = await auth.signInWithOAuth({
         provider: 'google',
         options: { redirectTo: redirectUrl },
       });
+      if (error) {
+        emit({ phase: 'error', errorCode: 'auth_failed', authenticated: false });
+      }
     } catch {
-      emit({ phase: 'error', errorCode: 'auth_failed' });
+      emit({ phase: 'error', errorCode: 'auth_failed', authenticated: false });
     }
   }
 
@@ -60,13 +95,17 @@ export function createDeletionController({
       return;
     }
     try {
-      await auth.signInWithOtp({
+      const { error } = await auth.signInWithOtp({
         email: trimmed,
         options: { emailRedirectTo: redirectUrl, shouldCreateUser: false },
       });
+      if (error) {
+        emit({ phase: 'emailSent' });
+        return;
+      }
       emit({ phase: 'emailSent' });
     } catch {
-      emit({ phase: 'error', errorCode: 'auth_failed' });
+      emit({ phase: 'error', errorCode: 'auth_failed', authenticated: false });
     }
   }
 
@@ -76,7 +115,7 @@ export function createDeletionController({
     try {
       result = await invokeDeleteAccount();
     } catch {
-      emit({ phase: 'error', errorCode: 'server_error' });
+      emit({ phase: 'error', errorCode: 'server_error', authenticated: true });
       return;
     }
     if (result?.error === 'leader_must_end_before_account_delete') {
@@ -84,7 +123,7 @@ export function createDeletionController({
       return;
     }
     if (result?.error) {
-      emit({ phase: 'error', errorCode: result.error });
+      emit({ phase: 'error', errorCode: result.error, authenticated: true });
       return;
     }
     if (result?.deletion === 'pending') {
@@ -94,14 +133,15 @@ export function createDeletionController({
     if (result?.deletion === 'complete' || result?.deletion === 'already_deleted') {
       let warningCode;
       try {
-        await auth.signOut({ scope: 'local' });
+        const { error } = await auth.signOut({ scope: 'local' });
+        if (error) warningCode = 'local_sign_out_failed';
       } catch {
         warningCode = 'local_sign_out_failed';
       }
       emit(warningCode ? { phase: 'complete', warningCode } : { phase: 'complete' });
       return;
     }
-    emit({ phase: 'error', errorCode: 'server_error' });
+    emit({ phase: 'error', errorCode: 'server_error', authenticated: true });
   }
 
   async function confirmDeletion() {
@@ -110,15 +150,29 @@ export function createDeletionController({
   }
 
   async function retryDeletion() {
-    if (state.phase !== 'pending') return;
+    const retryableError = state.phase === 'error' && state.authenticated === true;
+    if (state.phase !== 'pending' && !retryableError) return;
     await runDeletion();
   }
 
   async function signOut() {
     try {
-      await auth.signOut({ scope: 'local' });
+      const { error } = await auth.signOut({ scope: 'local' });
+      if (error) {
+        emit({
+          phase: 'error',
+          errorCode: 'local_sign_out_failed',
+          authenticated: true,
+        });
+        return;
+      }
     } catch {
-      // Best-effort local sign-out; the caller still transitions to signedOut.
+      emit({
+        phase: 'error',
+        errorCode: 'local_sign_out_failed',
+        authenticated: true,
+      });
+      return;
     }
     emit({ phase: 'signedOut' });
   }
