@@ -1351,7 +1351,7 @@ Deno.test("rider account deletion prepares and completes identity cleanup", asyn
   assertEquals(deps.cleanupUserIds, ["rider-1"]);
 });
 
-Deno.test("confirmed leader account deletion ends the ride before cleanup", async () => {
+Deno.test("account deletion rejects endLedRides true without ending a ride", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide({ status: "active" });
   deps.seedMember(ride.id, "leader-1", "leader");
@@ -1363,10 +1363,10 @@ Deno.test("confirmed leader account deletion ends the ride before cleanup", asyn
     { action: "delete_account", endLedRides: true },
   );
 
-  assertEquals(result, { deletion: "complete" });
-  assertEquals(deps.atomicEndCalls, 1);
-  assertEquals(deps.cleanedRideIds, [ride.id]);
-  assertEquals(deps.cleanupUserIds.sort(), ["guest-1", "leader-1"]);
+  assertEquals(result, { error: "invalid_end_led_rides" });
+  assertEquals(deps.atomicEndCalls, 0);
+  assertEquals(deps.cleanedRideIds, []);
+  assertEquals(deps.atomicDeleteAccountCalls, 0);
 });
 
 Deno.test("an active rider creates one idempotent open SOS", async () => {

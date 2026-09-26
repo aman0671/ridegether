@@ -823,10 +823,10 @@ async function handleDeleteAccount(
   auth: AuthContext,
   body: Record<string, unknown>,
 ) {
-  if (typeof body.endLedRides !== "boolean") {
+  if (body.endLedRides !== false) {
     throw new RideApiError("invalid_end_led_rides");
   }
-  const prepared = await deps.deleteAccount(auth.userId, body.endLedRides);
+  const prepared = await deps.deleteAccount(auth.userId, false);
   try {
     const deletion = await deps.processPendingIdentityCleanup(
       prepared.cleanupUserIds,
