@@ -139,3 +139,19 @@ test('the site adds no analytics tracking', () => {
 
   assert.doesNotMatch(site, /gtag\(|google-analytics|segment\.com|mixpanel|hotjar/i);
 });
+
+test('the deletion browser source uses a dedicated storage key and safe defaults', () => {
+  const source = [
+    readSiteFile('delete-account/app.js'),
+    readSiteFile('delete-account/deletion_controller.mjs'),
+    readSiteFile('delete-account/delete_api.mjs'),
+  ].join('\n');
+
+  assert.match(source, /ridegether-delete-account-auth/);
+  assert.match(source, /shouldCreateUser:\s*false/);
+  assert.match(source, /endLedRides:\s*false/);
+  assert.match(source, /signOut\(\{\s*scope:\s*['"]local['"]\s*\}\)/);
+  assert.doesNotMatch(source, /signInAnonymously/);
+  assert.doesNotMatch(source, /service_role/);
+  assert.doesNotMatch(source, /endLedRides:\s*true/);
+});
