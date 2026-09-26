@@ -33,11 +33,14 @@ test('root preserves RideGether branding and captured query-share behavior', () 
   assert.match(styles, /--bg:#07100e/);
 });
 
-test('routes do not rewrite unsupported /ride paths or catch all paths to home', () => {
+test('routes do not rewrite unsupported /ride paths, delete-requested, or catch all paths to home', () => {
   const redirects = readSiteFile('_redirects');
 
   assert.doesNotMatch(redirects, /^\s*\/ride\/\*\s+/m);
   assert.doesNotMatch(redirects, /^\s*\/\*\s+/m);
+  assert.doesNotMatch(redirects, /delete-requested/);
+  assert.match(redirects, /^\/privacy /m);
+  assert.match(redirects, /^\/delete-account /m);
 });
 
 test('Terms link remains available with the captured public content', () => {
@@ -60,6 +63,7 @@ test('privacy policy has required identity, collection, use, retention, and cont
     /background location/i,
     /active ride/i,
     /same active ride/i,
+    /RideGether group messages/,
     /service providers/i,
     /advertising/i,
     /ride ends/i,
@@ -71,21 +75,48 @@ test('privacy policy has required identity, collection, use, retention, and cont
   for (const expression of required) assert.match(privacy, expression);
 });
 
-test('deletion page contains the exact Netlify form contract and ownership verification', () => {
+test('privacy policy describes Netlify as website hosting only', () => {
+  const privacy = readSiteFile('privacy/index.html');
+
+  assert.match(privacy, /Netlify for hosting this website/i);
+  assert.doesNotMatch(privacy, /Netlify[^.]*(deletion|form)/i);
+});
+
+test('deletion page loads runtime configuration and its self-service app module', () => {
   const deletion = readSiteFile('delete-account/index.html');
 
-  assert.match(deletion, /name="ridegether-account-deletion"/);
-  assert.match(deletion, /data-netlify="true"/);
-  assert.match(
-    deletion,
-    /name="form-name"\s+value="ridegether-account-deletion"/,
-  );
-  assert.match(deletion, /name="email"/);
-  assert.match(deletion, /name="bot-field"/);
-  assert.match(deletion, /type="checkbox"[^>]*name="consent"/);
-  assert.match(deletion, /action="\/delete-requested"/);
-  assert.match(deletion, /verify ownership|verify.*control.*email/i);
-  assert.match(deletion, /initiates? a request|request.*does not delete/i);
+  assert.match(deletion, /runtime-config\.js/);
+  assert.match(deletion, /delete-account\/app\.js/);
+});
+
+test('deletion page offers Google and email self-service entry points', () => {
+  const deletion = readSiteFile('delete-account/index.html');
+
+  assert.match(deletion, /id="google-sign-in"/);
+  assert.match(deletion, /id="email-form"/);
+  assert.match(deletion, /id="email"/);
+  assert.match(deletion, /id="send-magic-link"/);
+});
+
+test('deletion page contains a hidden explicit confirmation and terminal controls', () => {
+  const deletion = readSiteFile('delete-account/index.html');
+
+  assert.match(deletion, /id="delete-confirmation"/);
+  assert.match(deletion, /class="[^"]*hidden[^"]*"\s+id="delete-confirmation"|id="delete-confirmation"[^>]*class="[^"]*hidden/);
+  assert.match(deletion, /id="confirm-delete"/);
+  assert.match(deletion, /id="retry-delete"/);
+  assert.match(deletion, /id="sign-out"/);
+  assert.match(deletion, /id="deletion-status"/);
+});
+
+test('deletion page contains no manual support-request form remnants', () => {
+  const deletion = readSiteFile('delete-account/index.html');
+
+  assert.doesNotMatch(deletion, /data-netlify/);
+  assert.doesNotMatch(deletion, /form-name/);
+  assert.doesNotMatch(deletion, /bot-field/);
+  assert.doesNotMatch(deletion, /manual support|support request/i);
+  assert.doesNotMatch(deletion, /request received|request submitted/i);
 });
 
 test('root gitignore excludes Netlify and generated client configuration', () => {
@@ -96,8 +127,7 @@ test('root gitignore excludes Netlify and generated client configuration', () =>
   assert.match(gitignore, /^ridegether_site\/(?:dist|_site)\/$/m);
 });
 
-test('deletion confirmation is non-terminal and the site adds no analytics', () => {
-  const requested = readSiteFile('delete-requested/index.html');
+test('the site adds no analytics tracking', () => {
   const site = [
     readSiteFile('index.html'),
     readSiteFile('app.js'),
@@ -105,9 +135,7 @@ test('deletion confirmation is non-terminal and the site adds no analytics', () 
     readSiteFile('privacy/index.html'),
     readSiteFile('delete-account/index.html'),
     readSiteFile('terms.html'),
-    requested,
   ].join('\n');
 
-  assert.match(requested, /request.{0,60}(received|submitted|started)/i);
   assert.doesNotMatch(site, /gtag\(|google-analytics|segment\.com|mixpanel|hotjar/i);
 });
