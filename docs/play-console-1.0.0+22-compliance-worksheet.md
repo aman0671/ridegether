@@ -7,12 +7,12 @@ Status: Code evidence is documented. Production Play submission, tester access, 
 
 | Play Console field | Exact value | Evidence/status |
 |---|---|---|
-| Privacy policy URL | `https://ridegether.netlify.app/privacy` | Local page implemented; uses the phrase "RideGether group messages" consistently. Production deployment/content verification is pending. |
-| Account deletion URL | `https://ridegether.netlify.app/delete-account` | Authenticated Google/email self-service deletion flow implemented and manually verified end-to-end on a protected Netlify draft (`account-delete-preview`) against the live backend. Production deployment of the public site is pending. |
+| Privacy policy URL | `https://ridegether.netlify.app/privacy` | Published with Netlify deploy `6ab76f60c138327e609b9962`; public route returned 200. Uses the phrase "RideGether group messages" consistently. |
+| Account deletion URL | `https://ridegether.netlify.app/delete-account` | Published with Netlify deploy `6ab76f60c138327e609b9962`; public route returned 200 and contains the expected self-service controls/scripts. Authenticated email deletion was previously verified end-to-end on the protected `account-delete-preview` draft against the live backend. |
 | Background location feature | Active-ride live location and safety updates | Task 6 (of the earlier `+21` sequence) permission order and disclosure are covered by passing tests. Final Play-installed device behavior remains unverified. |
 | Background-location video target | 30 seconds maximum target length | Video has not been recorded or uploaded. |
 
-The public site's root/share behavior remains query based: `/?ride=<CODE>`. `/ride/:code` remains unsupported and returns 404 (verified 401/404 on the protected draft, consistent with no `/ride/*` rewrite). No web ride functionality was added to the legacy root.
+The public site's root/share behavior remains query based: `/?ride=<CODE>`. The production root and query-share routes returned 200; `/ride/:code` remains unsupported and returned 404. No web ride functionality was added to the legacy root.
 
 ## Account Deletion Model (Revised)
 
@@ -84,7 +84,7 @@ Background location is used to continue live rider positions, route progress, an
 ## Operator Checklist: Remaining Items
 
 - [ ] Enable and configure Google sign-in in Supabase Auth when ready (currently disabled; email-only in production for now).
-- [ ] Deploy the approved site to production after separate approval; verify both public URLs and the authenticated deletion flow on the public domain.
+- [x] Deploy the approved site to production; root/query-share, `/privacy`, and `/delete-account` returned 200, while `/ride/TEST-CODE` returned 404. The public authenticated deletion flow remains a manual live-account validation gate.
 - [ ] Enter the privacy-policy URL in Play Console.
 - [ ] Enter the account-deletion URL in Play Console as a separate item.
 - [ ] Complete and submit the Data safety form after the SDK/provider audit.
