@@ -85,18 +85,31 @@ function base64Url(bytes: ArrayBuffer | Uint8Array): string {
 
 let cachedAccessToken: { token: string; expiresAt: number } | null = null;
 
+function logIntegrityDiagnostic(stage: string, status?: number): void {
+  const record: Record<string, string | number> = {
+    kind: "integrity_diagnostic",
+    stage,
+  };
+  if (status !== undefined) record.status = status;
+  console.warn(JSON.stringify(record));
+}
+
 async function getAccessToken(): Promise<string | null> {
   const now = Date.now();
   if (cachedAccessToken && cachedAccessToken.expiresAt > now + 30_000) {
     return cachedAccessToken.token;
   }
   const raw = Deno.env.get("GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT");
-  if (!raw) return null;
+  if (!raw) {
+    logIntegrityDiagnostic("service_account_missing");
+    return null;
+  }
 
   let serviceAccount: { client_email: string; private_key: string };
   try {
     serviceAccount = JSON.parse(raw);
   } catch {
+    logIntegrityDiagnostic("service_account_invalid_json");
     return null;
   }
 
@@ -141,9 +154,15 @@ async function getAccessToken(): Promise<string | null> {
       assertion: jwt,
     }),
   });
-  if (!tokenResponse.ok) return null;
+  if (!tokenResponse.ok) {
+    logIntegrityDiagnostic("oauth_token_http_error", tokenResponse.status);
+    return null;
+  }
   const tokenJson = await tokenResponse.json();
-  if (typeof tokenJson.access_token !== "string") return null;
+  if (typeof tokenJson.access_token !== "string") {
+    logIntegrityDiagnostic("oauth_access_token_missing");
+    return null;
+  }
   cachedAccessToken = {
     token: tokenJson.access_token,
     expiresAt: now + (Number(tokenJson.expires_in) || 3600) * 1000,
@@ -177,11 +196,22 @@ export async function verifyIntegrity(input: {
         body: JSON.stringify({ integrityToken: input.integrityToken }),
       },
     );
-    if (!response.ok) return { reason: "decode_failed", trusted: false };
+    if (!response.ok) {
+      logIntegrityDiagnostic("decode_http_error", response.status);
+      return { reason: "decode_failed", trusted: false };
+    }
 
     const payload = await response.json().catch(() => null);
-    const tokenPayload = payload?.tokenPayloadExternal;
-    if (!tokenPayload) return { reason: "decode_failed", trusted: false };
+    if (!payload) {
+      logIntegrityDiagnostic("decode_invalid_json");
+      return { reason: "decode_failed", trusted: false };
+    }
+
+    const tokenPayload = payload.tokenPayloadExternal;
+    if (!tokenPayload) {
+      logIntegrityDiagnostic("decode_payload_missing");
+      return { reason: "decode_failed", trusted: false };
+    }
 
     const decodedHash = tokenPayload.requestDetails?.requestHash;
     if (decodedHash !== input.expectedRequestHash) {
@@ -222,6 +252,7 @@ export async function verifyIntegrity(input: {
         ?.appLicensingVerdict as string | undefined,
     };
   } catch {
+    logIntegrityDiagnostic("verification_exception");
     return { reason: "decode_failed", trusted: false };
   }
 }

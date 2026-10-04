@@ -1,20 +1,27 @@
 import { assertEquals } from "jsr:@std/assert@1";
 import {
+  type ClientOperationRecord,
+  type ClientOperationType,
   computeEffectivePlan,
+  type CreateOperationRecord,
   type CreateRideEventInput,
   type CreateRideInput,
   type EntitlementRecord,
   handleRideApiAction,
   type InsertRideRouteInput,
+  type JoinOperationInput,
   type LastLocationRecord,
   type MemberRole,
   type RideApiDeps,
+  RideApiError,
   type RideEventAcknowledgementRecord,
   type RideEventRecord,
   type RideMemberRecord,
   type RideRecord,
   type RideRouteRecord,
   type SosRouteSummary,
+  type StartOperationInput,
+  type UpdateRideDetailsInput,
 } from "./handler.ts";
 import type {
   FastestRouteSummary,
@@ -75,6 +82,26 @@ Deno.test("end ride SQL deletes the complete ride after queuing identities", asy
   assertEquals(endRideSql.includes("delete from public.rides"), true);
 });
 
+Deno.test("create operation SQL remains independent of ride deletion", async () => {
+  const source = await Deno.readTextFile(
+    new URL(
+      "../../migrations/20260929000000_car_operation_idempotency.sql",
+      import.meta.url,
+    ),
+  );
+  const tableStart = source.indexOf(
+    "create table if not exists private.ride_client_operations",
+  );
+  const tableEnd = source.indexOf(");", tableStart);
+  const tableSql = source.slice(tableStart, tableEnd);
+
+  assertEquals(tableStart >= 0 && tableEnd > tableStart, true);
+  assertEquals(tableSql.includes("references public.rides"), false);
+  assertEquals(tableSql.includes("result_ride_id uuid"), true);
+  assertEquals(source.includes("expires_at"), true);
+  assertEquals(source.includes("clear_deleted_account_operations"), true);
+});
+
 class FakeRideApiDeps implements RideApiDeps {
   readonly nowIso = "2026-09-21T03:01:00.000Z";
   rejectTravelModeUpdate = false;
@@ -102,6 +129,7 @@ class FakeRideApiDeps implements RideApiDeps {
     destination: LatLng;
     travelMode: TravelMode;
   }> = [];
+  fastestRouteError: Error | null = null;
   placeSearchCalls: Array<{
     input: string;
     sessionToken: string;
@@ -121,6 +149,12 @@ class FakeRideApiDeps implements RideApiDeps {
   sosRouteSummaryCache = new Map<string, SosRouteSummary>();
   entitlements = new Map<string, EntitlementRecord>();
   entitlementReads = 0;
+  createRideCalls = 0;
+  createOperations = new Map<
+    string,
+    { requestHash: string; rideId: string; memberId: string }
+  >();
+  clientOperations = new Map<string, ClientOperationRecord>();
 
   private newId(prefix: string): string {
     return `${prefix}-${this.nextId++}`;
@@ -208,7 +242,31 @@ class FakeRideApiDeps implements RideApiDeps {
 
   createRide(
     input: CreateRideInput,
-  ): Promise<{ ride: RideRecord; member: RideMemberRecord }> {
+  ): Promise<{
+    ride: RideRecord;
+    member: RideMemberRecord;
+    activeRoute: RideRouteRecord | null;
+  }> {
+    const key = `${input.leaderUserId}:${input.operationId}`;
+    const existing = this.createOperations.get(key);
+    if (existing) {
+      if (existing.requestHash !== input.requestHash) {
+        throw new RideApiError("operation_id_conflict");
+      }
+      const ride = this.rides.get(existing.rideId);
+      const member = this.membersByRide.get(existing.rideId)?.find(
+        (candidate) => candidate.id === existing.memberId,
+      );
+      if (!ride || !member) {
+        throw new RideApiError("operation_result_unavailable");
+      }
+      const activeRoute = this.routesByRide.get(ride.id)?.find((route) =>
+        route.version === ride.activeRouteVersion
+      ) ?? null;
+      return Promise.resolve({ ride, member, activeRoute });
+    }
+
+    this.createRideCalls++;
     const ride = this.seedRide({
       code: this.newId("CODE"),
       leaderUserId: input.leaderUserId,
@@ -225,7 +283,145 @@ class FakeRideApiDeps implements RideApiDeps {
       behindThresholdM: input.behindThresholdM,
     });
     const member = this.seedMember(ride.id, input.leaderUserId, "leader");
-    return Promise.resolve({ ride, member });
+    let activeRoute: RideRouteRecord | null = null;
+    if (input.selectedRoute) {
+      activeRoute = {
+        id: this.newId("route"),
+        rideId: ride.id,
+        version: 1,
+        ...input.selectedRoute,
+        originPlaceId: ride.originPlaceId,
+        originName: ride.originName,
+        originLat: ride.originLat,
+        originLng: ride.originLng,
+        destinationPlaceId: ride.destinationPlaceId,
+        destinationName: ride.destinationName,
+        destinationLat: ride.destinationLat,
+        destinationLng: ride.destinationLng,
+        travelMode: ride.travelMode,
+        createdBy: input.leaderUserId,
+        createdAt: this.nowIso,
+      };
+      this.routesByRide.get(ride.id)!.push(activeRoute);
+      ride.activeRouteVersion = 1;
+    }
+    this.createOperations.set(key, {
+      requestHash: input.requestHash,
+      rideId: ride.id,
+      memberId: member.id,
+    });
+    return Promise.resolve({ ride, member, activeRoute });
+  }
+
+  getCreateOperation(
+    userId: string,
+    operationId: string,
+  ): Promise<CreateOperationRecord | null> {
+    const operation = this.createOperations.get(`${userId}:${operationId}`);
+    if (!operation) return Promise.resolve(null);
+    const ride = this.rides.get(operation.rideId) ?? null;
+    const member = this.membersByRide.get(operation.rideId)?.find(
+      (candidate) => candidate.id === operation.memberId,
+    ) ?? null;
+    return Promise.resolve({
+      operationId,
+      status: "succeeded",
+      rideId: operation.rideId,
+      memberId: operation.memberId,
+      ride,
+      member,
+    });
+  }
+
+  getClientOperation(
+    userId: string,
+    operationId: string,
+    operationType: ClientOperationType,
+  ): Promise<ClientOperationRecord | null> {
+    const operation = this.clientOperations.get(`${userId}:${operationId}`);
+    if (!operation || operation.operationType !== operationType) {
+      return Promise.resolve(null);
+    }
+    const ride = operation.rideId
+      ? this.rides.get(operation.rideId) ?? null
+      : null;
+    const member = operation.rideId && operation.memberId
+      ? this.membersByRide.get(operation.rideId)?.find((candidate) =>
+        candidate.id === operation.memberId
+      ) ?? null
+      : null;
+    return Promise.resolve({ ...operation, ride, member });
+  }
+
+  async joinWithOperation(input: JoinOperationInput): Promise<{
+    ride: RideRecord;
+    member: RideMemberRecord;
+  }> {
+    const key = `${input.userId}:${input.operationId}`;
+    const existing = this.clientOperations.get(key);
+    if (existing) {
+      if (
+        existing.operationType !== "join" ||
+        existing.requestHash !== input.requestHash
+      ) throw new RideApiError("operation_id_conflict");
+      const ride = this.rides.get(existing.rideId!)!;
+      const member = this.membersByRide.get(ride.id)!.find((candidate) =>
+        candidate.id === existing.memberId
+      )!;
+      return { ride, member };
+    }
+    const ride = await this.getRideByCode(input.code);
+    if (!ride || ride.status === "ended") {
+      throw new RideApiError("ride_not_found");
+    }
+    const member = await this.getMember(ride.id, input.userId) ??
+      await this.addMember(ride.id, input.userId, input.displayName, "rider");
+    this.clientOperations.set(key, {
+      operationId: input.operationId,
+      operationType: "join",
+      requestHash: input.requestHash,
+      status: "succeeded",
+      rideId: ride.id,
+      memberId: member.id,
+      errorCode: null,
+      ride,
+      member,
+    });
+    return { ride, member };
+  }
+
+  async startWithOperation(input: StartOperationInput): Promise<RideRecord> {
+    const key = `${input.userId}:${input.operationId}`;
+    const existing = this.clientOperations.get(key);
+    if (existing) {
+      if (
+        existing.operationType !== "start" ||
+        existing.requestHash !== input.requestHash
+      ) throw new RideApiError("operation_id_conflict");
+      return this.rides.get(existing.rideId!)!;
+    }
+    const ride = this.rides.get(input.rideId);
+    if (!ride) throw new RideApiError("ride_not_found");
+    if (ride.leaderUserId !== input.userId) {
+      throw new RideApiError("leader_only");
+    }
+    if (ride.activeRouteVersion == null) {
+      throw new RideApiError("route_required");
+    }
+    const result = await this.startRide(ride.id, input.userId);
+    const member = await this.getMember(ride.id, input.userId);
+    this.clientOperations.set(key, {
+      operationId: input.operationId,
+      operationType: "start",
+      requestHash: input.requestHash,
+      status: "succeeded",
+      rideId: ride.id,
+      memberId: member?.id ?? null,
+      errorCode: null,
+      ride: result,
+      member,
+    });
+    return result;
   }
 
   getRideByCode(code: string): Promise<RideRecord | null> {
@@ -251,6 +447,27 @@ class FakeRideApiDeps implements RideApiDeps {
       activeRouteVersion: null,
     };
     this.rides.set(rideId, updated);
+    return Promise.resolve(updated);
+  }
+
+  updateRideDetails(input: UpdateRideDetailsInput): Promise<RideRecord | null> {
+    const ride = this.rides.get(input.rideId);
+    if (!ride || ride.status !== "waiting") return Promise.resolve(null);
+
+    const updated = {
+      ...ride,
+      originPlaceId: input.originPlaceId,
+      originName: input.originName,
+      originLat: input.originLat,
+      originLng: input.originLng,
+      destinationPlaceId: input.destinationPlaceId,
+      destinationName: input.destinationName,
+      destinationLat: input.destinationLat,
+      destinationLng: input.destinationLng,
+      activeRouteVersion: null,
+    };
+
+    this.rides.set(input.rideId, updated);
     return Promise.resolve(updated);
   }
 
@@ -426,7 +643,7 @@ class FakeRideApiDeps implements RideApiDeps {
   }
 
   startRide(rideId: string, _userId: string): Promise<RideRecord> {
-    this.atomicStartCalls++;
+    if (this.rides.get(rideId)?.status === "waiting") this.atomicStartCalls++;
     return this.markRideActive(rideId);
   }
 
@@ -554,6 +771,7 @@ class FakeRideApiDeps implements RideApiDeps {
     travelMode: TravelMode,
   ): Promise<FastestRouteSummary> {
     this.fastestRouteCalls.push({ origin, destination, travelMode });
+    if (this.fastestRouteError) return Promise.reject(this.fastestRouteError);
     return Promise.resolve({ distanceM: 7400, durationS: 720 });
   }
 
@@ -969,6 +1187,7 @@ Deno.test("create defaults an omitted travel mode to motorcycle", async () => {
   const deps = new FakeRideApiDeps();
   const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
     action: "create",
+    operationId: "123e4567-e89b-42d3-a456-426614174000",
     displayName: "Leader",
     originName: "Origin",
     originLat: 12.9,
@@ -994,6 +1213,7 @@ for (
     const deps = new FakeRideApiDeps();
     const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
       action: "create",
+      operationId: "123e4567-e89b-42d3-a456-426614174001",
       displayName: "Leader",
       originName: "Origin",
       originLat: 12.9,
@@ -1027,6 +1247,150 @@ Deno.test("only the leader may request route_options", async () => {
   });
   assertEquals(Array.isArray(asLeader.candidates), true);
   assertEquals((asLeader.candidates as unknown[]).length, 2);
+});
+
+Deno.test("create rejects a missing or invalid operation id", async () => {
+  for (const operationId of [undefined, "not-a-uuid"]) {
+    const deps = new FakeRideApiDeps();
+    const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+      action: "create",
+      operationId,
+      displayName: "Leader",
+      originName: "Origin",
+      originLat: 12.9,
+      originLng: 77.6,
+      destinationName: "Destination",
+      destinationLat: 13,
+      destinationLng: 77.7,
+    });
+
+    assertEquals(result, { error: "invalid_operation_id" });
+    assertEquals(deps.createRideCalls, 0);
+  }
+});
+
+Deno.test("create replay returns one result without creating twice", async () => {
+  const deps = new FakeRideApiDeps();
+  const request = {
+    action: "create",
+    operationId: "123e4567-e89b-42d3-a456-426614174010",
+    displayName: "Leader",
+    originName: "Origin",
+    originLat: 12.9,
+    originLng: 77.6,
+    destinationName: "Destination",
+    destinationLat: 13,
+    destinationLng: 77.7,
+  };
+
+  const first = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    request,
+  );
+  const replay = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    request,
+  );
+
+  assertEquals(replay, first);
+  assertEquals(deps.createRideCalls, 1);
+});
+
+Deno.test("create replay bypasses a newly exhausted rate limit", async () => {
+  const deps = new FakeRideApiDeps();
+  const request = {
+    action: "create",
+    operationId: "123e4567-e89b-42d3-a456-426614174015",
+    displayName: "Leader",
+    originName: "Origin",
+    originLat: 12.9,
+    originLng: 77.6,
+    destinationName: "Destination",
+    destinationLat: 13,
+    destinationLng: 77.7,
+  };
+  const first = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    request,
+  );
+  deps.forceRateLimited.add("create");
+
+  const replay = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    request,
+  );
+
+  assertEquals(replay, first);
+  assertEquals(deps.createRideCalls, 1);
+});
+
+Deno.test("create replay rejects operation id reuse with different input", async () => {
+  const deps = new FakeRideApiDeps();
+  const request = {
+    action: "create",
+    operationId: "123e4567-e89b-42d3-a456-426614174011",
+    displayName: "Leader",
+    originName: "Origin",
+    originLat: 12.9,
+    originLng: 77.6,
+    destinationName: "Destination",
+    destinationLat: 13,
+    destinationLng: 77.7,
+  };
+  await handleRideApiAction(deps, { userId: "leader-1" }, request);
+
+  const conflict = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    { ...request, destinationName: "Different destination" },
+  );
+
+  assertEquals(conflict, { error: "operation_id_conflict" });
+  assertEquals(deps.createRideCalls, 1);
+});
+
+Deno.test("create operation state is owner scoped and survives ride deletion", async () => {
+  const deps = new FakeRideApiDeps();
+  const operationId = "123e4567-e89b-42d3-a456-426614174012";
+  const created = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "create",
+    operationId,
+    displayName: "Leader",
+    originName: "Origin",
+    originLat: 12.9,
+    originLng: 77.6,
+    destinationName: "Destination",
+    destinationLat: 13,
+    destinationLng: 77.7,
+  });
+  const ride = created.ride as RideRecord;
+  const member = created.member as RideMemberRecord;
+  deps.rides.delete(ride.id);
+  deps.membersByRide.delete(ride.id);
+
+  const recovered = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    { action: "create_operation_state", operationId },
+  );
+  assertEquals(recovered, {
+    operationId,
+    status: "succeeded",
+    rideId: ride.id,
+    memberId: member.id,
+    resultAvailable: false,
+  });
+
+  const otherUser = await handleRideApiAction(
+    deps,
+    { userId: "other-user" },
+    { action: "create_operation_state", operationId },
+  );
+  assertEquals(otherUser, { error: "operation_not_found" });
 });
 
 Deno.test("leader may change route mode only while the ride is waiting", async () => {
@@ -1085,6 +1449,82 @@ Deno.test("leader may change route mode only while the ride is waiting", async (
     },
   );
   assertEquals(whileActive, { error: "active_route_change_not_enabled" });
+});
+
+Deno.test("leader may update ride endpoints only while the ride is waiting", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({
+    status: "waiting",
+    travelMode: "DRIVE",
+    activeRouteVersion: 2,
+  });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  deps.seedMember(ride.id, "rider-1", "rider");
+
+  const updateBody = {
+    action: "update_ride_details",
+    rideId: ride.id,
+    originPlaceId: "new-origin-place",
+    originName: "New Origin",
+    originLat: 12.1,
+    originLng: 77.1,
+    destinationPlaceId: "new-destination-place",
+    destinationName: "New Destination",
+    destinationLat: 12.2,
+    destinationLng: 77.2,
+  };
+
+  const asRider = await handleRideApiAction(
+    deps,
+    { userId: "rider-1" },
+    updateBody,
+  );
+  assertEquals(asRider, { error: "leader_only" });
+
+  const asLeader = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    updateBody,
+  );
+
+  const updated = asLeader.ride as RideRecord;
+
+  assertEquals(updated.id, ride.id);
+  assertEquals(updated.code, ride.code);
+
+  assertEquals(updated.originPlaceId, "new-origin-place");
+  assertEquals(updated.originName, "New Origin");
+  assertEquals(updated.originLat, 12.1);
+  assertEquals(updated.originLng, 77.1);
+
+  assertEquals(updated.destinationPlaceId, "new-destination-place");
+  assertEquals(updated.destinationName, "New Destination");
+  assertEquals(updated.destinationLat, 12.2);
+  assertEquals(updated.destinationLng, 77.2);
+
+  // Endpoint edits must not reset the selected vehicle mode.
+  assertEquals(updated.travelMode, "DRIVE");
+
+  // The previously selected route no longer matches the edited endpoints.
+  assertEquals(updated.activeRouteVersion, null);
+
+  deps.rides.set(ride.id, {
+    ...updated,
+    status: "active",
+  });
+
+  const whileActive = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    {
+      ...updateBody,
+      destinationName: "Another Destination",
+    },
+  );
+
+  assertEquals(whileActive, {
+    error: "active_route_change_not_enabled",
+  });
 });
 
 Deno.test("only the leader may select a route", async () => {
@@ -1351,7 +1791,7 @@ Deno.test("rider account deletion prepares and completes identity cleanup", asyn
   assertEquals(deps.cleanupUserIds, ["rider-1"]);
 });
 
-Deno.test("account deletion rejects endLedRides true without ending a ride", async () => {
+Deno.test("confirmed leader account deletion ends the ride before cleanup", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide({ status: "active" });
   deps.seedMember(ride.id, "leader-1", "leader");
@@ -1363,10 +1803,10 @@ Deno.test("account deletion rejects endLedRides true without ending a ride", asy
     { action: "delete_account", endLedRides: true },
   );
 
-  assertEquals(result, { error: "invalid_end_led_rides" });
-  assertEquals(deps.atomicEndCalls, 0);
-  assertEquals(deps.cleanedRideIds, []);
-  assertEquals(deps.atomicDeleteAccountCalls, 0);
+  assertEquals(result, { deletion: "complete" });
+  assertEquals(deps.atomicEndCalls, 1);
+  assertEquals(deps.cleanedRideIds, [ride.id]);
+  assertEquals(deps.cleanupUserIds.sort(), ["guest-1", "leader-1"]);
 });
 
 Deno.test("an active rider creates one idempotent open SOS", async () => {
@@ -1779,6 +2219,21 @@ Deno.test("SOS route summary returns the fastest road route to a live SOS locati
   }]);
 });
 
+Deno.test("SOS route summary treats an unavailable Google route as optional", async () => {
+  const { deps, ride, sos } = sosRouteScenario();
+  deps.fastestRouteError = new Error(
+    "Routes response missing a valid first route",
+  );
+
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "receiver" },
+    sosRouteRequest(ride.id, sos.id),
+  );
+
+  assertEquals(result, { routeSummary: null });
+});
+
 Deno.test("SOS route summary rejects a non-member before reading locations", async () => {
   const { deps, ride, sos } = sosRouteScenario();
 
@@ -1947,6 +2402,7 @@ Deno.test("rate limiting: allowed request passes through and checks every config
 
   const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
     action: "create",
+    operationId: "123e4567-e89b-42d3-a456-426614174020",
     displayName: "Leader",
     originName: "Origin",
     destinationName: "Destination",
@@ -1972,6 +2428,7 @@ Deno.test("rate limiting: over-limit request is rejected with 429-mappable error
 
   const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
     action: "create",
+    operationId: "123e4567-e89b-42d3-a456-426614174021",
     displayName: "Leader",
     originName: "Origin",
     destinationName: "Destination",
@@ -2237,4 +2694,115 @@ Deno.test("computeEffectivePlan: invalid expiry timestamp fails closed to free",
   });
   const effective = computeEffectivePlan(entitlement, new Date());
   assertEquals(effective, "free");
+});
+
+Deno.test("route preview validates a Create route without creating a ride", async () => {
+  const deps = new FakeRideApiDeps();
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "route_preview",
+    originPlaceId: "origin-place",
+    originName: "Origin",
+    originLat: 12.9,
+    originLng: 77.6,
+    destinationPlaceId: "destination-place",
+    destinationName: "Destination",
+    destinationLat: 13,
+    destinationLng: 77.7,
+    travelMode: "TWO_WHEELER",
+  });
+  assertEquals((result.candidates as unknown[]).length, 2);
+  assertEquals(deps.createRideCalls, 0);
+  assertEquals(deps.rides.size, 0);
+});
+
+Deno.test("Create with selected route returns one waiting ride with that route", async () => {
+  const deps = new FakeRideApiDeps();
+  const request = {
+    action: "create",
+    operationId: "123e4567-e89b-42d3-a456-426614174030",
+    displayName: "Leader",
+    originName: "Origin",
+    originLat: 12.9,
+    originLng: 77.6,
+    destinationName: "Destination",
+    destinationLat: 13,
+    destinationLng: 77.7,
+    travelMode: "TWO_WHEELER",
+    selectedRoute: candidate,
+  };
+  const first = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    request,
+  );
+  const replay = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    request,
+  );
+  assertEquals((first.ride as RideRecord).status, "waiting");
+  assertEquals(
+    (first.activeRoute as RideRouteRecord).routeToken,
+    candidate.routeToken,
+  );
+  assertEquals(replay, first);
+  assertEquals(deps.createRideCalls, 1);
+});
+
+Deno.test("typed Join operation can be recovered and conflicting reuse is rejected", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide();
+  deps.seedMember(ride.id, "leader-1", "leader");
+  const operationId = "123e4567-e89b-42d3-a456-426614174031";
+  const joined = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "join",
+    operationId,
+    code: ride.code,
+    displayName: "Rider",
+  });
+  const recovered = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "operation_state",
+    operationId,
+    operationType: "join",
+  });
+  const conflict = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "join",
+    operationId,
+    code: ride.code,
+    displayName: "Different",
+  });
+  assertEquals(
+    (recovered.ride as RideRecord).id,
+    (joined.ride as RideRecord).id,
+  );
+  assertEquals(recovered.operationType, "join");
+  assertEquals(conflict, { error: "operation_id_conflict" });
+});
+
+Deno.test("phone and car Start race performs one transition and converge", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ activeRouteVersion: 1 });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  const operationId = "123e4567-e89b-42d3-a456-426614174032";
+  const [phone, car] = await Promise.all([
+    handleRideApiAction(deps, { userId: "leader-1" }, {
+      action: "start",
+      rideId: ride.id,
+    }),
+    handleRideApiAction(deps, { userId: "leader-1" }, {
+      action: "start",
+      rideId: ride.id,
+      operationId,
+    }),
+  ]);
+  const recovered = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "operation_state",
+    operationId,
+    operationType: "start",
+  });
+  assertEquals((phone.ride as RideRecord).status, "active");
+  assertEquals((car.ride as RideRecord).status, "active");
+  assertEquals((recovered.ride as RideRecord).status, "active");
+  assertEquals(recovered.operationType, "start");
+  assertEquals(deps.atomicStartCalls, 1);
 });

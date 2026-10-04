@@ -177,6 +177,8 @@ export interface AuthContext {
 }
 
 export interface CreateRideInput {
+  operationId: string;
+  requestHash: string;
   leaderUserId: string;
   displayName: string;
   name: string | null;
@@ -190,6 +192,52 @@ export interface CreateRideInput {
   destinationLng: number;
   travelMode: TravelMode;
   behindThresholdM: number;
+  selectedRoute: RouteCandidate | null;
+}
+
+export interface CreateOperationRecord {
+  operationId: string;
+  status: "pending" | "succeeded" | "failed";
+  rideId: string | null;
+  memberId: string | null;
+  ride: RideRecord | null;
+  member: RideMemberRecord | null;
+  activeRoute?: RideRouteRecord | null;
+}
+
+export type ClientOperationType = "create" | "join" | "start";
+
+export interface ClientOperationRecord extends CreateOperationRecord {
+  operationType: ClientOperationType;
+  requestHash: string;
+  errorCode: string | null;
+}
+
+export interface JoinOperationInput {
+  operationId: string;
+  requestHash: string;
+  userId: string;
+  code: string;
+  displayName: string;
+}
+
+export interface StartOperationInput {
+  operationId: string;
+  requestHash: string;
+  userId: string;
+  rideId: string;
+}
+
+export interface UpdateRideDetailsInput {
+  rideId: string;
+  originPlaceId: string | null;
+  originName: string;
+  originLat: number;
+  originLng: number;
+  destinationPlaceId: string | null;
+  destinationName: string;
+  destinationLat: number;
+  destinationLng: number;
 }
 
 export interface InsertRideRouteInput {
@@ -217,7 +265,25 @@ export interface InsertRideRouteInput {
 export interface RideApiDeps {
   createRide(
     input: CreateRideInput,
-  ): Promise<{ ride: RideRecord; member: RideMemberRecord }>;
+  ): Promise<{
+    ride: RideRecord;
+    member: RideMemberRecord;
+    activeRoute: RideRouteRecord | null;
+  }>;
+  getCreateOperation(
+    userId: string,
+    operationId: string,
+  ): Promise<CreateOperationRecord | null>;
+  getClientOperation(
+    userId: string,
+    operationId: string,
+    operationType: ClientOperationType,
+  ): Promise<ClientOperationRecord | null>;
+  joinWithOperation(input: JoinOperationInput): Promise<{
+    ride: RideRecord;
+    member: RideMemberRecord;
+  }>;
+  startWithOperation(input: StartOperationInput): Promise<RideRecord>;
   getRideByCode(code: string): Promise<RideRecord | null>;
   getRideById(rideId: string): Promise<RideRecord | null>;
   getMember(rideId: string, userId: string): Promise<RideMemberRecord | null>;
@@ -253,6 +319,9 @@ export interface RideApiDeps {
   setTravelMode(
     rideId: string,
     travelMode: TravelMode,
+  ): Promise<RideRecord | null>;
+  updateRideDetails(
+    input: UpdateRideDetailsInput,
   ): Promise<RideRecord | null>;
   startRide(rideId: string, userId: string): Promise<RideRecord>;
   endRide(rideId: string, userId: string): Promise<{
@@ -373,6 +442,14 @@ function asNonEmptyString(value: unknown): string | null {
     : null;
 }
 
+function asOperationId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+      .test(value)
+    ? value
+    : null;
+}
+
 function safeErrorClass(error: unknown): string {
   if (error && typeof error === "object" && "name" in error) {
     const name = String(error.name).trim();
@@ -437,6 +514,26 @@ function validCoordinate(
   maximum: number,
 ): boolean {
   return Number.isFinite(value) && value >= minimum && value <= maximum;
+}
+
+function asRouteCandidate(value: unknown): RouteCandidate | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as Record<string, unknown>;
+  return typeof candidate.routeToken === "string" &&
+      candidate.routeToken.length > 0 &&
+      typeof candidate.encodedPolyline === "string" &&
+      candidate.encodedPolyline.length > 0 &&
+      typeof candidate.distanceM === "number" &&
+      Number.isInteger(candidate.distanceM) && candidate.distanceM > 0 &&
+      typeof candidate.durationS === "number" &&
+      Number.isInteger(candidate.durationS) && candidate.durationS > 0
+    ? {
+      routeToken: candidate.routeToken,
+      encodedPolyline: candidate.encodedPolyline,
+      distanceM: candidate.distanceM,
+      durationS: candidate.durationS,
+    }
+    : null;
 }
 
 function optionalFiniteNumber(value: unknown): number | null | undefined {
@@ -512,7 +609,15 @@ async function handleCreate(
   auth: AuthContext,
   body: Record<string, unknown>,
 ) {
-  await enforceRateLimit(deps, auth.userId, "create");
+  const operationId = asOperationId(body.operationId);
+  if (!operationId) throw new RideApiError("invalid_operation_id");
+  const existingOperation = await deps.getCreateOperation(
+    auth.userId,
+    operationId,
+  );
+  if (!existingOperation) {
+    await enforceRateLimit(deps, auth.userId, "create");
+  }
   const displayName = asNonEmptyString(body.displayName);
   if (!displayName) throw new RideApiError("display_name_required");
 
@@ -543,6 +648,12 @@ async function handleCreate(
   if (travelMode !== "DRIVE" && travelMode !== "TWO_WHEELER") {
     throw new RideApiError("invalid_travel_mode");
   }
+  const selectedRoute = body.selectedRoute == null
+    ? null
+    : asRouteCandidate(body.selectedRoute);
+  if (body.selectedRoute != null && selectedRoute == null) {
+    throw new RideApiError("route_candidate_required");
+  }
 
   // Phase 6 (observe-only, temporary proof point for the reusable Integrity
   // pipeline): never affects whether ride creation succeeds. The expected
@@ -550,22 +661,27 @@ async function handleCreate(
   // supplied hash is never trusted directly. `integrityMode()` only decides
   // whether a future enforce branch would act on the verdict; there is none
   // yet, so this always just observes and logs.
+  const canonical = canonicalizeIntegrityRequestV1("create", auth.userId, {
+    operationId,
+    displayName,
+    name: asNonEmptyString(body.name) ?? "",
+    originPlaceId: asNonEmptyString(body.originPlaceId) ?? "",
+    originName,
+    originLat: formatCoordinate(originLat),
+    originLng: formatCoordinate(originLng),
+    destinationPlaceId: asNonEmptyString(body.destinationPlaceId) ?? "",
+    destinationName,
+    destinationLat: formatCoordinate(destinationLat),
+    destinationLng: formatCoordinate(destinationLng),
+    travelMode: String(travelMode),
+    behindThresholdM: String(behindThresholdM),
+    selectedRouteToken: selectedRoute?.routeToken ?? "",
+    selectedRoutePolyline: selectedRoute?.encodedPolyline ?? "",
+    selectedRouteDistanceM: String(selectedRoute?.distanceM ?? ""),
+    selectedRouteDurationS: String(selectedRoute?.durationS ?? ""),
+  });
+  const expectedRequestHash = await sha256Hex(canonical);
   try {
-    const canonical = canonicalizeIntegrityRequestV1("create", auth.userId, {
-      displayName,
-      name: asNonEmptyString(body.name) ?? "",
-      originPlaceId: asNonEmptyString(body.originPlaceId) ?? "",
-      originName,
-      originLat: formatCoordinate(originLat),
-      originLng: formatCoordinate(originLng),
-      destinationPlaceId: asNonEmptyString(body.destinationPlaceId) ?? "",
-      destinationName,
-      destinationLat: formatCoordinate(destinationLat),
-      destinationLng: formatCoordinate(destinationLng),
-      travelMode: String(travelMode),
-      behindThresholdM: String(behindThresholdM),
-    });
-    const expectedRequestHash = await sha256Hex(canonical);
     const verdict = await verifyIntegrity({
       integrityToken: body.integrityToken,
       expectedRequestHash,
@@ -588,6 +704,8 @@ async function handleCreate(
   }
 
   const created = await deps.createRide({
+    operationId,
+    requestHash: expectedRequestHash,
     leaderUserId: auth.userId,
     displayName,
     name: asNonEmptyString(body.name),
@@ -601,9 +719,36 @@ async function handleCreate(
     destinationLng,
     travelMode,
     behindThresholdM,
+    selectedRoute,
   });
 
-  return { ride: created.ride, member: created.member };
+  return {
+    ride: created.ride,
+    member: created.member,
+    ...(created.activeRoute ? { activeRoute: created.activeRoute } : {}),
+  };
+}
+
+async function handleCreateOperationState(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const operationId = asOperationId(body.operationId);
+  if (!operationId) throw new RideApiError("invalid_operation_id");
+  await enforceRateLimit(deps, auth.userId, "state");
+  const operation = await deps.getCreateOperation(auth.userId, operationId);
+  if (!operation) throw new RideApiError("operation_not_found");
+  return {
+    operationId: operation.operationId,
+    status: operation.status,
+    rideId: operation.rideId,
+    memberId: operation.memberId,
+    resultAvailable: operation.ride != null && operation.member != null,
+    ...(operation.ride && operation.member
+      ? { ride: operation.ride, member: operation.member }
+      : {}),
+  };
 }
 
 async function handlePreview(
@@ -634,6 +779,28 @@ async function handleJoin(
     throw new RideApiError("ride_not_found");
   }
 
+  const operationId = body.operationId == null
+    ? null
+    : asOperationId(body.operationId);
+  if (body.operationId != null && !operationId) {
+    throw new RideApiError("invalid_operation_id");
+  }
+  if (operationId) {
+    const displayName = asNonEmptyString(body.displayName);
+    if (!displayName) throw new RideApiError("display_name_required");
+    const requestHash = await sha256Hex(
+      JSON.stringify({ operationType: "join", code, displayName }),
+    );
+    const joined = await deps.joinWithOperation({
+      operationId,
+      requestHash,
+      userId: auth.userId,
+      code,
+      displayName,
+    });
+    return buildStatePayload(deps, joined.ride, joined.member);
+  }
+
   let member = await deps.getMember(ride.id, auth.userId);
   if (!member) {
     const displayName = asNonEmptyString(body.displayName);
@@ -647,6 +814,41 @@ async function handleJoin(
   return buildStatePayload(deps, ride, member);
 }
 
+async function handleOperationState(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const operationId = asOperationId(body.operationId);
+  const operationType = body.operationType;
+  if (!operationId) throw new RideApiError("invalid_operation_id");
+  if (
+    operationType !== "create" && operationType !== "join" &&
+    operationType !== "start"
+  ) {
+    throw new RideApiError("invalid_operation_type");
+  }
+  await enforceRateLimit(deps, auth.userId, "state");
+  const operation = await deps.getClientOperation(
+    auth.userId,
+    operationId,
+    operationType,
+  );
+  if (!operation) throw new RideApiError("operation_not_found");
+  return {
+    operationId: operation.operationId,
+    operationType: operation.operationType,
+    status: operation.status,
+    rideId: operation.rideId,
+    memberId: operation.memberId,
+    errorCode: operation.errorCode,
+    resultAvailable: operation.ride != null,
+    ...(operation.ride ? { ride: operation.ride } : {}),
+    ...(operation.member ? { member: operation.member } : {}),
+    ...(operation.activeRoute ? { activeRoute: operation.activeRoute } : {}),
+  };
+}
+
 async function handleState(
   deps: RideApiDeps,
   auth: AuthContext,
@@ -658,6 +860,50 @@ async function handleState(
   const ride = await requireRide(deps, rideId);
   const member = await requireMember(deps, ride.id, auth.userId);
   return buildStatePayload(deps, ride, member);
+}
+
+async function handleRoutePreview(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  await enforceRateLimit(deps, auth.userId, "route_options");
+  const originName = asNonEmptyString(body.originName);
+  const destinationName = asNonEmptyString(body.destinationName);
+  const originLat = Number(body.originLat);
+  const originLng = Number(body.originLng);
+  const destinationLat = Number(body.destinationLat);
+  const destinationLng = Number(body.destinationLng);
+  const travelMode = body.travelMode;
+  if (
+    !originName ||
+    !destinationName ||
+    !validCoordinate(originLat, -90, 90) ||
+    !validCoordinate(originLng, -180, 180) ||
+    !validCoordinate(destinationLat, -90, 90) ||
+    !validCoordinate(destinationLng, -180, 180)
+  ) {
+    throw new RideApiError("invalid_ride_details");
+  }
+  if (travelMode !== "DRIVE" && travelMode !== "TWO_WHEELER") {
+    throw new RideApiError("invalid_travel_mode");
+  }
+  const candidates = await deps.computeRouteCandidates(
+    {
+      placeId: asNonEmptyString(body.originPlaceId) ?? "",
+      name: originName,
+      lat: originLat,
+      lng: originLng,
+    },
+    {
+      placeId: asNonEmptyString(body.destinationPlaceId) ?? "",
+      name: destinationName,
+      lat: destinationLat,
+      lng: destinationLng,
+    },
+    travelMode,
+  );
+  return { candidates };
 }
 
 async function handleRouteOptions(
@@ -762,6 +1008,58 @@ async function handleSetTravelMode(
   return { ride: updated };
 }
 
+async function handleUpdateRideDetails(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const rideId = asNonEmptyString(body.rideId);
+  if (!rideId) throw new RideApiError("ride_not_found");
+
+  const ride = await requireRide(deps, rideId);
+  requireLeader(ride, auth.userId);
+
+  if (ride.status !== "waiting") {
+    throw new RideApiError("active_route_change_not_enabled");
+  }
+
+  const originName = asNonEmptyString(body.originName);
+  const destinationName = asNonEmptyString(body.destinationName);
+  const originLat = Number(body.originLat);
+  const originLng = Number(body.originLng);
+  const destinationLat = Number(body.destinationLat);
+  const destinationLng = Number(body.destinationLng);
+
+  if (
+    !originName ||
+    !destinationName ||
+    !validCoordinate(originLat, -90, 90) ||
+    !validCoordinate(originLng, -180, 180) ||
+    !validCoordinate(destinationLat, -90, 90) ||
+    !validCoordinate(destinationLng, -180, 180)
+  ) {
+    throw new RideApiError("invalid_ride_details");
+  }
+
+  const updated = await deps.updateRideDetails({
+    rideId: ride.id,
+    originPlaceId: asNonEmptyString(body.originPlaceId),
+    originName,
+    originLat,
+    originLng,
+    destinationPlaceId: asNonEmptyString(body.destinationPlaceId),
+    destinationName,
+    destinationLat,
+    destinationLng,
+  });
+
+  if (!updated) {
+    throw new RideApiError("active_route_change_not_enabled");
+  }
+
+  return { ride: updated };
+}
+
 async function handleStart(
   deps: RideApiDeps,
   auth: AuthContext,
@@ -769,6 +1067,25 @@ async function handleStart(
 ) {
   const rideId = asNonEmptyString(body.rideId);
   if (!rideId) throw new RideApiError("ride_not_found");
+  const operationId = body.operationId == null
+    ? null
+    : asOperationId(body.operationId);
+  if (body.operationId != null && !operationId) {
+    throw new RideApiError("invalid_operation_id");
+  }
+  if (operationId) {
+    const requestHash = await sha256Hex(
+      JSON.stringify({ operationType: "start", rideId }),
+    );
+    return {
+      ride: await deps.startWithOperation({
+        operationId,
+        requestHash,
+        userId: auth.userId,
+        rideId,
+      }),
+    };
+  }
   const ride = await requireRide(deps, rideId);
   requireLeader(ride, auth.userId);
 
@@ -823,10 +1140,10 @@ async function handleDeleteAccount(
   auth: AuthContext,
   body: Record<string, unknown>,
 ) {
-  if (body.endLedRides !== false) {
+  if (typeof body.endLedRides !== "boolean") {
     throw new RideApiError("invalid_end_led_rides");
   }
-  const prepared = await deps.deleteAccount(auth.userId, false);
+  const prepared = await deps.deleteAccount(auth.userId, body.endLedRides);
   try {
     const deletion = await deps.processPendingIdentityCleanup(
       prepared.cleanupUserIds,
@@ -1146,11 +1463,18 @@ async function handleSosRouteSummary(
     throw new RideApiError("sos_location_unavailable");
   }
 
-  const route = await deps.computeFastestRouteSummary(
-    { lat: receiverLatitude, lng: receiverLongitude },
-    destination,
-    ride.travelMode,
-  );
+  let route: FastestRouteSummary;
+  try {
+    route = await deps.computeFastestRouteSummary(
+      { lat: receiverLatitude, lng: receiverLongitude },
+      destination,
+      ride.travelMode,
+    );
+  } catch {
+    // Navigation is optional for SOS handling. A missing Google route must not
+    // turn the emergency workflow into an HTTP error.
+    return { routeSummary: null };
+  }
   const routeSummary: SosRouteSummary = {
     eventId,
     ...route,
@@ -1243,6 +1567,10 @@ export async function handleRideApiAction(
     switch (body.action) {
       case "create":
         return await handleCreate(deps, auth, body);
+      case "create_operation_state":
+        return await handleCreateOperationState(deps, auth, body);
+      case "operation_state":
+        return await handleOperationState(deps, auth, body);
       case "preview":
         return await handlePreview(deps, auth, body);
       case "join":
@@ -1251,8 +1579,12 @@ export async function handleRideApiAction(
         return await handleState(deps, auth, body);
       case "route_options":
         return await handleRouteOptions(deps, auth, body);
+      case "route_preview":
+        return await handleRoutePreview(deps, auth, body);
       case "set_travel_mode":
         return await handleSetTravelMode(deps, auth, body);
+      case "update_ride_details":
+        return await handleUpdateRideDetails(deps, auth, body);
       case "select_route":
         return await handleSelectRoute(deps, auth, body);
       case "start":
@@ -1441,14 +1773,120 @@ export function createSupabaseRideApiDeps(
         const { data, error } = await supabase.rpc("ride_api_v2_create", {
           p_user_id: input.leaderUserId,
           p_code: generateRideCode(),
+          p_operation_id: input.operationId,
+          p_request_hash: input.requestHash,
           p_input: input,
         });
         if (!error) {
-          return { ride: mapRide(data.ride), member: mapMember(data.member) };
+          if (!data.ride || !data.member) {
+            throw new RideApiError("operation_result_unavailable");
+          }
+          return {
+            ride: mapRide(data.ride),
+            member: mapMember(data.member),
+            activeRoute: data.activeRoute ? mapRoute(data.activeRoute) : null,
+          };
+        }
+        if (String(error.message).includes("operation_id_conflict")) {
+          throw new RideApiError("operation_id_conflict");
+        }
+        if (String(error.message).includes("operation_in_progress")) {
+          throw new RideApiError("operation_in_progress");
         }
         if (error.code !== "23505") throw error;
       }
       throw new RideApiError("code_generation_failed");
+    },
+
+    async getCreateOperation(userId, operationId) {
+      const { data, error } = await supabase.rpc(
+        "ride_api_v2_get_create_operation",
+        { p_user_id: userId, p_operation_id: operationId },
+      );
+      if (error) throw error;
+      if (!data) return null;
+      return {
+        operationId: data.operationId as string,
+        status: data.status as CreateOperationRecord["status"],
+        rideId: (data.rideId as string | null) ?? null,
+        memberId: (data.memberId as string | null) ?? null,
+        ride: data.ride ? mapRide(data.ride) : null,
+        member: data.member ? mapMember(data.member) : null,
+        activeRoute: data.activeRoute ? mapRoute(data.activeRoute) : null,
+      };
+    },
+
+    async getClientOperation(userId, operationId, operationType) {
+      const { data, error } = await supabase.rpc(
+        "ride_api_v2_get_client_operation",
+        {
+          p_user_id: userId,
+          p_operation_id: operationId,
+          p_operation_type: operationType,
+        },
+      );
+      if (error) throw error;
+      if (!data) return null;
+      return {
+        operationId: data.operationId as string,
+        operationType: data.operationType as ClientOperationType,
+        requestHash: data.requestHash as string,
+        status: data.status as ClientOperationRecord["status"],
+        rideId: (data.rideId as string | null) ?? null,
+        memberId: (data.memberId as string | null) ?? null,
+        errorCode: (data.errorCode as string | null) ?? null,
+        ride: data.ride ? mapRide(data.ride) : null,
+        member: data.member ? mapMember(data.member) : null,
+        activeRoute: data.activeRoute ? mapRoute(data.activeRoute) : null,
+      };
+    },
+
+    async joinWithOperation(input) {
+      const { data, error } = await supabase.rpc("ride_api_v2_join_operation", {
+        p_user_id: input.userId,
+        p_operation_id: input.operationId,
+        p_request_hash: input.requestHash,
+        p_code: input.code,
+        p_display_name: input.displayName,
+      });
+      if (error) {
+        const code = String(error.message);
+        if (code.includes("operation_id_conflict")) {
+          throw new RideApiError("operation_id_conflict");
+        }
+        if (code.includes("operation_in_progress")) {
+          throw new RideApiError("operation_in_progress");
+        }
+        throw error;
+      }
+      if (!data?.ride || !data?.member) {
+        throw new RideApiError("operation_result_unavailable");
+      }
+      return { ride: mapRide(data.ride), member: mapMember(data.member) };
+    },
+
+    async startWithOperation(input) {
+      const { data, error } = await supabase.rpc(
+        "ride_api_v2_start_ride_operation",
+        {
+          p_user_id: input.userId,
+          p_operation_id: input.operationId,
+          p_request_hash: input.requestHash,
+          p_ride_id: input.rideId,
+        },
+      );
+      if (error) {
+        const code = String(error.message);
+        if (code.includes("operation_id_conflict")) {
+          throw new RideApiError("operation_id_conflict");
+        }
+        if (code.includes("operation_in_progress")) {
+          throw new RideApiError("operation_in_progress");
+        }
+        throw error;
+      }
+      if (!data?.ride) throw new RideApiError("operation_result_unavailable");
+      return mapRide(data.ride);
     },
 
     async getRideByCode(code) {
@@ -1668,6 +2106,29 @@ export function createSupabaseRideApiDeps(
         travel_mode: travelMode,
         active_route_version: null,
       }).eq("id", rideId).eq("status", "waiting").select().maybeSingle();
+      if (error) throw error;
+      return data ? mapRide(data) : null;
+    },
+
+    async updateRideDetails(input) {
+      const { data, error } = await supabase
+        .from("rides")
+        .update({
+          origin_place_id: input.originPlaceId,
+          origin_name: input.originName,
+          origin_lat: input.originLat,
+          origin_lng: input.originLng,
+          destination_place_id: input.destinationPlaceId,
+          destination_name: input.destinationName,
+          destination_lat: input.destinationLat,
+          destination_lng: input.destinationLng,
+          active_route_version: null,
+        })
+        .eq("id", input.rideId)
+        .eq("status", "waiting")
+        .select()
+        .maybeSingle();
+
       if (error) throw error;
       return data ? mapRide(data) : null;
     },
