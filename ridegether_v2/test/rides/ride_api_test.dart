@@ -3,6 +3,18 @@ import 'package:ridegether_v2/core/api/api_failure.dart';
 import 'package:ridegether_v2/features/rides/data/ride_api.dart';
 import 'package:ridegether_v2/features/rides/domain/route_candidate.dart';
 import 'package:ridegether_v2/features/group_riding/domain/live_rider_state.dart';
+import 'package:ridegether_v2/features/integrity/application/integrity_request_signer.dart';
+import 'package:ridegether_v2/features/integrity/data/integrity_token_provider.dart';
+
+class FakeIntegrityTokenProvider implements IntegrityTokenProvider {
+  final requestHashes = <String>[];
+
+  @override
+  Future<String?> requestToken(String requestHash) async {
+    requestHashes.add(requestHash);
+    return 'test-integrity-token';
+  }
+}
 
 class FakeRideApiClient implements RideApiClient {
   FakeRideApiClient(this.response);
@@ -90,6 +102,7 @@ void main() {
     final api = RideApi(client);
 
     final result = await api.createRide(
+      operationId: '123e4567-e89b-42d3-a456-426614174000',
       displayName: 'Leader',
       originPlaceId: 'origin-place',
       originName: 'Origin',
@@ -102,9 +115,104 @@ void main() {
     );
 
     expect(client.lastBody!['action'], 'create');
+    expect(
+      client.lastBody!['operationId'],
+      '123e4567-e89b-42d3-a456-426614174000',
+    );
     expect(client.lastBody!['travelMode'], 'TWO_WHEELER');
     expect(result.ride.id, 'ride-1');
     expect(result.member.role, 'leader');
+  });
+
+  test('createRide sends and returns the phone-prepared route', () async {
+    final client = FakeRideApiClient({
+      'ride': {...rideJson, 'activeRouteVersion': 1},
+      'member': memberJson,
+      'activeRoute': canonicalRouteJson,
+    });
+    final api = RideApi(client);
+    const selectedRoute = RouteCandidate(
+      routeToken: 'token-1',
+      encodedPolyline: 'encoded-1',
+      distanceM: 1000,
+      durationS: 600,
+    );
+
+    final result = await api.createRide(
+      operationId: '123e4567-e89b-42d3-a456-426614174030',
+      displayName: 'Leader',
+      originPlaceId: 'origin-place',
+      originName: 'Origin',
+      originLat: 1,
+      originLng: 2,
+      destinationPlaceId: 'dest-place',
+      destinationName: 'Destination',
+      destinationLat: 3,
+      destinationLng: 4,
+      selectedRoute: selectedRoute,
+    );
+
+    expect(client.lastBody!['selectedRoute'], selectedRoute.toJson());
+    expect(result.activeRoute?.routeToken, 'token-1');
+  });
+
+  test(
+    'recoverCreateOperation sends only the creator-scoped operation id',
+    () async {
+      final client = FakeRideApiClient({
+        'operationId': '123e4567-e89b-42d3-a456-426614174000',
+        'status': 'succeeded',
+        'rideId': 'ride-1',
+        'memberId': 'member-1',
+        'resultAvailable': false,
+      });
+      final api = RideApi(client);
+
+      final result = await api.recoverCreateOperation(
+        '123e4567-e89b-42d3-a456-426614174000',
+      );
+
+      expect(client.lastBody, {
+        'action': 'create_operation_state',
+        'operationId': '123e4567-e89b-42d3-a456-426614174000',
+      });
+      expect(result.status, CreateOperationStatus.succeeded);
+      expect(result.rideId, 'ride-1');
+      expect(result.resultAvailable, isFalse);
+    },
+  );
+
+  test('create integrity hash binds the caller-owned operation id', () async {
+    final client = FakeRideApiClient({'ride': rideJson, 'member': memberJson});
+    final tokens = FakeIntegrityTokenProvider();
+    final api = RideApi(
+      client,
+      integritySigner: IntegrityRequestSigner(tokens),
+      currentUserId: () => 'leader-1',
+    );
+
+    Future<void> create(String operationId) async {
+      await api.createRide(
+        operationId: operationId,
+        displayName: 'Leader',
+        originPlaceId: 'origin-place',
+        originName: 'Origin',
+        originLat: 1,
+        originLng: 2,
+        destinationPlaceId: 'dest-place',
+        destinationName: 'Destination',
+        destinationLat: 3,
+        destinationLng: 4,
+      );
+    }
+
+    await create('123e4567-e89b-42d3-a456-426614174000');
+    await create('123e4567-e89b-42d3-a456-426614174001');
+
+    expect(tokens.requestHashes, hasLength(2));
+    expect(tokens.requestHashes.first, isNot(tokens.requestHashes.last));
+    expect(client.lastBody!['integrityToken'], 'test-integrity-token');
+    expect(client.lastBody!['requestHash'], tokens.requestHashes.last);
   });
 
   test('previewRide parses the ride', () async {
@@ -117,6 +225,68 @@ void main() {
     expect(ride.code, 'ABCD-1234');
     expect(ride.isWaiting, true);
   });
+
+  test('previewRouteOptions validates route data without a ride', () async {
+    final client = FakeRideApiClient({
+      'candidates': [
+        {
+          'routeToken': 'candidate-1',
+          'encodedPolyline': 'polyline-1',
+          'distanceM': 1200,
+          'durationS': 700,
+        },
+      ],
+    });
+    final api = RideApi(client);
+
+    final candidates = await api.previewRouteOptions(
+      originPlaceId: 'origin-place',
+      originName: 'Origin',
+      originLat: 1,
+      originLng: 2,
+      destinationPlaceId: 'dest-place',
+      destinationName: 'Destination',
+      destinationLat: 3,
+      destinationLng: 4,
+      travelMode: 'TWO_WHEELER',
+    );
+
+    expect(client.lastBody!['action'], 'route_preview');
+    expect(client.lastBody!['rideId'], isNull);
+    expect(candidates.single.routeToken, 'candidate-1');
+  });
+
+  test(
+    'recoverOperation preserves the requested Start operation type',
+    () async {
+      final client = FakeRideApiClient({
+        'operationId': '123e4567-e89b-42d3-a456-426614174032',
+        'operationType': 'start',
+        'status': 'succeeded',
+        'rideId': 'ride-1',
+        'memberId': 'member-1',
+        'errorCode': null,
+        'resultAvailable': true,
+        'ride': {...rideJson, 'status': 'active'},
+        'member': memberJson,
+        'activeRoute': canonicalRouteJson,
+      });
+      final api = RideApi(client);
+
+      final result = await api.recoverOperation(
+        '123e4567-e89b-42d3-a456-426614174032',
+        ClientOperationType.start,
+      );
+
+      expect(client.lastBody, {
+        'action': 'operation_state',
+        'operationId': '123e4567-e89b-42d3-a456-426614174032',
+        'operationType': 'start',
+      });
+      expect(result.operationType, ClientOperationType.start);
+      expect(result.ride?.isActive, isTrue);
+    },
+  );
 
   test('joinRide returns ride status so late joiners can be routed to the live screen', () async {
     final activeRide = {
@@ -329,20 +499,52 @@ void main() {
   });
 
   test(
-    'deleteAccount always sends the literal false endLedRides value',
+    'Join and Start include stable operation IDs only when supplied',
     () async {
-      final client = FakeRideApiClient({'deletion': 'pending'});
+      final client = FakeRideApiClient({
+        'ride': {...rideJson, 'status': 'active'},
+        'activeRoute': canonicalRouteJson,
+        'members': [memberJson],
+        'locations': const [],
+        'events': const [],
+        'myMemberId': 'member-1',
+      });
       final api = RideApi(client);
 
-      final result = await api.deleteAccount();
+      await api.joinRide(
+        'ABCD-1234',
+        'Rider',
+        operationId: '123e4567-e89b-42d3-a456-426614174031',
+      );
+      expect(
+        client.lastBody!['operationId'],
+        '123e4567-e89b-42d3-a456-426614174031',
+      );
 
+      client.response = {
+        'ride': {...rideJson, 'status': 'active'},
+      };
+      await api.startRide(
+        'ride-1',
+        operationId: '123e4567-e89b-42d3-a456-426614174032',
+      );
       expect(client.lastBody, {
-        'action': 'delete_account',
-        'endLedRides': false,
+        'action': 'start',
+        'rideId': 'ride-1',
+        'operationId': '123e4567-e89b-42d3-a456-426614174032',
       });
-      expect(result, AccountDeletionResult.pending);
     },
   );
+
+  test('deleteAccount sends the exact deletion action and boolean', () async {
+    final client = FakeRideApiClient({'deletion': 'pending'});
+    final api = RideApi(client);
+
+    final result = await api.deleteAccount(endLedRides: false);
+
+    expect(client.lastBody, {'action': 'delete_account', 'endLedRides': false});
+    expect(result, AccountDeletionResult.pending);
+  });
 
   test(
     'setAvatar associates an owner-scoped path with the ride member',
@@ -466,7 +668,8 @@ void main() {
       receiverRecordedAt: DateTime.utc(2026, 9, 21, 3),
     );
 
-    expect(summary.eventId, 'event-1');
+    expect(summary, isNotNull);
+    expect(summary!.eventId, 'event-1');
     expect(summary.distanceM, 7400);
     expect(summary.durationS, 720);
     expect(summary.sosLocationRecordedAt, DateTime.utc(2026, 9, 21, 3, 0, 5));
@@ -497,5 +700,19 @@ void main() {
       ),
       throwsA(isA<ApiFailure>()),
     );
+  });
+
+  test('accepts a graceful unavailable SOS route response', () async {
+    final api = RideApi(FakeRideApiClient({'routeSummary': null}));
+
+    final summary = await api.getSosRouteSummary(
+      rideId: 'ride-1',
+      eventId: 'event-1',
+      receiverLatitude: 12.9,
+      receiverLongitude: 77.5,
+      receiverRecordedAt: DateTime.utc(2026, 9, 21, 3),
+    );
+
+    expect(summary, isNull);
   });
 }

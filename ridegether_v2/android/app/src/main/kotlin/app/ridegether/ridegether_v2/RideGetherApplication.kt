@@ -6,22 +6,27 @@ import android.util.Log
 import io.flutter.app.FlutterApplication
 
 class RideGetherApplication : FlutterApplication() {
+    lateinit var flutterEngineOwner: RideGetherFlutterEngineOwner
+        private set
+
     override fun onCreate() {
         super.onCreate()
-        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
-        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            try {
-                getSharedPreferences(DIAGNOSTICS_PREFERENCES, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString(UNCAUGHT_EXCEPTION_KEY, Log.getStackTraceString(throwable))
-                    .putLong(UNCAUGHT_EXCEPTION_TIME_KEY, System.currentTimeMillis())
-                    .commit()
-            } catch (_: Throwable) {
-                // Never interfere with Android's original crash handling.
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                try {
+                    getSharedPreferences(DIAGNOSTICS_PREFERENCES, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(UNCAUGHT_EXCEPTION_KEY, Log.getStackTraceString(throwable))
+                        .putLong(UNCAUGHT_EXCEPTION_TIME_KEY, System.currentTimeMillis())
+                        .commit()
+                } catch (_: Throwable) {
+                    // Never interfere with Android's original crash handling.
+                }
+                previousHandler?.uncaughtException(thread, throwable)
             }
-            previousHandler?.uncaughtException(thread, throwable)
         }
+        flutterEngineOwner = RideGetherFlutterEngineOwner(this)
     }
 
     companion object {

@@ -26,7 +26,61 @@ typedef RideState = ({
   String myMemberId,
 });
 
-typedef CreatedRide = ({Ride ride, RideMember member});
+typedef CreatedRide = ({
+  Ride ride,
+  RideMember member,
+  CanonicalRoute? activeRoute,
+});
+
+enum CreateOperationStatus { pending, succeeded, failed }
+
+enum ClientOperationType { create, join, start }
+
+enum ClientOperationStatus { pending, succeeded, failed }
+
+final class ClientOperationState {
+  const ClientOperationState({
+    required this.operationId,
+    required this.operationType,
+    required this.status,
+    required this.rideId,
+    required this.memberId,
+    required this.errorCode,
+    required this.resultAvailable,
+    required this.ride,
+    required this.member,
+    required this.activeRoute,
+  });
+
+  final String operationId;
+  final ClientOperationType operationType;
+  final ClientOperationStatus status;
+  final String? rideId;
+  final String? memberId;
+  final String? errorCode;
+  final bool resultAvailable;
+  final Ride? ride;
+  final RideMember? member;
+  final CanonicalRoute? activeRoute;
+}
+
+final class CreateOperationState {
+  const CreateOperationState({
+    required this.operationId,
+    required this.status,
+    required this.rideId,
+    required this.memberId,
+    required this.resultAvailable,
+    this.createdRide,
+  });
+
+  final String operationId;
+  final CreateOperationStatus status;
+  final String? rideId;
+  final String? memberId;
+  final bool resultAvailable;
+  final CreatedRide? createdRide;
+}
 
 typedef PlaceSuggestion = ({String placeId, String description});
 
@@ -44,19 +98,46 @@ class AuthenticatedRideApiClient implements RideApiClient {
   final RideApiClient _inner;
   final AuthBootstrap _auth;
   Future<String>? _pendingAuthentication;
+  Future<bool>? _pendingRecovery;
 
   @override
   Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
     final authentication = _pendingAuthentication ??= _auth
         .ensureAuthenticatedUserId();
+
+    late final String authenticatedUserId;
     try {
-      await authentication;
+      authenticatedUserId = await authentication;
     } finally {
       if (identical(_pendingAuthentication, authentication)) {
         _pendingAuthentication = null;
       }
     }
-    return _inner.invoke(body);
+
+    try {
+      return await _inner.invoke(body);
+    } on FunctionException catch (error) {
+      if (error.status != 401) rethrow;
+
+      final recovery = _pendingRecovery ??= _auth
+          .recoverRejectedAnonymousSession(authenticatedUserId);
+
+      late final bool recovered;
+      try {
+        recovered = await recovery;
+      } finally {
+        if (identical(_pendingRecovery, recovery)) {
+          _pendingRecovery = null;
+        }
+      }
+
+      if (!recovered) {
+        rethrow;
+      }
+
+      // Retry exactly once with the replacement anonymous session.
+      return _inner.invoke(body);
+    }
   }
 }
 
@@ -124,6 +205,7 @@ class RideApi implements LiveStateSnapshotPublisher {
   );
 
   Future<CreatedRide> createRide({
+    required String operationId,
     required String displayName,
     String? name,
     required String originPlaceId,
@@ -136,9 +218,11 @@ class RideApi implements LiveStateSnapshotPublisher {
     required double destinationLng,
     String travelMode = 'TWO_WHEELER',
     int behindThresholdM = 800,
+    RouteCandidate? selectedRoute,
   }) async {
     final body = <String, dynamic>{
       'action': 'create',
+      'operationId': operationId,
       'displayName': displayName,
       'name': name,
       'originPlaceId': originPlaceId,
@@ -151,6 +235,7 @@ class RideApi implements LiveStateSnapshotPublisher {
       'destinationLng': destinationLng,
       'travelMode': travelMode,
       'behindThresholdM': behindThresholdM,
+      if (selectedRoute != null) 'selectedRoute': selectedRoute.toJson(),
     };
     final signer = integritySigner;
     final userId = currentUserId?.call();
@@ -159,6 +244,7 @@ class RideApi implements LiveStateSnapshotPublisher {
         operation: 'create',
         userId: userId,
         fields: {
+          'operationId': operationId,
           'displayName': displayName,
           'name': name ?? '',
           'originPlaceId': originPlaceId,
@@ -175,6 +261,10 @@ class RideApi implements LiveStateSnapshotPublisher {
           ),
           'travelMode': travelMode,
           'behindThresholdM': behindThresholdM.toString(),
+          'selectedRouteToken': selectedRoute?.routeToken ?? '',
+          'selectedRoutePolyline': selectedRoute?.encodedPolyline ?? '',
+          'selectedRouteDistanceM': selectedRoute?.distanceM.toString() ?? '',
+          'selectedRouteDurationS': selectedRoute?.durationS.toString() ?? '',
         },
       );
       if (attestation != null) {
@@ -186,7 +276,105 @@ class RideApi implements LiveStateSnapshotPublisher {
     return (
       ride: Ride.fromJson(data['ride'] as Map<String, dynamic>),
       member: RideMember.fromJson(data['member'] as Map<String, dynamic>),
+      activeRoute: data['activeRoute'] == null
+          ? null
+          : CanonicalRoute.fromJson(
+              data['activeRoute'] as Map<String, dynamic>,
+            ),
     );
+  }
+
+  Future<CreateOperationState> recoverCreateOperation(
+    String operationId,
+  ) async {
+    final data = await _invoke({
+      'action': 'create_operation_state',
+      'operationId': operationId,
+    });
+    final status = CreateOperationStatus.values.byName(
+      data['status'] as String,
+    );
+    final resultAvailable = data['resultAvailable'] == true;
+    return CreateOperationState(
+      operationId: data['operationId'] as String,
+      status: status,
+      rideId: data['rideId'] as String?,
+      memberId: data['memberId'] as String?,
+      resultAvailable: resultAvailable,
+      createdRide: resultAvailable
+          ? (
+              ride: Ride.fromJson(data['ride'] as Map<String, dynamic>),
+              member: RideMember.fromJson(
+                data['member'] as Map<String, dynamic>,
+              ),
+              activeRoute: data['activeRoute'] == null
+                  ? null
+                  : CanonicalRoute.fromJson(
+                      data['activeRoute'] as Map<String, dynamic>,
+                    ),
+            )
+          : null,
+    );
+  }
+
+  Future<ClientOperationState> recoverOperation(
+    String operationId,
+    ClientOperationType operationType,
+  ) async {
+    final data = await _invoke({
+      'action': 'operation_state',
+      'operationId': operationId,
+      'operationType': operationType.name,
+    });
+    return ClientOperationState(
+      operationId: data['operationId'] as String,
+      operationType: ClientOperationType.values.byName(
+        data['operationType'] as String,
+      ),
+      status: ClientOperationStatus.values.byName(data['status'] as String),
+      rideId: data['rideId'] as String?,
+      memberId: data['memberId'] as String?,
+      errorCode: data['errorCode'] as String?,
+      resultAvailable: data['resultAvailable'] == true,
+      ride: data['ride'] == null
+          ? null
+          : Ride.fromJson(data['ride'] as Map<String, dynamic>),
+      member: data['member'] == null
+          ? null
+          : RideMember.fromJson(data['member'] as Map<String, dynamic>),
+      activeRoute: data['activeRoute'] == null
+          ? null
+          : CanonicalRoute.fromJson(
+              data['activeRoute'] as Map<String, dynamic>,
+            ),
+    );
+  }
+
+  Future<Ride> updateRideDetails({
+    required String rideId,
+    required String originPlaceId,
+    required String originName,
+    required double originLat,
+    required double originLng,
+    required String destinationPlaceId,
+    required String destinationName,
+    required double destinationLat,
+    required double destinationLng,
+  }) async {
+    final data = await _invoke({
+      'action': 'update_ride_details',
+      'rideId': rideId,
+      'originPlaceId': originPlaceId,
+      'originName': originName,
+      'originLat': originLat,
+      'originLng': originLng,
+      'destinationPlaceId': destinationPlaceId,
+      'destinationName': destinationName,
+      'destinationLat': destinationLat,
+      'destinationLng': destinationLng,
+    });
+
+    return Ride.fromJson(data['ride'] as Map<String, dynamic>);
   }
 
   Future<Ride> previewRide(String code) async {
@@ -202,12 +390,18 @@ class RideApi implements LiveStateSnapshotPublisher {
     });
   }
 
-  Future<RideState> joinRide(String code, String displayName) async {
-    final data = await _invoke({
+  Future<RideState> joinRide(
+    String code,
+    String displayName, {
+    String? operationId,
+  }) async {
+    final body = <String, dynamic>{
       'action': 'join',
       'code': code,
       'displayName': displayName,
-    });
+    };
+    if (operationId != null) body['operationId'] = operationId;
+    final data = await _invoke(body);
     return _stateFromJson(data);
   }
 
@@ -272,6 +466,34 @@ class RideApi implements LiveStateSnapshotPublisher {
         .toList();
   }
 
+  Future<List<RouteCandidate>> previewRouteOptions({
+    required String originPlaceId,
+    required String originName,
+    required double originLat,
+    required double originLng,
+    required String destinationPlaceId,
+    required String destinationName,
+    required double destinationLat,
+    required double destinationLng,
+    required String travelMode,
+  }) async {
+    final data = await _invoke({
+      'action': 'route_preview',
+      'originPlaceId': originPlaceId,
+      'originName': originName,
+      'originLat': originLat,
+      'originLng': originLng,
+      'destinationPlaceId': destinationPlaceId,
+      'destinationName': destinationName,
+      'destinationLat': destinationLat,
+      'destinationLng': destinationLng,
+      'travelMode': travelMode,
+    });
+    return (data['candidates'] as List)
+        .map((e) => RouteCandidate.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
   Future<Ride> setTravelMode(String rideId, String travelMode) async {
     final data = await _invoke({
       'action': 'set_travel_mode',
@@ -293,8 +515,12 @@ class RideApi implements LiveStateSnapshotPublisher {
     return CanonicalRoute.fromJson(data['activeRoute'] as Map<String, dynamic>);
   }
 
-  Future<Ride> startRide(String rideId) async {
-    final data = await _invoke({'action': 'start', 'rideId': rideId});
+  Future<Ride> startRide(String rideId, {String? operationId}) async {
+    final data = await _invoke({
+      'action': 'start',
+      'rideId': rideId,
+      'operationId': ?operationId,
+    });
     return Ride.fromJson(data['ride'] as Map<String, dynamic>);
   }
 
@@ -307,10 +533,12 @@ class RideApi implements LiveStateSnapshotPublisher {
     await _invoke({'action': 'leave', 'rideId': rideId});
   }
 
-  Future<AccountDeletionResult> deleteAccount() async {
+  Future<AccountDeletionResult> deleteAccount({
+    required bool endLedRides,
+  }) async {
     final data = await _invoke({
       'action': 'delete_account',
-      'endLedRides': false,
+      'endLedRides': endLedRides,
     });
     return switch (data['deletion']) {
       'complete' => AccountDeletionResult.complete,
@@ -385,7 +613,7 @@ class RideApi implements LiveStateSnapshotPublisher {
     );
   }
 
-  Future<SosRouteSummary> getSosRouteSummary({
+  Future<SosRouteSummary?> getSosRouteSummary({
     required String rideId,
     required String eventId,
     required double receiverLatitude,
@@ -400,9 +628,10 @@ class RideApi implements LiveStateSnapshotPublisher {
       'receiverLongitude': receiverLongitude,
       'receiverRecordedAt': receiverRecordedAt.toUtc().toIso8601String(),
     });
-    return SosRouteSummary.fromJson(
-      data['routeSummary'] as Map<String, dynamic>,
-    );
+    final summary = data['routeSummary'];
+    return summary == null
+        ? null
+        : SosRouteSummary.fromJson(summary as Map<String, dynamic>);
   }
 
   Future<RideEvent> resolveEvent(String rideId, String eventId) async {

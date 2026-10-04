@@ -51,6 +51,7 @@ class AndroidAutoRideProjection {
   GoogleGroupOverlayController? _overlay;
   List<RiderMarkerState> _desiredMarkers = const [];
   final _projectedMessageIds = <String>{};
+  bool _messageBaselinePending = true;
   final _names = <String, String>{};
   StreamSubscription<RideAlertState>? _statesSubscription;
   bool _attached = false;
@@ -65,6 +66,7 @@ class AndroidAutoRideProjection {
   Future<void> attach() async {
     if (_attached) return;
     _attached = true;
+    _messageBaselinePending = true;
     final generation = ++_attachmentGeneration;
     final overlay = GoogleGroupOverlayController(
       map: markerMap,
@@ -177,6 +179,19 @@ class AndroidAutoRideProjection {
     GoogleGroupOverlayController overlay,
   ) async {
     if (!_isCurrentAttachment(generation, overlay)) return;
+    final messages = state.messages.toList(growable: false)
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final baselineOnly = _messageBaselinePending;
+    _messageBaselinePending = false;
+    final newRemoteMessages = <RideEvent>[];
+    // Claim message IDs before the first await so overlapping state emissions
+    // cannot project the same message or surface an older message last.
+    for (final message in messages) {
+      if (!_projectedMessageIds.add(message.id)) continue;
+      if (message.memberId != coordinator.memberId) {
+        newRemoteMessages.add(message);
+      }
+    }
     for (final alert in state.sos.values) {
       if (alert.resolved) {
         await _sendForAttachment(
@@ -188,8 +203,6 @@ class AndroidAutoRideProjection {
         if (!_isCurrentAttachment(generation, overlay)) return;
       }
     }
-    final messages = state.messages.toList(growable: false)
-      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
     await _sendForAttachment(
       'syncMessages',
       {
@@ -233,23 +246,19 @@ class AndroidAutoRideProjection {
       );
       return;
     }
-    for (final message in state.messages) {
-      if (!_isCurrentAttachment(generation, overlay)) return;
-      if (message.memberId == coordinator.memberId) continue;
-      if (!_projectedMessageIds.add(message.id)) continue;
-      final sent = await _sendForAttachment(
-        'showMessage',
-        {
-          'eventId': message.id,
-          'sender': _names[message.memberId] ?? 'Rider',
-          'text': rideEventDisplayText(message),
-        },
-        generation,
-        overlay,
-      );
-      if (!sent) _projectedMessageIds.remove(message.id);
-      if (!_isCurrentAttachment(generation, overlay)) return;
-    }
+    if (baselineOnly || newRemoteMessages.isEmpty) return;
+    final message = newRemoteMessages.last;
+    final sent = await _sendForAttachment(
+      'showMessage',
+      {
+        'eventId': message.id,
+        'sender': _names[message.memberId] ?? 'Rider',
+        'text': rideEventDisplayText(message),
+      },
+      generation,
+      overlay,
+    );
+    if (!sent) _projectedMessageIds.remove(message.id);
   }
 
   bool _isCurrentAttachment(
@@ -279,6 +288,7 @@ class AndroidAutoRideProjection {
   Map<String, Object?> _encodeSos(SosAlertPresentation alert) => {
     'eventId': alert.eventId,
     'senderName': alert.senderName,
+    'isOwn': alert.isOwn,
     'acknowledged': alert.acknowledged,
     'pendingSync': alert.pendingSync,
     'locationLabel': alert.locationLabel,

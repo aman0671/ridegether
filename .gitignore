@@ -17,6 +17,8 @@
 .secret-audit.py
 /AGENT.md
 ridegether_v2/supabase/.temp/
+/supabase/.temp/
+*.apk
 .netlify/
 ridegether_site/runtime-config.js
 ridegether_site/dist/

@@ -28,9 +28,18 @@ class _FakePlatform implements RideAlertPlatform {
   final played = <String>[];
   final commands = <String>[];
   final pending = <String, PendingSosAcknowledgement>{};
+  ({String rideId, String memberId})? recoveryIdentity;
 
   @override
   Stream<RideAlertAction> get actions => actionController.stream;
+  @override
+  Future<void> prepareRideRecovery({
+    required String rideId,
+    required String memberId,
+  }) async {
+    recoveryIdentity = (rideId: rideId, memberId: memberId);
+  }
+
   @override
   Future<void> startRide({
     required String rideId,
@@ -251,6 +260,18 @@ class _GrantedPermissions implements LocationPermissionAdapter {
       LocationPermissionState.granted;
 }
 
+class _DeniedPermissions implements LocationPermissionAdapter {
+  @override
+  Future<LocationPermissionState> requestForeground() async =>
+      LocationPermissionState.denied;
+  @override
+  Future<LocationPermissionState> backgroundStatus() async =>
+      LocationPermissionState.denied;
+  @override
+  Future<LocationPermissionState> requestBackground() async =>
+      LocationPermissionState.denied;
+}
+
 const _route = CanonicalRoute(
   version: 1,
   routeToken: 'route-token',
@@ -324,6 +345,8 @@ Widget _harness({
   required _FakeChannel channel,
   required _NavService navigation,
   List<RideEvent> events = const [],
+  bool currentIsLeader = false,
+  LocationPermissionAdapter? permissions,
 }) => MaterialApp(
   home: LiveNavigationScreen(
     route: _route,
@@ -333,7 +356,9 @@ Widget _harness({
     alertPlatform: platform,
     channelFactory: ({required rideId, required memberId}) => channel,
     navigationService: navigation,
-    permissionService: LocationPermissionService(_GrantedPermissions()),
+    permissionService: LocationPermissionService(
+      permissions ?? _GrantedPermissions(),
+    ),
     navigationHostBuilder: (_, _) => const SizedBox(),
     locationServiceEnabledCheck: () async => true,
     groupControllerFactory:
@@ -365,6 +390,15 @@ Widget _harness({
           timerFactory: _oneShotTimer,
         ),
     members: [
+      if (currentIsLeader)
+        RideMember(
+          id: 'me',
+          rideId: 'ride-1',
+          userId: 'u-me',
+          displayName: 'Me',
+          role: 'leader',
+          joinedAt: _joinedAt,
+        ),
       RideMember(
         id: 'other',
         rideId: 'ride-1',
@@ -379,6 +413,30 @@ Widget _harness({
 );
 
 void main() {
+  testWidgets('ride recovery identity is saved before location permission', (
+    tester,
+  ) async {
+    final platform = _FakePlatform();
+    await tester.pumpWidget(
+      _harness(
+        client: _Client(),
+        platform: platform,
+        channel: _FakeChannel(),
+        navigation: _NavService(),
+        permissions: _DeniedPermissions(),
+      ),
+    );
+
+    await _pumpUntil(tester, () => platform.recoveryIdentity != null);
+
+    expect(platform.recoveryIdentity, (rideId: 'ride-1', memberId: 'me'));
+    expect(
+      find.text('Location permission is needed for navigation.'),
+      findsOneWidget,
+    );
+    await _finish(tester);
+  });
+
   testWidgets('authoritative widget refresh reaches alerts without Realtime', (
     tester,
   ) async {
@@ -495,12 +553,74 @@ void main() {
 
       expect(find.textContaining('SOS from Aman Kumar'), findsOneWidget);
       expect(platform.activeSosIds, contains('sos-1'));
+      expect(find.byKey(const Key('viewSosRiderButton')), findsOneWidget);
+      expect(find.byKey(const Key('acknowledgeSosButton')), findsOneWidget);
+      expect(find.byKey(const Key('resolveSosButton')), findsNothing);
+      expect(find.text('Needs help'), findsOneWidget);
 
       navigation.gps.add(NavigationGpsHealth.lost);
       navigation.gps.add(NavigationGpsHealth.available);
       await tester.pump();
       expect(platform.activeSosIds, contains('sos-1'));
 
+      await _finish(tester);
+    },
+  );
+
+  testWidgets('SOS sender sees only a clearly labelled resolve action', (
+    tester,
+  ) async {
+    final client = _Client();
+    final platform = _FakePlatform();
+    final channel = _FakeChannel();
+    await tester.pumpWidget(
+      _harness(
+        client: client,
+        platform: platform,
+        channel: channel,
+        navigation: _NavService(),
+        events: [RideEvent.fromJson(_sosJson('own', sender: 'me'))],
+      ),
+    );
+    await tester.pump();
+    channel.emit(RideChannelConnectionState.subscribed);
+    await _pumpUntil(
+      tester,
+      () => find.byKey(const Key('resolveSosButton')).evaluate().isNotEmpty,
+    );
+
+    expect(find.byKey(const Key('viewSosRiderButton')), findsNothing);
+    expect(find.byKey(const Key('acknowledgeSosButton')), findsNothing);
+    expect(find.text('Resolve SOS'), findsOneWidget);
+    await _finish(tester);
+  });
+
+  testWidgets(
+    'ride leader can acknowledge, view, and resolve another rider SOS',
+    (tester) async {
+      final client = _Client();
+      final platform = _FakePlatform();
+      final channel = _FakeChannel();
+      await tester.pumpWidget(
+        _harness(
+          client: client,
+          platform: platform,
+          channel: channel,
+          navigation: _NavService(),
+          currentIsLeader: true,
+          events: [RideEvent.fromJson(_sosJson('sos-1'))],
+        ),
+      );
+      await tester.pump();
+      channel.emit(RideChannelConnectionState.subscribed);
+      await _pumpUntil(
+        tester,
+        () => find.byKey(const Key('resolveSosButton')).evaluate().isNotEmpty,
+      );
+
+      expect(find.byKey(const Key('viewSosRiderButton')), findsOneWidget);
+      expect(find.byKey(const Key('acknowledgeSosButton')), findsOneWidget);
+      expect(find.text('Resolve'), findsOneWidget);
       await _finish(tester);
     },
   );

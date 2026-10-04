@@ -4,6 +4,18 @@ import android.content.pm.ApplicationInfo
 import androidx.car.app.CarAppService
 import androidx.car.app.Session
 import androidx.car.app.validation.HostValidator
+import app.ridegether.ridegether_v2.RideGetherApplication
+
+internal class CarRuntimeColdStart(
+    private val ensureEngine: () -> Unit,
+    private val resolveBridge: () -> CarRuntimeBridge?,
+) {
+    fun start(): CarRuntimeBridge =
+        runCatching {
+            ensureEngine()
+            requireNotNull(resolveBridge())
+        }.getOrElse { CarRuntimeBridge.unavailable() }
+}
 
 /** Discoverable navigation-category car app service; attaches [RideGetherCarSession] to the host. */
 class RideGetherCarAppService : CarAppService() {
@@ -15,7 +27,15 @@ class RideGetherCarAppService : CarAppService() {
                 .build()
     }
 
-    override fun onCreateSession(): Session = RideGetherCarSession()
+    override fun onCreateSession(): Session {
+        val rideGetherApplication = application as RideGetherApplication
+        val bridge =
+            CarRuntimeColdStart(
+                ensureEngine = { rideGetherApplication.flutterEngineOwner.getOrCreate() },
+                resolveBridge = CarRuntimeBridge::current,
+            ).start()
+        return RideGetherCarSession(bridge)
+    }
 
     companion object {
         /**

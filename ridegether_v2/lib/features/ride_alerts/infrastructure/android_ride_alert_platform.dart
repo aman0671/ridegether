@@ -46,6 +46,15 @@ class AndroidRideAlertPlatform implements RideAlertPlatform {
   }
 
   @override
+  Future<void> prepareRideRecovery({
+    required String rideId,
+    required String memberId,
+  }) => _channel.invokeMethod<void>('prepareRideRecovery', {
+    'rideId': rideId,
+    'memberId': memberId,
+  });
+
+  @override
   Future<void> startRide({required String rideId, required String memberId}) =>
       _channel.invokeMethod<void>('startRide', {
         'rideId': rideId,
@@ -127,6 +136,7 @@ class AndroidRideAlertPlatform implements RideAlertPlatform {
   Map<String, dynamic> _encodeAlert(SosAlertPresentation alert) => {
     'eventId': alert.eventId,
     'senderName': alert.senderName,
+    'isOwn': alert.isOwn,
     'acknowledged': alert.acknowledged,
     'pendingSync': alert.pendingSync,
     'locationLabel': alert.locationLabel,

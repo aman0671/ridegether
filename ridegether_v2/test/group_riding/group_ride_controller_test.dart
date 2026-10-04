@@ -191,6 +191,38 @@ void main() {
     expect(timers.timer.isActive, isFalse);
   });
 
+  test('timer ticks do not emit unchanged marker lists', () async {
+    var now = baseTime;
+    final timers = _FakeTimers();
+    final controller = GroupRideController(
+      myMemberId: 'me',
+      members: [member('me', 'Me'), member('other', 'Q')],
+      snapshots: [
+        RideLocationSnapshot(
+          rideId: 'ride-1',
+          memberId: 'other',
+          latitude: 12,
+          longitude: 77,
+          recordedAt: baseTime,
+        ),
+      ],
+      now: () => now,
+      timerFactory: timers.create,
+    );
+    final emitted = <List<RiderMarkerState>>[];
+    final subscription = controller.markers.listen(emitted.add);
+    await Future<void>.delayed(Duration.zero);
+    expect(emitted, hasLength(1));
+
+    now = now.add(const Duration(seconds: 1));
+    timers.fire();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(emitted, hasLength(1));
+    await subscription.cancel();
+    await controller.dispose();
+  });
+
   test('reports channel status and closes marker output on disposal', () async {
     final channelStates = StreamController<RideChannelConnectionState>();
     final controller = GroupRideController(

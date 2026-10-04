@@ -8,7 +8,10 @@ import '../domain/account_state.dart';
 class AccountController extends ChangeNotifier {
   AccountController({required this._repository, required this._hasActiveRide})
     : _state = _repository.current {
-    _authSubscription = _repository.changes.listen(_handleAuthStateChange);
+    _authSubscription = _repository.changes.listen(
+      _handleAuthStateChange,
+      onError: _handleAuthStateError,
+    );
   }
 
   final AccountRepository _repository;
@@ -17,6 +20,170 @@ class AccountController extends ChangeNotifier {
   AccountState _state;
 
   AccountState get state => _state;
+
+  void _handleAuthStateError(Object _, StackTrace _) {
+    // A refresh failure must not discard the last authenticated identity.
+  }
+
+  Future<void> continueWithGoogle({required String redirectTo}) async {
+    if (_hasActiveRide()) {
+      _setError('identity_in_use_active_ride');
+      return;
+    }
+
+    _setBusy();
+    try {
+      await _repository.continueWithGoogle(redirectTo: redirectTo);
+      _finishOperation();
+    } on AccountLinkException catch (error) {
+      _setError(error.code);
+    } on Object {
+      _setError('google_auth_failed');
+    }
+  }
+
+  Future<void> signUpWithEmail({
+    required String email,
+    required String password,
+    required String confirmPassword,
+    required String redirectTo,
+  }) async {
+    final normalized = email.trim();
+
+    if (!_isValidEmail(normalized)) {
+      _setError('invalid_email');
+      return;
+    }
+
+    if (password.isEmpty) {
+      _setError('password_required');
+      return;
+    }
+
+    if (password != confirmPassword) {
+      _setError('password_mismatch');
+      return;
+    }
+
+    if (_hasActiveRide()) {
+      _setError('identity_in_use_active_ride');
+      return;
+    }
+
+    _setBusy();
+    try {
+      await _repository.signUpWithEmail(
+        email: normalized,
+        password: password,
+        redirectTo: redirectTo,
+      );
+      _finishOperation();
+    } on AccountLinkException catch (error) {
+      _setError(error.code);
+    } on Object {
+      _setError('signup_failed');
+    }
+  }
+
+  Future<void> signInWithEmailPassword({
+    required String email,
+    required String password,
+  }) async {
+    final normalized = email.trim();
+
+    if (!_isValidEmail(normalized)) {
+      _setError('invalid_email');
+      return;
+    }
+
+    if (password.isEmpty) {
+      _setError('password_required');
+      return;
+    }
+
+    if (_hasActiveRide()) {
+      _setError('identity_in_use_active_ride');
+      return;
+    }
+
+    _setBusy();
+    try {
+      await _repository.signInWithEmailPassword(
+        email: normalized,
+        password: password,
+      );
+      _finishOperation();
+    } on AccountLinkException catch (error) {
+      _setError(error.code);
+    } on Object {
+      _setError('signin_failed');
+    }
+  }
+
+  Future<void> sendPasswordReset({
+    required String email,
+    required String redirectTo,
+  }) async {
+    final normalized = email.trim();
+
+    if (!_isValidEmail(normalized)) {
+      _setError('invalid_email');
+      return;
+    }
+
+    _setBusy();
+    try {
+      await _repository.sendPasswordReset(
+        email: normalized,
+        redirectTo: redirectTo,
+      );
+      _finishOperation();
+    } on AccountLinkException catch (error) {
+      _setError(error.code);
+    } on Object {
+      _setError('password_reset_failed');
+    }
+  }
+
+  Future<void> updatePassword({
+    required String password,
+    required String confirmPassword,
+  }) async {
+    if (password.isEmpty) {
+      _setError('password_required');
+      return;
+    }
+
+    if (password != confirmPassword) {
+      _setError('password_mismatch');
+      return;
+    }
+
+    _setBusy();
+    try {
+      await _repository.updatePassword(password: password);
+      _finishOperation();
+    } on AccountLinkException catch (error) {
+      _setError(error.code);
+    } on Object {
+      _setError('password_update_failed');
+    }
+  }
+
+  Future<void> signOut() async {
+    if (_hasActiveRide()) {
+      _setError('identity_in_use_active_ride');
+      return;
+    }
+
+    _setBusy();
+    try {
+      await _repository.signOutLocal();
+      _handleAuthStateChange(const AccountState.initial());
+    } on Object {
+      _setError('sign_out_failed');
+    }
+  }
 
   Future<void> linkGoogle({required String redirectTo}) async {
     _setBusy();
@@ -87,32 +254,6 @@ class AccountController extends ChangeNotifier {
     );
   }
 
-  Future<void> signInWithPassword({
-    required String email,
-    required String password,
-  }) async {
-    final normalized = email.trim();
-    if (!_isValidEmail(normalized) || password.isEmpty) {
-      _setError('invalid_credentials');
-      return;
-    }
-    if (_hasActiveRide()) {
-      _setError('identity_in_use_active_ride');
-      return;
-    }
-
-    _setBusy();
-    try {
-      await _repository.signInWithPassword(
-        email: normalized,
-        password: password,
-      );
-      _finishOperation();
-    } on Object {
-      _setError('sign_in_failed');
-    }
-  }
-
   Future<void> signOutAfterDeletion() async {
     _setBusy();
     try {
@@ -127,6 +268,12 @@ class AccountController extends ChangeNotifier {
     required String? userId,
     required bool isAnonymous,
   }) async {
+    final current = _repository.current;
+    if (current.currentUserId == userId && current.isAnonymous == isAnonymous) {
+      _handleAuthStateChange(current);
+      return;
+    }
+
     _handleAuthStateChange(
       AccountState(currentUserId: userId, isAnonymous: isAnonymous),
     );
@@ -154,6 +301,10 @@ class AccountController extends ChangeNotifier {
     _state = AccountState(
       currentUserId: next.currentUserId,
       isAnonymous: next.isAnonymous,
+      displayName: next.displayName,
+      email: next.email,
+      avatarUrl: next.avatarUrl,
+      authProvider: next.authProvider,
       errorCode: null,
     );
     notifyListeners();
@@ -165,18 +316,17 @@ class AccountController extends ChangeNotifier {
   }
 
   void _finishOperation() {
-    final current = _repository.current;
-    _state = AccountState(
-      currentUserId: current.currentUserId,
-      isAnonymous: current.isAnonymous,
-    );
-    notifyListeners();
+    _handleAuthStateChange(_repository.current);
   }
 
   void _setError(String code) {
     _state = AccountState(
       currentUserId: _state.currentUserId,
       isAnonymous: _state.isAnonymous,
+      displayName: _state.displayName,
+      email: _state.email,
+      avatarUrl: _state.avatarUrl,
+      authProvider: _state.authProvider,
       errorCode: code,
     );
     notifyListeners();

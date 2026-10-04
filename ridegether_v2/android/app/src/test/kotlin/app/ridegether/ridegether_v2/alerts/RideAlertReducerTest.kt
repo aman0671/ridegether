@@ -39,6 +39,21 @@ class RideAlertReducerTest {
         assertEquals(state, RideAlertReducer.present(state, "own", false, false))
     }
 
+    @Test fun `stale presentation cannot restart a durably acknowledged SOS`() {
+        val active = RideAlertReducer.present(emptySet(), "a", true, false)
+
+        val reconciled =
+            RideAlertReducer.present(
+                active = active,
+                eventId = "a",
+                activate = true,
+                acknowledged = false,
+                locallyAcknowledged = true,
+            )
+
+        assertEquals(emptySet<String>(), reconciled)
+    }
+
     @Test
     fun `alarm remains active until every SOS is acknowledged`() {
         val state = RideAlertReducer.reduce(emptySet(), RideAlertCommand.Activate("a"))

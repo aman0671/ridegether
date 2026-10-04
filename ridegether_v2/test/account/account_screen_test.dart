@@ -80,24 +80,85 @@ class FakeRideApiClient implements RideApiClient {
 }
 
 class FakeAccountRepository implements AccountRepository {
-  FakeAccountRepository({AccountState? initialState})
-    : _current = initialState ?? const AccountState(currentUserId: 'user-1');
+  FakeAccountRepository({
+    bool isAnonymous = true,
+    String? displayName,
+    String? email,
+    String? avatarUrl,
+    String? authProvider,
+  }) : _current = AccountState(
+         currentUserId: 'user-1',
+         isAnonymous: isAnonymous,
+         displayName: displayName,
+         email: email,
+         avatarUrl: avatarUrl,
+         authProvider: authProvider,
+       );
 
   AccountState _current;
   final StreamController<AccountState> _changes =
       StreamController<AccountState>.broadcast(sync: true);
   int googleCalls = 0;
   int emailCalls = 0;
+  int signUpCalls = 0;
+  int signInCalls = 0;
+  int passwordResetCalls = 0;
+  int updatePasswordCalls = 0;
   int signOutCalls = 0;
-  int passwordCalls = 0;
   String? capturedEmail;
   String? capturedPassword;
+  AccountLinkException? passwordUpdateFailure;
 
   @override
   AccountState get current => _current;
 
   @override
   Stream<AccountState> get changes => _changes.stream;
+
+  @override
+  Future<void> continueWithGoogle({required String redirectTo}) async {
+    googleCalls++;
+  }
+
+  @override
+  Future<void> signUpWithEmail({
+    required String email,
+    required String password,
+    required String redirectTo,
+  }) async {
+    emailCalls++;
+    signUpCalls++;
+    capturedEmail = email;
+    capturedPassword = password;
+  }
+
+  @override
+  Future<void> signInWithEmailPassword({
+    required String email,
+    required String password,
+  }) async {
+    emailCalls++;
+    signInCalls++;
+    capturedEmail = email;
+    capturedPassword = password;
+  }
+
+  @override
+  Future<void> sendPasswordReset({
+    required String email,
+    required String redirectTo,
+  }) async {
+    passwordResetCalls++;
+    capturedEmail = email;
+  }
+
+  @override
+  Future<void> updatePassword({required String password}) async {
+    updatePasswordCalls++;
+    capturedPassword = password;
+    final failure = passwordUpdateFailure;
+    if (failure != null) throw failure;
+  }
 
   @override
   Future<void> linkGoogle({required String redirectTo}) async {
@@ -127,21 +188,6 @@ class FakeAccountRepository implements AccountRepository {
     required String email,
     required String redirectTo,
   }) async {}
-
-  @override
-  Future<void> signInWithPassword({
-    required String email,
-    required String password,
-  }) async {
-    passwordCalls++;
-    capturedEmail = email;
-    capturedPassword = password;
-    _current = const AccountState(
-      currentUserId: 'reviewer-42',
-      isAnonymous: false,
-    );
-    _changes.add(_current);
-  }
 
   @override
   Future<void> signOutLocal() async {
@@ -185,7 +231,12 @@ Future<_Harness> _pumpAccount(
   Future<bool> Function(Uri uri, LaunchMode mode)? launchExternal,
   Future<void> Function()? onDeletionComplete,
   VoidCallback? onReturnHome,
-  AccountState? initialAccountState,
+  bool initiallySignedIn = false,
+  bool initialRecovery = false,
+  String? displayName,
+  String? email,
+  String? avatarUrl,
+  String? authProvider,
 }) async {
   final client = FakeRideApiClient(
     rideStatus: rideStatus ?? 'active',
@@ -199,7 +250,11 @@ Future<_Harness> _pumpAccount(
     await sessionController.join('ABCD-1234', 'Rider');
   }
   final accountRepository = FakeAccountRepository(
-    initialState: initialAccountState,
+    isAnonymous: !initiallySignedIn,
+    displayName: displayName,
+    email: email,
+    avatarUrl: avatarUrl,
+    authProvider: authProvider,
   );
   final accountController = AccountController(
     repository: accountRepository,
@@ -223,6 +278,7 @@ Future<_Harness> _pumpAccount(
         launchExternal: launchExternal,
         onDeletionComplete: onDeletionComplete ?? () async {},
         onReturnHome: onReturnHome ?? () {},
+        initialRecovery: initialRecovery,
       ),
     ),
   );
@@ -230,96 +286,215 @@ Future<_Harness> _pumpAccount(
   return harness;
 }
 
-const _linkedAccountState = AccountState(
-  currentUserId: 'user-1',
-  isAnonymous: false,
-);
+Future<void> _scrollTo(WidgetTester tester, Finder finder) async {
+  await tester.scrollUntilVisible(
+    finder,
+    300,
+    scrollable: find.byType(Scrollable).first,
+  );
+  await tester.pumpAndSettle();
+}
 
 void main() {
   testWidgets(
-    'guest account screen has linking and policy, but no deletion controls',
+    'guest account screen has linking, policy, and deletion actions',
     (tester) async {
       final harness = await _pumpAccount(tester);
 
+      expect(find.text('Sign up'), findsOneWidget);
+      expect(find.text('Sign in'), findsOneWidget);
       expect(find.text('Continue with Google'), findsOneWidget);
-      expect(find.text('Use email'), findsOneWidget);
-      expect(find.text('Privacy Policy'), findsOneWidget);
-      expect(find.text('Account deletion help'), findsNothing);
-      expect(find.text('Delete account'), findsNothing);
+      expect(find.byKey(const Key('accountEmailField')), findsOneWidget);
+      expect(find.byKey(const Key('accountPasswordField')), findsOneWidget);
+      expect(
+        find.byKey(const Key('accountConfirmPasswordField')),
+        findsOneWidget,
+      );
+      expect(find.text('Create account'), findsOneWidget);
 
-      await tester.tap(find.text('Use email'));
-      await tester.pump();
       await tester.enterText(
         find.byKey(const Key('accountEmailField')),
         'rider@example.com',
       );
-      await tester.tap(find.text('Send link'));
+      await tester.enterText(
+        find.byKey(const Key('accountPasswordField')),
+        'Password123!',
+      );
+      await tester.enterText(
+        find.byKey(const Key('accountConfirmPasswordField')),
+        'Password123!',
+      );
+      await tester.tap(find.text('Create account'));
       await tester.pumpAndSettle();
+
       expect(harness.accountRepository.emailCalls, 1);
+
+      await _scrollTo(tester, find.text('Privacy Policy'));
+      expect(find.text('Privacy Policy'), findsOneWidget);
       expect(find.text('Account deletion help'), findsOneWidget);
+
+      await _scrollTo(tester, find.byKey(const Key('deleteAccountButton')));
       expect(find.text('Delete account'), findsOneWidget);
     },
   );
 
-  testWidgets('guest can sign in with reusable email and password', (
-    tester,
-  ) async {
+  testWidgets('sign in mode uses email and password', (tester) async {
     final harness = await _pumpAccount(tester);
 
-    await tester.tap(find.text('Sign in with password'));
-    await tester.pump();
-
-    final passwordField = tester.widget<TextField>(
-      find.byKey(const Key('accountPasswordField')),
-    );
-    expect(passwordField.obscureText, isTrue);
-    expect(passwordField.autofillHints, contains(AutofillHints.password));
-
-    await tester.enterText(
-      find.byKey(const Key('accountPasswordEmailField')),
-      'reviewer@example.com',
-    );
-    await tester.enterText(
-      find.byKey(const Key('accountPasswordField')),
-      'review-password',
-    );
-    await tester.tap(find.byKey(const Key('accountPasswordSignInButton')));
+    await tester.tap(find.text('Sign in'));
     await tester.pumpAndSettle();
 
-    expect(harness.accountRepository.passwordCalls, 1);
-    expect(harness.accountRepository.capturedEmail, 'reviewer@example.com');
-    expect(harness.accountRepository.capturedPassword, 'review-password');
-    expect(find.text('Account linked'), findsOneWidget);
-  });
+    expect(find.byKey(const Key('accountConfirmPasswordField')), findsNothing);
+    expect(find.byKey(const Key('forgotPasswordButton')), findsOneWidget);
 
-  testWidgets('linked account sees deletion help and delete account controls', (
-    tester,
-  ) async {
-    await _pumpAccount(
-      tester,
-      rideStatus: null,
-      initialAccountState: _linkedAccountState,
+    await tester.enterText(
+      find.byKey(const Key('accountEmailField')),
+      'rider@example.com',
+    );
+    await tester.enterText(
+      find.byKey(const Key('accountPasswordField')),
+      'Password123!',
     );
 
-    expect(find.text('Privacy Policy'), findsOneWidget);
-    expect(find.text('Account deletion help'), findsOneWidget);
-    expect(find.text('Delete account'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('emailAuthSubmitButton')));
+    await tester.tap(find.byKey(const Key('emailAuthSubmitButton')));
+    await tester.pumpAndSettle();
+
+    expect(harness.accountRepository.signInCalls, 1);
+    expect(harness.accountRepository.capturedEmail, 'rider@example.com');
+    expect(harness.accountRepository.capturedPassword, 'Password123!');
   });
 
+  testWidgets('forgot password sends reset email', (tester) async {
+    final harness = await _pumpAccount(tester);
+
+    await tester.tap(find.text('Sign in'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('accountEmailField')),
+      'rider@example.com',
+    );
+
+    await tester.ensureVisible(find.byKey(const Key('forgotPasswordButton')));
+    await tester.tap(find.byKey(const Key('forgotPasswordButton')));
+    await tester.pumpAndSettle();
+
+    expect(harness.accountRepository.passwordResetCalls, 1);
+    expect(harness.accountRepository.capturedEmail, 'rider@example.com');
+    expect(find.byKey(const Key('passwordResetSentMessage')), findsOneWidget);
+  });
+
+  testWidgets('password recovery updates password and continues', (
+    tester,
+  ) async {
+    var returnedHome = 0;
+    final harness = await _pumpAccount(
+      tester,
+      initiallySignedIn: true,
+      initialRecovery: true,
+      onReturnHome: () => returnedHome++,
+    );
+
+    expect(find.text('Reset password'), findsOneWidget);
+    expect(find.byKey(const Key('recoveryPasswordField')), findsOneWidget);
+    expect(
+      find.byKey(const Key('recoveryConfirmPasswordField')),
+      findsOneWidget,
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('recoveryPasswordField')),
+      'NewPassword123!',
+    );
+    await tester.enterText(
+      find.byKey(const Key('recoveryConfirmPasswordField')),
+      'NewPassword123!',
+    );
+
+    await tester.tap(find.byKey(const Key('updatePasswordButton')));
+    await tester.pumpAndSettle();
+
+    expect(harness.accountRepository.updatePasswordCalls, 1);
+    expect(harness.accountRepository.capturedPassword, 'NewPassword123!');
+    expect(find.byKey(const Key('passwordUpdatedMessage')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('passwordRecoveryContinueButton')));
+    await tester.pumpAndSettle();
+
+    expect(returnedHome, 1);
+  });
+
+  testWidgets('password recovery shows same-password error', (tester) async {
+    final harness = await _pumpAccount(
+      tester,
+      initiallySignedIn: true,
+      initialRecovery: true,
+    );
+
+    harness.accountRepository.passwordUpdateFailure =
+        const AccountLinkException('same_password');
+
+    await tester.enterText(
+      find.byKey(const Key('recoveryPasswordField')),
+      'Password123!',
+    );
+    await tester.enterText(
+      find.byKey(const Key('recoveryConfirmPasswordField')),
+      'Password123!',
+    );
+
+    await tester.tap(find.byKey(const Key('updatePasswordButton')));
+    await tester.pumpAndSettle();
+
+    expect(harness.accountRepository.updatePasswordCalls, 1);
+    expect(
+      find.text('New password must be different from your current password.'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('passwordUpdatedMessage')), findsNothing);
+  });
+  testWidgets('signed-in account shows personal profile and can sign out', (
+    tester,
+  ) async {
+    var returnedHome = 0;
+    final harness = await _pumpAccount(
+      tester,
+      initiallySignedIn: true,
+      displayName: 'Ayushman Priyadarshi',
+      email: 'ayushman@example.com',
+      authProvider: 'google',
+      onReturnHome: () => returnedHome++,
+    );
+
+    expect(find.byKey(const Key('accountProfileCard')), findsOneWidget);
+    expect(find.byKey(const Key('accountProfileAvatar')), findsOneWidget);
+    expect(find.text('AP'), findsOneWidget);
+    expect(find.text('Ayushman Priyadarshi'), findsOneWidget);
+    expect(find.text('ayushman@example.com'), findsOneWidget);
+    expect(find.text('Google account'), findsOneWidget);
+    expect(find.byKey(const Key('signOutButton')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('signOutButton')));
+    await tester.pumpAndSettle();
+
+    expect(harness.accountRepository.signOutCalls, 1);
+    expect(harness.accountController.state.isAnonymous, isTrue);
+    expect(returnedHome, 1);
+  });
   testWidgets('policy URLs launch externally and remain visible on failure', (
     tester,
   ) async {
     final launched = <(Uri, LaunchMode)>[];
     await _pumpAccount(
       tester,
-      rideStatus: null,
-      initialAccountState: _linkedAccountState,
       launchExternal: (uri, mode) async {
         launched.add((uri, mode));
         return false;
       },
     );
 
+    await _scrollTo(tester, find.text('Privacy Policy'));
     await tester.tap(find.text('Privacy Policy'));
     await tester.pumpAndSettle();
     expect(launched.single, (
@@ -339,22 +514,16 @@ void main() {
     expect(find.text(_deletionUrl), findsOneWidget);
   });
 
-  testWidgets('linked active leader is told to end the ride before deleting', (
+  testWidgets('active leader must explicitly end ride and delete account', (
     tester,
   ) async {
-    final harness = await _pumpAccount(
-      tester,
-      rideStatus: 'active',
-      initialAccountState: _linkedAccountState,
-    );
+    final harness = await _pumpAccount(tester, rideStatus: 'active');
 
+    await _scrollTo(tester, find.text('Delete account'));
     await tester.tap(find.text('Delete account'));
     await tester.pumpAndSettle();
 
-    expect(
-      find.text('End the ride before deleting your account'),
-      findsOneWidget,
-    );
+    expect(find.text('End ride and delete account'), findsOneWidget);
     expect(
       find.descendant(
         of: find.byType(AlertDialog),
@@ -362,17 +531,26 @@ void main() {
       ),
       findsNothing,
     );
-    expect(find.text('End ride and delete account'), findsNothing);
-
-    await tester.tap(find.text('OK'));
+    await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(
       harness.client.calls.where((body) => body['action'] == 'delete_account'),
       isEmpty,
     );
+
+    await _scrollTo(tester, find.text('Delete account'));
+    await tester.tap(find.text('Delete account'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('End ride and delete account'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(harness.client.calls.last, {
+      'action': 'delete_account',
+      'endLedRides': true,
+    });
   });
 
-  testWidgets('linked active non-leader confirms deletion sending false', (
+  testWidgets('active rider is told they will leave and lose account data', (
     tester,
   ) async {
     final harness = await _pumpAccount(
@@ -380,9 +558,9 @@ void main() {
       rideStatus: 'active',
       myMemberId: 'member-2',
       members: const [_leader, _rider],
-      initialAccountState: _linkedAccountState,
     );
 
+    await _scrollTo(tester, find.byKey(const Key('deleteAccountButton')));
     await tester.tap(find.byKey(const Key('deleteAccountButton')));
     await tester.pumpAndSettle();
 
@@ -412,7 +590,6 @@ void main() {
     final harness = await _pumpAccount(
       tester,
       rideStatus: null,
-      initialAccountState: _linkedAccountState,
       deletionResponses: [
         {'deletion': 'pending'},
         {'deletion': 'complete'},
@@ -423,6 +600,7 @@ void main() {
       onReturnHome: () => returnedHome++,
     );
 
+    await _scrollTo(tester, find.text('Delete account'));
     await tester.tap(find.text('Delete account'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
@@ -435,7 +613,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Deletion is still processing'), findsOneWidget);
+
+    await _scrollTo(tester, find.text('Retry deletion'));
     expect(find.text('Retry deletion'), findsOneWidget);
+
     expect(harness.accountRepository.signOutCalls, 0);
     expect(cacheClears, 0);
     expect(returnedHome, 0);
@@ -452,6 +633,41 @@ void main() {
     expect(returnedHome, 1);
   });
 
+  testWidgets('recovery route opens password reset form', (tester) async {
+    final client = FakeRideApiClient();
+    final rideApi = RideApi(client);
+    final accountRepository = FakeAccountRepository();
+    final accountController = AccountController(
+      repository: accountRepository,
+      hasActiveRide: () => false,
+    );
+    final router = AppRouter(rideApi, accountController: accountController);
+
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox());
+      await router.dispose();
+      accountController.dispose();
+      await accountRepository.close();
+    });
+
+    await tester.pumpWidget(RideGetherApp(router: router.router));
+    await tester.pumpAndSettle();
+
+    router.router.go('/account?mode=recovery');
+    await tester.pumpAndSettle();
+
+    expect(
+      router.router.routeInformationProvider.value.uri.toString(),
+      '/account?mode=recovery',
+    );
+    expect(find.text('Reset password'), findsOneWidget);
+    expect(find.byKey(const Key('recoveryPasswordField')), findsOneWidget);
+    expect(
+      find.byKey(const Key('recoveryConfirmPasswordField')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('updatePasswordButton')), findsOneWidget);
+  });
   testWidgets('Account is reachable from Home through the named route', (
     tester,
   ) async {
@@ -476,7 +692,12 @@ void main() {
     await tester.tap(find.byKey(const Key('homeAccountButton')));
     await tester.pumpAndSettle();
 
-    expect(router.router.routeInformationProvider.value.uri.path, '/account');
     expect(find.text('Account'), findsOneWidget);
+    expect(find.byKey(const Key('accountBackButton')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('accountBackButton')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('RideGether'), findsOneWidget);
   });
 }

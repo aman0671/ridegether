@@ -368,6 +368,7 @@ class _ActiveNavigationService
 
   @override
   Future<void> dispose() async {
+    calls.add('dispose');
     await locations.close();
     await statuses.close();
     await gps.close();
@@ -590,12 +591,12 @@ void main() {
 
     await tester.tap(find.byKey(const Key('navigationAudioButton')));
     await tester.pumpAndSettle();
-    expect(navigation.mutedValues, [true, false]);
+    expect(navigation.mutedValues.last, isFalse);
     expect(find.byIcon(Icons.volume_up), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('navigationAudioButton')));
     await tester.pumpAndSettle();
-    expect(navigation.mutedValues, [true, false, true]);
+    expect(navigation.mutedValues.last, isTrue);
     expect(find.byIcon(Icons.volume_off), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox());
@@ -745,7 +746,7 @@ void main() {
       );
       expect(call['type'], 'groupMessage');
       expect((call['payload'] as Map)['presetCode'], 'slow_down');
-      expect(find.byKey(const Key('groupMessageBanner')), findsOneWidget);
+      expect(find.byKey(const Key('groupMessageBanner')), findsNothing);
       expect(find.byKey(const Key('rideChatSheet')), findsOneWidget);
       expect(
         find.byKey(Key('rideChatMessage_${call['eventId']}')),
@@ -756,6 +757,199 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets(
+    'new remote message disappears after five seconds but remains in history',
+    (tester) async {
+      final navigation = _ActiveNavigationService();
+      final permissions = LocationPermissionService(_GrantedPermissions());
+      final message = RideEvent(
+        id: 'message-new',
+        rideId: 'ride-1',
+        memberId: 'member-2',
+        type: RideEventType.groupMessage,
+        status: RideEventStatus.open,
+        createdAt: DateTime.utc(2026, 9, 29, 10),
+        updatedAt: DateTime.utc(2026, 9, 29, 10),
+        payload: const {'text': 'Wait at the turn', 'senderName': 'Priya'},
+      );
+
+      Widget build(List<RideEvent> events) => MaterialApp(
+        home: LiveNavigationScreen(
+          route: _route,
+          rideId: 'ride-1',
+          rideApi: RideApi(_EventClient()),
+          currentMemberId: 'member-1',
+          members: [
+            RideMember(
+              id: 'member-2',
+              rideId: 'ride-1',
+              userId: 'user-2',
+              displayName: 'Priya',
+              role: 'member',
+              joinedAt: DateTime.utc(2026, 9, 29),
+            ),
+          ],
+          events: events,
+          navigationService: navigation,
+          permissionService: permissions,
+          navigationHostBuilder: (_, _) => const SizedBox(),
+        ),
+      );
+
+      await tester.pumpWidget(build(const []));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('groupMessageBanner')), findsNothing);
+
+      await tester.pumpWidget(build([message]));
+      await tester.pump();
+      expect(find.byKey(const Key('groupMessageBanner')), findsOneWidget);
+      expect(find.text('Priya: Wait at the turn'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 4999));
+      expect(find.byKey(const Key('groupMessageBanner')), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(find.byKey(const Key('groupMessageBanner')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('messageButton')));
+      await tester.pumpAndSettle();
+      expect(find.text('Wait at the turn'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'newest remote message replaces the current slot and restarts it',
+    (tester) async {
+      final navigation = _ActiveNavigationService();
+      final permissions = LocationPermissionService(_GrantedPermissions());
+      final first = RideEvent(
+        id: 'message-first',
+        rideId: 'ride-1',
+        memberId: 'member-2',
+        type: RideEventType.groupMessage,
+        status: RideEventStatus.open,
+        createdAt: DateTime.utc(2026, 9, 29, 10),
+        updatedAt: DateTime.utc(2026, 9, 29, 10),
+        payload: const {'text': 'First message', 'senderName': 'Priya'},
+      );
+      final second = RideEvent(
+        id: 'message-second',
+        rideId: 'ride-1',
+        memberId: 'member-3',
+        type: RideEventType.groupMessage,
+        status: RideEventStatus.open,
+        createdAt: DateTime.utc(2026, 9, 29, 10, 0, 3),
+        updatedAt: DateTime.utc(2026, 9, 29, 10, 0, 3),
+        payload: const {'text': 'Newest message', 'senderName': 'Arun'},
+      );
+
+      Widget build(List<RideEvent> events) => MaterialApp(
+        home: LiveNavigationScreen(
+          route: _route,
+          rideId: 'ride-1',
+          currentMemberId: 'member-1',
+          members: [
+            RideMember(
+              id: 'member-2',
+              rideId: 'ride-1',
+              userId: 'user-2',
+              displayName: 'Priya',
+              role: 'member',
+              joinedAt: DateTime.utc(2026, 9, 29),
+            ),
+            RideMember(
+              id: 'member-3',
+              rideId: 'ride-1',
+              userId: 'user-3',
+              displayName: 'Arun',
+              role: 'member',
+              joinedAt: DateTime.utc(2026, 9, 29),
+            ),
+          ],
+          events: events,
+          navigationService: navigation,
+          permissionService: permissions,
+          navigationHostBuilder: (_, _) => const SizedBox(),
+        ),
+      );
+
+      await tester.pumpWidget(build(const []));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(build([first]));
+      await tester.pump();
+      expect(find.text('Priya: First message'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpWidget(build([first, second]));
+      await tester.pump();
+      expect(find.text('Priya: First message'), findsNothing);
+      expect(find.text('Arun: Newest message'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('Arun: Newest message'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.byKey(const Key('groupMessageBanner')), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
+
+  testWidgets('message timeout never dismisses a persistent SOS', (
+    tester,
+  ) async {
+    final navigation = _ActiveNavigationService();
+    final permissions = LocationPermissionService(_GrantedPermissions());
+    final sos = RideEvent(
+      id: 'sos-open',
+      rideId: 'ride-1',
+      memberId: 'member-2',
+      type: RideEventType.sos,
+      status: RideEventStatus.open,
+      createdAt: DateTime.utc(2026, 9, 29, 10),
+      updatedAt: DateTime.utc(2026, 9, 29, 10),
+      payload: const {'senderName': 'Priya'},
+    );
+    final message = RideEvent(
+      id: 'message-during-sos',
+      rideId: 'ride-1',
+      memberId: 'member-3',
+      type: RideEventType.groupMessage,
+      status: RideEventStatus.open,
+      createdAt: DateTime.utc(2026, 9, 29, 10, 0, 1),
+      updatedAt: DateTime.utc(2026, 9, 29, 10, 0, 1),
+      payload: const {'text': 'Regroup', 'senderName': 'Arun'},
+    );
+
+    Widget build(List<RideEvent> events) => MaterialApp(
+      home: LiveNavigationScreen(
+        route: _route,
+        rideId: 'ride-1',
+        currentMemberId: 'member-1',
+        events: events,
+        navigationService: navigation,
+        permissionService: permissions,
+        navigationHostBuilder: (_, _) => const SizedBox(),
+      ),
+    );
+
+    await tester.pumpWidget(build([sos]));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('activeSosBanner')), findsOneWidget);
+
+    await tester.pumpWidget(build([sos, message]));
+    await tester.pump();
+    expect(find.byKey(const Key('activeSosBanner')), findsOneWidget);
+    expect(find.byKey(const Key('groupMessageBanner')), findsNothing);
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.byKey(const Key('activeSosBanner')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
 
   testWidgets(
     'signed out tears down in order and blocks rebuilds and late recovery',

@@ -41,6 +41,7 @@ class GroupRideController {
   StreamSubscription<LiveRiderState>? _remoteSubscription;
   StreamSubscription<RideChannelConnectionState>? _connectionSubscription;
   Timer? _refreshTimer;
+  List<RiderMarkerState>? _lastMarkers;
   bool _disposed = false;
 
   Stream<List<RiderMarkerState>> get markers => _markers.stream;
@@ -109,7 +110,25 @@ class GroupRideController {
               freshness: freshness[member.id] ?? RiderFreshness.stale,
             ),
     ];
+    if (!_markers.hasListener) {
+      _lastMarkers = null;
+      return;
+    }
+    final previous = _lastMarkers;
+    if (previous != null && _sameMarkers(previous, markers)) return;
+    _lastMarkers = List.unmodifiable(markers);
     _markers.add(markers);
+  }
+
+  bool _sameMarkers(
+    List<RiderMarkerState> previous,
+    List<RiderMarkerState> current,
+  ) {
+    if (previous.length != current.length) return false;
+    for (var index = 0; index < current.length; index++) {
+      if (previous[index] != current[index]) return false;
+    }
+    return true;
   }
 
   Map<String, RiderFreshness> _freshnessFor(DateTime now) => {
@@ -165,11 +184,15 @@ class GroupRideController {
 
   DateTime _utcNow() => _now().toUtc();
 
+  void stopRefreshTimer() {
+    _refreshTimer?.cancel();
+    _refreshTimer = null;
+  }
+
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
-    _refreshTimer?.cancel();
-    _refreshTimer = null;
+    stopRefreshTimer();
     await _remoteSubscription?.cancel();
     await _connectionSubscription?.cancel();
     await _markers.close();

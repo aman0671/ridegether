@@ -93,6 +93,27 @@ class RideAlertStore(context: Context) {
         get() = preferences.getString(KEY_PRESENTATIONS, null)
         set(value) = writeString(KEY_PRESENTATIONS, value)
 
+    fun carSosPresentations(): List<Map<String, Any?>> {
+        val raw = presentationsJson ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                mapOf(
+                    "eventId" to item.optString("eventId"),
+                    "senderName" to item.optString("senderName", "Rider"),
+                    "isOwn" to item.optBoolean("isOwn"),
+                    "acknowledged" to item.optBoolean("acknowledged"),
+                    "pendingSync" to item.optBoolean("pendingSync"),
+                    "locationLabel" to item.optString("locationLabel"),
+                    "routeLabel" to item.optString("routeLabel"),
+                    "syncError" to
+                        if (item.isNull("syncError")) null else item.optString("syncError"),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
     var handledMessageIds: Set<String>
         get() = preferences.getStringSet(KEY_HANDLED_MESSAGES, emptySet())!!.toSet()
         set(value) {

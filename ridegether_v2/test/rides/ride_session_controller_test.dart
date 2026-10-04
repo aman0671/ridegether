@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ridegether_v2/features/rides/application/ride_session_controller.dart';
 import 'package:ridegether_v2/features/rides/data/ride_api.dart';
+import 'package:ridegether_v2/features/rides/domain/route_candidate.dart';
 
 class FakeRideApiClient implements RideApiClient {
   FakeRideApiClient(this.responses);
@@ -13,6 +16,14 @@ class FakeRideApiClient implements RideApiClient {
     bodies.add(body);
     return responses[_calls++];
   }
+}
+
+class DeferredRideApiClient implements RideApiClient {
+  final response = Completer<Map<String, dynamic>>();
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) =>
+      response.future;
 }
 
 const rideJson = {
@@ -80,6 +91,7 @@ void main() {
       expect(await controller.restoreActiveRide('ride-1', 'member-1'), isTrue);
       expect(controller.state.status, RideSessionStatus.activeRide);
       expect(controller.state.activeRoute?.version, 1);
+      expect(controller.state.members.single.isLeader, isTrue);
       expect(client.bodies.single, {'action': 'state', 'rideId': 'ride-1'});
     },
   );
@@ -109,6 +121,69 @@ void main() {
     expect(controller.state.members.single.avatarPath, 'leader-1/avatar.jpg');
     expect(controller.state.locations.single.memberId, 'member-2');
   });
+
+  test('create forwards the caller-owned operation id unchanged', () async {
+    final client = FakeRideApiClient([
+      {'ride': rideJson, 'member': memberJson},
+    ]);
+    final controller = RideSessionController(RideApi(client));
+
+    await controller.createRide(
+      operationId: '123e4567-e89b-42d3-a456-426614174000',
+      displayName: 'Leader',
+      originPlaceId: 'origin-place',
+      originName: 'Origin',
+      originLat: 1,
+      originLng: 2,
+      destinationPlaceId: 'destination-place',
+      destinationName: 'Destination',
+      destinationLat: 3,
+      destinationLng: 4,
+    );
+
+    expect(
+      client.bodies.single['operationId'],
+      '123e4567-e89b-42d3-a456-426614174000',
+    );
+  });
+
+  test(
+    'Create with a prepared route enters waitingRoom with that route',
+    () async {
+      final client = FakeRideApiClient([
+        {
+          'ride': {...rideJson, 'activeRouteVersion': 1},
+          'member': memberJson,
+          'activeRoute': canonicalRouteJson,
+        },
+      ]);
+      final controller = RideSessionController(RideApi(client));
+      const selectedRoute = RouteCandidate(
+        routeToken: 'token-1',
+        encodedPolyline: 'encoded-1',
+        distanceM: 1000,
+        durationS: 600,
+      );
+
+      await controller.createRide(
+        operationId: '123e4567-e89b-42d3-a456-426614174030',
+        displayName: 'Leader',
+        originPlaceId: 'origin-place',
+        originName: 'Origin',
+        originLat: 1,
+        originLng: 2,
+        destinationPlaceId: 'destination-place',
+        destinationName: 'Destination',
+        destinationLat: 3,
+        destinationLng: 4,
+        selectedRoute: selectedRoute,
+      );
+
+      expect(controller.state.status, RideSessionStatus.waitingRoom);
+      expect(controller.state.activeRoute?.routeToken, 'token-1');
+      expect(client.bodies.single['selectedRoute'], selectedRoute.toJson());
+    },
+  );
 
   test('a backend failure moves to error with a friendly message', () async {
     final client = FakeRideApiClient([
@@ -155,6 +230,40 @@ void main() {
   );
 
   test(
+    'phone and car Start converge while car retries keep the same UUID',
+    () async {
+      final activeRide = {...rideJson, 'status': 'active'};
+      final client = FakeRideApiClient([
+        {
+          'ride': rideJson,
+          'activeRoute': canonicalRouteJson,
+          'members': [memberJson],
+          'locations': const [],
+          'events': const [],
+          'myMemberId': 'member-1',
+        },
+        {'ride': activeRide},
+        {'ride': activeRide},
+        {'ride': activeRide},
+      ]);
+      final controller = RideSessionController(RideApi(client));
+      await controller.join('ABCD-1234', 'Leader');
+      const startId = '123e4567-e89b-42d3-a456-426614174032';
+
+      await Future.wait([
+        controller.startRide(),
+        controller.startRide(operationId: startId),
+      ]);
+      await controller.startRide(operationId: startId);
+
+      expect(controller.state.status, RideSessionStatus.activeRide);
+      expect(client.bodies[1], {'action': 'start', 'rideId': 'ride-1'});
+      expect(client.bodies[2]['operationId'], startId);
+      expect(client.bodies[3]['operationId'], startId);
+    },
+  );
+
+  test(
     'transient cold recovery failure returns to idle without a form banner',
     () async {
       final controller = RideSessionController(
@@ -197,6 +306,31 @@ void main() {
       expect(controller.state.status, RideSessionStatus.activeRide);
       expect(controller.state.errorMessage, isNull);
       expect(controller.state.activeRoute?.version, 1);
+    },
+  );
+
+  test(
+    'auth change resets the same controller and invalidates pending work',
+    () async {
+      final client = DeferredRideApiClient();
+      final controller = RideSessionController(RideApi(client));
+
+      final pending = controller.join('ABCD-1234', 'Leader');
+      expect(controller.state.status, RideSessionStatus.loading);
+
+      controller.resetForAuthChange();
+      expect(controller.state.status, RideSessionStatus.idle);
+
+      client.response.complete({
+        'ride': rideJson,
+        'activeRoute': canonicalRouteJson,
+        'members': [memberJson],
+        'locations': [locationJson],
+        'myMemberId': 'member-1',
+      });
+      await pending;
+
+      expect(controller.state.status, RideSessionStatus.idle);
     },
   );
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:ridegether_v2/features/auth/auth_bootstrap.dart';
 import 'package:ridegether_v2/features/rides/data/ride_api.dart';
 import 'package:ridegether_v2/features/rides/application/ride_session_controller.dart';
@@ -15,9 +16,55 @@ class PendingAuth implements AuthClient {
   @override
   bool get currentUserIsAnonymous => true;
   @override
+  Future<String> restoreExistingSession() async => currentUserId!;
+  @override
   Future<String> signInAnonymously() {
     calls++;
     return result.future;
+  }
+
+  @override
+  Future<void> signOutLocal() async {}
+}
+
+class RecoveringAuth implements AuthClient {
+  @override
+  String? currentUserId = 'deleted-guest';
+
+  @override
+  bool currentUserIsAnonymous = true;
+
+  @override
+  Future<String> restoreExistingSession() async => currentUserId!;
+
+  int signInCalls = 0;
+  int signOutCalls = 0;
+
+  @override
+  Future<String> signInAnonymously() async {
+    signInCalls++;
+    currentUserId = 'replacement-guest';
+    currentUserIsAnonymous = true;
+    return currentUserId!;
+  }
+
+  @override
+  Future<void> signOutLocal() async {
+    signOutCalls++;
+    currentUserId = null;
+  }
+}
+
+class RejectOnceClient implements RideApiClient {
+  int calls = 0;
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
+    calls++;
+    if (calls == 1) {
+      throw FunctionException(status: 401, details: {'error': 'unauthorized'});
+    }
+    return {'ok': true};
   }
 }
 
@@ -47,6 +94,23 @@ class BlockingStateClient implements RideApiClient {
 }
 
 void main() {
+  test(
+    'deleted anonymous session is replaced and the API request retries once',
+    () async {
+      final auth = RecoveringAuth();
+      final transport = RejectOnceClient();
+      final client = AuthenticatedRideApiClient(transport, AuthBootstrap(auth));
+
+      final result = await client.invoke({'action': 'place_search'});
+
+      expect(result, {'ok': true});
+      expect(transport.calls, 2);
+      expect(auth.signOutCalls, 1);
+      expect(auth.signInCalls, 1);
+      expect(auth.currentUserId, 'replacement-guest');
+    },
+  );
+
   test(
     'concurrent API calls wait for one anonymous sign-in before transport',
     () async {

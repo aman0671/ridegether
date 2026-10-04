@@ -3,6 +3,7 @@ package app.ridegether.ridegether_v2.alerts
 import android.content.Context
 import android.content.pm.PackageManager
 import android.Manifest
+import android.util.Log
 import androidx.core.content.ContextCompat
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
@@ -17,6 +18,9 @@ import org.json.JSONObject
 class RideAlertBridge private constructor(private val context: Context) :
     MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
     private val store = RideAlertStore(context)
+    private val carSosProjection = CarSosProjectionCache()
+    private val carSosObservers = CarSosPresentationObservers()
+    private val carMessageObservers = CarMessagePresentationObservers()
     private var eventSink: EventChannel.EventSink? = null
     private val pendingActions = mutableListOf<Map<String, Any?>>()
 
@@ -59,9 +63,36 @@ class RideAlertBridge private constructor(private val context: Context) :
         }
     }
 
+    /** Safe display-only replay for an Android Auto screen that attaches late. */
+    fun currentCarSosPresentation(): Map<String, Any?>? =
+        carSosProjection.current() ?: carSosProjection.restore(store.carSosPresentations())
+
+    fun addCarSosObserver(observer: (Map<String, Any?>?) -> Unit) {
+        carSosObservers.add(observer, currentCarSosPresentation())
+    }
+
+    fun removeCarSosObserver(observer: (Map<String, Any?>?) -> Unit) {
+        carSosObservers.remove(observer)
+    }
+
+    fun addCarMessageObserver(observer: (Map<String, Any?>) -> Unit) {
+        carMessageObservers.add(observer)
+    }
+
+    fun removeCarMessageObserver(observer: (Map<String, Any?>) -> Unit) {
+        carMessageObservers.remove(observer)
+    }
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         try {
             when (call.method) {
+                "prepareRideRecovery" -> {
+                    val rideId = requireNotNull(call.argument<String>("rideId")) { "rideId is required" }
+                    val memberId = requireNotNull(call.argument<String>("memberId")) { "memberId is required" }
+                    store.rideId = rideId
+                    store.memberId = memberId
+                    result.success(null)
+                }
                 "startRide" -> {
                     val rideId = requireNotNull(call.argument<String>("rideId")) { "rideId is required" }
                     val memberId = requireNotNull(call.argument<String>("memberId")) { "memberId is required" }
@@ -84,11 +115,27 @@ class RideAlertBridge private constructor(private val context: Context) :
                     result.success(null)
                 }
                 "endRide" -> {
-                    startService(RideAlertService.intentForEnd(context))
+                    if (RideAlertService.isRunning) {
+                        context.startService(RideAlertService.intentForEnd(context))
+                    }
                     store.clear()
+                    carSosProjection.clear()
+                    carSosObservers.publish(null)
                     result.success(null)
                 }
                 "playMessage" -> {
+                    val carObserverDeliveryCount =
+                        carMessageObservers.publish(
+                            mapOf(
+                                "eventId" to call.argument<String>("eventId").orEmpty(),
+                                "sender" to call.argument<String>("sender").orEmpty(),
+                                "text" to call.argument<String>("text").orEmpty(),
+                            ),
+                        )
+                    Log.d(
+                        "RideGetherCarMessage",
+                        "observerDeliveryCount=$carObserverDeliveryCount",
+                    )
                     startService(
                         RideAlertService.intentForPlayMessage(
                             context,
@@ -100,12 +147,18 @@ class RideAlertBridge private constructor(private val context: Context) :
                     result.success(null)
                 }
                 "activateSos" -> {
+                    (call.arguments as? Map<*, *>)?.let { presentation ->
+                        carSosObservers.publish(carSosProjection.upsert(presentation))
+                    }
                     startService(
                         RideAlertService.intentForSos(context, RideAlertService.ACTION_ACTIVATE, call.arguments as? Map<*, *>),
                     )
                     result.success(null)
                 }
                 "updateSos" -> {
+                    (call.arguments as? Map<*, *>)?.let { presentation ->
+                        carSosObservers.publish(carSosProjection.upsert(presentation))
+                    }
                     startService(
                         RideAlertService.intentForSos(context, RideAlertService.ACTION_UPDATE, call.arguments as? Map<*, *>),
                     )
@@ -126,7 +179,9 @@ class RideAlertBridge private constructor(private val context: Context) :
                     result.success(null)
                 }
                 "resolveSos" -> {
-                    startService(RideAlertService.intentForResolve(context, call.argument<String>("eventId").orEmpty()))
+                    val eventId = call.argument<String>("eventId").orEmpty()
+                    carSosObservers.publish(carSosProjection.resolve(eventId))
+                    startService(RideAlertService.intentForResolve(context, eventId))
                     result.success(null)
                 }
                 "pendingAcknowledgements" ->
@@ -175,15 +230,20 @@ class RideAlertBridge private constructor(private val context: Context) :
 
         @Volatile
         private var instance: RideAlertBridge? = null
+        @Volatile
+        private var installedMessenger: BinaryMessenger? = null
 
         /** The currently attached bridge, if any, so the service/receiver/car session can dispatch actions. */
         fun current(): RideAlertBridge? = instance
 
+        @Synchronized
         fun install(context: Context, messenger: BinaryMessenger): RideAlertBridge {
-            val bridge = RideAlertBridge(context.applicationContext)
-            bridge.attach(messenger)
-            instance = bridge
-            return bridge
+            if (messenger === installedMessenger) return requireNotNull(instance)
+            return RideAlertBridge(context.applicationContext).also { bridge ->
+                bridge.attach(messenger)
+                installedMessenger = messenger
+                instance = bridge
+            }
         }
     }
 }

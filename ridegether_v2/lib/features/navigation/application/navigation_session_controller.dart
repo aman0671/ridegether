@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:ridegether_v2/features/navigation/application/location_permission_service.dart';
 import 'package:ridegether_v2/features/navigation/application/navigation_service.dart';
 import 'package:ridegether_v2/features/navigation/application/rejoin_planner.dart';
@@ -17,21 +18,19 @@ class NavigationSessionController {
     required this._navigationService,
     required this._permissionService,
     this.requestBackgroundLocationDisclosure,
-    required CanonicalRoute route,
+    required this._route,
     bool initialAudioMuted = true,
     this.deviationThresholdM = 60,
     this.requiredDeviationSamples = 3,
     this.requiredRejoinSamples = 3,
-  }) : _route = route,
-       _desiredAudioMuted = initialAudioMuted,
-       _canonicalPolyline = decodeEncodedPolyline(route.encodedPolyline);
+  }) : _desiredAudioMuted = initialAudioMuted;
 
   final NavigationService _navigationService;
   final LocationPermissionService _permissionService;
   final RequestBackgroundLocationDisclosure?
   requestBackgroundLocationDisclosure;
   final CanonicalRoute _route;
-  final List<RoutePoint> _canonicalPolyline;
+  late final List<RoutePoint> _canonicalPolyline;
   final double deviationThresholdM;
   final int requiredDeviationSamples;
   final int requiredRejoinSamples;
@@ -53,6 +52,7 @@ class NavigationSessionController {
   int _rejoinSamples = 0;
   bool _guidanceStarted = false;
   bool _guidanceStopped = false;
+  bool _locationTrackingStarted = false;
   final _permissionReady = Completer<bool>();
   Future<bool> get permissionReady => _permissionReady.future;
   bool _transitionInProgress = false;
@@ -99,6 +99,14 @@ class NavigationSessionController {
     }
 
     try {
+      try {
+        _canonicalPolyline = decodeEncodedPolyline(_route.encodedPolyline);
+      } on FormatException {
+        throw const NavigationException(
+          NavigationErrorCode.routeRejected,
+          'This ride route is invalid. Ask the leader to recreate the ride.',
+        );
+      }
       _setStatus(NavigationStatus.initializing);
       _firstLocation = Completer<NavigationLocation>();
       _locationSubscription = _navigationService.snappedLocations.listen(
@@ -119,6 +127,8 @@ class NavigationSessionController {
         }
       }
       await _navigationService.initialize();
+      _locationTrackingStarted = true;
+      debugPrint('LOCATION_TRACKING_STARTED');
       _gpsHealthDiagnostic ??= gpsSource?.gpsHealthDiagnostic;
       if (_disposed) return;
 
@@ -131,12 +141,20 @@ class NavigationSessionController {
       _setStatus(NavigationStatus.routeLoading);
       await _navigationService.loadCanonicalRoute(_route);
       if (_disposed || _guidanceStopped) return;
+      await _applyDesiredAudio();
+      if (_disposed || _guidanceStopped) return;
       await _navigationService.startGuidance();
+      if (_disposed || _guidanceStopped) {
+        if (_guidanceStopped) {
+          await _navigationService.stopGuidance();
+        }
+        return;
+      }
+      await _applyDesiredAudio();
       if (_guidanceStopped) {
         await _navigationService.stopGuidance();
         return;
       }
-      await _applyDesiredAudio();
       _guidanceStarted = true;
       _setStatus(NavigationStatus.onRoute);
     } catch (_) {
@@ -216,12 +234,20 @@ class NavigationSessionController {
         canonicalRoute: _route,
       );
       if (_disposed || _guidanceStopped) return;
+      await _applyDesiredAudio();
+      if (_disposed || _guidanceStopped) return;
       await _navigationService.startGuidance();
+      if (_disposed || _guidanceStopped) {
+        if (_guidanceStopped) {
+          await _navigationService.stopGuidance();
+        }
+        return;
+      }
+      await _applyDesiredAudio();
       if (_guidanceStopped) {
         await _navigationService.stopGuidance();
         return;
       }
-      await _applyDesiredAudio();
       if (!_disposed) {
         _setStatus(NavigationStatus.rejoining);
       }
@@ -259,12 +285,20 @@ class NavigationSessionController {
       _setStatus(NavigationStatus.routeLoading);
       await _navigationService.loadCanonicalRoute(_route);
       if (_disposed || _guidanceStopped) return;
+      await _applyDesiredAudio();
+      if (_disposed || _guidanceStopped) return;
       await _navigationService.startGuidance();
+      if (_disposed || _guidanceStopped) {
+        if (_guidanceStopped) {
+          await _navigationService.stopGuidance();
+        }
+        return;
+      }
+      await _applyDesiredAudio();
       if (_guidanceStopped) {
         await _navigationService.stopGuidance();
         return;
       }
-      await _applyDesiredAudio();
       _lastGoodProjection = projection;
       if (!_disposed) {
         _setStatus(NavigationStatus.onRoute);
@@ -353,13 +387,17 @@ class NavigationSessionController {
     }
     await _locationSubscription?.cancel();
     await _gpsHealthSubscription?.cancel();
-    await _progressSamplesController.close();
-    await _gpsHealthController.close();
     await _serviceStatusSubscription?.cancel();
     if (_guidanceStarted) {
       await _navigationService.stopGuidance();
     }
     await _navigationService.dispose();
+    if (_locationTrackingStarted) {
+      _locationTrackingStarted = false;
+      debugPrint('LOCATION_TRACKING_STOPPED');
+    }
+    await _progressSamplesController.close();
+    await _gpsHealthController.close();
     await _statusController.close();
   }
 }

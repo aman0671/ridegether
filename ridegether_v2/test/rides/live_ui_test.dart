@@ -138,10 +138,16 @@ Future<void> disposeWaitingRoom(
 }
 
 class AvatarFlowClient implements RideApiClient {
-  AvatarFlowClient({this.joinStatus = 'waiting'});
+  AvatarFlowClient({
+    this.joinStatus = 'waiting',
+    this.withRouteCandidate = false,
+  });
 
   final String joinStatus;
+  final bool withRouteCandidate;
   int setAvatarCalls = 0;
+  Map<String, dynamic> _ride = Map<String, dynamic>.from(f.rideJson);
+  Map<String, dynamic>? _activeRoute;
   final calls = <Map<String, dynamic>>[];
 
   @override
@@ -167,17 +173,66 @@ class AvatarFlowClient implements RideApiClient {
           },
         };
       case 'create':
-        return {'ride': f.rideJson, 'member': f.memberJson};
+        _ride = {
+          ...f.rideJson,
+          'originPlaceId': body['originPlaceId'],
+          'originName': body['originName'],
+          'originLat': body['originLat'],
+          'originLng': body['originLng'],
+          'destinationPlaceId': body['destinationPlaceId'],
+          'destinationName': body['destinationName'],
+          'destinationLat': body['destinationLat'],
+          'destinationLng': body['destinationLng'],
+          'travelMode': body['travelMode'],
+        };
+        return {'ride': _ride, 'member': f.memberJson};
       case 'join':
       case 'state':
         return {
-          'ride': {...f.rideJson, 'status': joinStatus},
-          'activeRoute': null,
+          'ride': {..._ride, 'status': joinStatus},
+          'activeRoute': _activeRoute,
           'members': [f.memberJson],
           'myMemberId': 'member-1',
         };
+      case 'update_ride_details':
+        _ride = {
+          ..._ride,
+          'originPlaceId': body['originPlaceId'],
+          'originName': body['originName'],
+          'originLat': body['originLat'],
+          'originLng': body['originLng'],
+          'destinationPlaceId': body['destinationPlaceId'],
+          'destinationName': body['destinationName'],
+          'destinationLat': body['destinationLat'],
+          'destinationLng': body['destinationLng'],
+          'activeRouteVersion': null,
+        };
+        _activeRoute = null;
+        return {'ride': _ride};
+      case 'set_travel_mode':
+        _ride = {
+          ..._ride,
+          'travelMode': body['travelMode'],
+          'activeRouteVersion': null,
+        };
+        _activeRoute = null;
+        return {'ride': _ride};
       case 'route_options':
-        return {'candidates': <Map<String, dynamic>>[]};
+        return {
+          'candidates': withRouteCandidate
+              ? <Map<String, dynamic>>[
+                  {
+                    'routeToken': 'token-1',
+                    'encodedPolyline': '???_pR',
+                    'distanceM': 1000,
+                    'durationS': 600,
+                  },
+                ]
+              : <Map<String, dynamic>>[],
+        };
+      case 'select_route':
+        _activeRoute = Map<String, dynamic>.from(f.canonicalRouteJson);
+        return {'activeRoute': _activeRoute};
       case 'set_avatar':
         setAvatarCalls++;
         return {};
@@ -295,6 +350,32 @@ Future<void> fillCreateForm(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('home follows a waiting ride restored by the shared runtime', (
+    tester,
+  ) async {
+    final api = RideApi(
+      WaitingRoomClient(
+        status: 'waiting',
+        myMemberId: 'member-2',
+        members: [waitingMemberJson],
+      ),
+    );
+    final appRouter = AppRouter(api);
+    await tester.pumpWidget(RideGetherApp(router: appRouter.router));
+    await tester.pumpAndSettle();
+
+    await appRouter.sessionController.restoreActiveRide('ride-1', 'member-2');
+    await tester.pumpAndSettle();
+
+    expect(
+      appRouter.router.routerDelegate.currentConfiguration.last.matchedLocation,
+      '/ride/ride-1/waiting',
+    );
+    await tester.pumpWidget(const SizedBox());
+    appRouter.router.dispose();
+    appRouter.sessionController.dispose();
+  });
+
   testWidgets('avatar field offers camera, gallery, preview, and remove', (
     tester,
   ) async {
@@ -439,6 +520,7 @@ void main() {
     final appRouter = AppRouter(
       api,
       avatarRepository: avatarRepository(api, picker: picker),
+      routeMapBuilder: (_, _, _) => const SizedBox(),
     );
     await tester.pumpWidget(RideGetherApp(router: appRouter.router));
     await tester.tap(find.text('Join Ride'));
@@ -507,10 +589,18 @@ void main() {
     await tester.tap(find.widgetWithText(BrandGradientButton, 'Create Ride'));
     await tester.pumpAndSettle();
 
+    expect(find.text('Choose a route'), findsOneWidget);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
     expect(
-      appRouter.router.routeInformationProvider.value.uri.path,
-      '/ride/ride-1/routes',
+      find.byKey(const Key('createOriginField')),
+      findsOneWidget,
+      reason:
+          'current route: ${appRouter.router.routerDelegate.currentConfiguration.uri}',
     );
+
     expect(
       client.calls.singleWhere(
         (call) => call['action'] == 'create',
@@ -632,37 +722,164 @@ void main() {
     await disposeWaitingRoom(tester, appRouter);
   });
 
-  testWidgets('leader returns from route review without replacing the route', (
+  testWidgets('reroute back returns to the same create ride and reuses it', (
     tester,
   ) async {
-    final client = WaitingRoomClient(
-      status: 'waiting',
-      myMemberId: 'member-1',
-      members: [f.memberJson, waitingMemberJson],
+    final client = AvatarFlowClient(withRouteCandidate: true);
+    final api = RideApi(client);
+    final picker = UiAvatarPicker(
+      file: XFile.fromData(Uint8List.fromList([1, 2, 3])),
     );
-    final appRouter = await openWaitingRoom(tester, client);
+    final appRouter = AppRouter(
+      api,
+      avatarRepository: avatarRepository(api, picker: picker),
+      routeMapBuilder: (_, _, _) => const SizedBox(),
+    );
 
+    await tester.pumpWidget(RideGetherApp(router: appRouter.router));
+
+    // Home -> Create Ride.
+    await tester.tap(find.text('Create Ride'));
+    await tester.pumpAndSettle();
+    await fillCreateForm(tester);
+
+    String fieldText(Key key) {
+      return tester
+          .widget<EditableText>(
+            find.descendant(
+              of: find.byKey(key),
+              matching: find.byType(EditableText),
+            ),
+          )
+          .controller
+          .text;
+    }
+
+    final originalDisplayName = fieldText(const Key('createDisplayNameField'));
+    final originalOrigin = fieldText(const Key('createOriginField'));
+    final originalDestination = fieldText(const Key('createDestinationField'));
+
+    // Select a photo and verify its preview exists.
+    await tester.tap(find.byKey(const Key('avatarGalleryButton')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('avatarPreview')), findsOneWidget);
+
+    // Create exactly one ride.
+    await tester.tap(find.widgetWithText(BrandGradientButton, 'Create Ride'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Choose a route'), findsOneWidget);
+    expect(appRouter.sessionController.state.ride?.id, 'ride-1');
+    expect(appRouter.sessionController.state.ride?.code, 'ABCD-1234');
+    expect(client.calls.where((call) => call['action'] == 'create').length, 1);
+
+    // Switch to Car before choosing the first route.
+    await tester.tap(find.byKey(const Key('routeModeCar')));
+    await tester.pumpAndSettle();
+    expect(appRouter.sessionController.state.ride?.travelMode, 'DRIVE');
+
+    // Choose a route -> Waiting Room.
+    await tester.tap(
+      find.widgetWithText(BrandGradientButton, 'Use this route'),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('chooseAnotherRouteButton')), findsOneWidget);
+
+    // Waiting Room -> Choose another route.
     await tester.tap(find.byKey(const Key('chooseAnotherRouteButton')));
     await tester.pumpAndSettle();
-    expect(
-      appRouter.router.routeInformationProvider.value.uri.path,
-      '/ride/ride-1/routes',
-    );
-    expect(find.byKey(const Key('returnToWaitingRoomButton')), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('returnToWaitingRoomButton')));
+    expect(find.text('Choose a route'), findsOneWidget);
+
+    // Back must return to the SAME Create Ride screen.
+    await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(
-      appRouter.router.routeInformationProvider.value.uri.path,
-      '/ride/ride-1/waiting',
-    );
-    expect(appRouter.sessionController.state.activeRoute?.version, 1);
-    expect(client.calls.map((call) => call['action']), [
-      'join',
-      'route_options',
-    ]);
 
-    await disposeWaitingRoom(tester, appRouter);
+    expect(
+      find.byKey(const Key('createOriginField')),
+      findsOneWidget,
+      reason:
+          'current route: ${appRouter.router.routerDelegate.currentConfiguration.uri}',
+    );
+
+    // Form contents and photo preview must still be there.
+    expect(fieldText(const Key('createDisplayNameField')), originalDisplayName);
+    expect(fieldText(const Key('createOriginField')), originalOrigin);
+    expect(fieldText(const Key('createDestinationField')), originalDestination);
+    expect(find.byKey(const Key('avatarPreview')), findsOneWidget);
+
+    // Same ride ID and same join code.
+    expect(appRouter.sessionController.state.ride?.id, 'ride-1');
+    expect(appRouter.sessionController.state.ride?.code, 'ABCD-1234');
+
+    // Change both origin and destination on the SAME ride.
+    await tester.enterText(
+      find.descendant(
+        of: find.byKey(const Key('createOriginField')),
+        matching: find.byType(TextField),
+      ),
+      'New Origin',
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump();
+    await tester.tap(find.text('New Origin result'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.descendant(
+        of: find.byKey(const Key('createDestinationField')),
+        matching: find.byType(TextField),
+      ),
+      'New Destination',
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump();
+    await tester.tap(find.text('New Destination result'));
+    await tester.pumpAndSettle();
+
+    // Going forward again must UPDATE and REUSE the existing ride.
+    await tester.tap(find.widgetWithText(BrandGradientButton, 'Create Ride'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Choose a route'), findsOneWidget);
+
+    // No second ride was created.
+    expect(client.calls.where((call) => call['action'] == 'create').length, 1);
+    expect(
+      client.calls
+          .where((call) => call['action'] == 'update_ride_details')
+          .length,
+      1,
+    );
+
+    // Identity is preserved.
+    expect(appRouter.sessionController.state.ride?.id, 'ride-1');
+    expect(appRouter.sessionController.state.ride?.code, 'ABCD-1234');
+
+    // New endpoints are now the authoritative ride endpoints.
+    expect(appRouter.sessionController.state.ride?.originName, 'New Origin-id');
+    expect(
+      appRouter.sessionController.state.ride?.destinationName,
+      'New Destination-id',
+    );
+
+    // Car selection is preserved through the endpoint update.
+    expect(appRouter.sessionController.state.ride?.travelMode, 'DRIVE');
+
+    // Changing endpoints invalidates the old selected route.
+    expect(appRouter.sessionController.state.activeRoute, isNull);
+
+    final updateCall = client.calls.singleWhere(
+      (call) => call['action'] == 'update_ride_details',
+    );
+    expect(updateCall['originPlaceId'], 'New Origin-id');
+    expect(updateCall['destinationPlaceId'], 'New Destination-id');
+    expect(appRouter.sessionController.state.ride?.code, 'ABCD-1234');
+
+    await tester.pumpWidget(const SizedBox());
+    appRouter.router.dispose();
+    appRouter.sessionController.dispose();
   });
 
   testWidgets('first route selection has no return-to-waiting action', (
@@ -689,7 +906,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('returnToWaitingRoomButton')), findsNothing);
+    expect(find.byKey(const Key('returnHomeButton')), findsNothing);
     controller.dispose();
   });
 
@@ -784,10 +1001,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(
-      appRouter.router.routeInformationProvider.value.uri.path,
-      '/ride/ride-1/routes',
-    );
+    expect(find.text('Choose a route'), findsOneWidget);
     expect(
       find.text('Your ride is ready, but the profile photo was not uploaded.'),
       findsOneWidget,

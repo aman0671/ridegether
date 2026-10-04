@@ -79,6 +79,7 @@ typedef NavigationHostBuilder = Widget Function(
 
 /// Shared by the phone's custom-message field and the car's voice-reply rule.
 const _customMessageMaxLength = 120;
+const _messageBannerDuration = Duration(seconds: 5);
 
 typedef LiveAuthStateStreamFactory = Stream<AuthState> Function();
 
@@ -181,7 +182,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   List<RiderMarkerState> _lastMarkerStates = const [];
   bool _eventActionPending = false;
   NavigationProgressSample? _latestProgressSample;
-  String? _dismissedMessageId;
+  Timer? _messageBannerTimer;
+  String? _visibleMessageId;
   Completer<NavigationSessionController> _controllerReady = Completer();
   Future<void>? _groupStartFuture;
   Future<void>? _groupTeardownFuture;
@@ -476,6 +478,17 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     final generation = _groupGeneration;
     final values = _authoritativeValues;
     if (values == null) return;
+    final recoveryPlatform = widget.alertPlatform;
+    if (recoveryPlatform != null) {
+      try {
+        await recoveryPlatform.prepareRideRecovery(
+          rideId: values.rideId,
+          memberId: values.memberId,
+        );
+      } on Object catch (error) {
+        _debugLog('Active ride recovery identity could not be saved: $error');
+      }
+    }
     final controller = await _controllerReady.future;
     if (!await controller.permissionReady) {
       _setGroupError('Location permission is required for live ride alerts.');
@@ -707,6 +720,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     var changed = false;
     var receivedSos = false;
     var receivedMessage = false;
+    RideEvent? newestReceivedMessage;
     for (final event in events) {
       final previous = _eventsById[event.id];
       if (previous == null || event.updatedAt.isAfter(previous.updatedAt)) {
@@ -715,6 +729,11 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         if (previous == null && event.memberId != widget.currentMemberId) {
           receivedSos = receivedSos || (event.isSos && event.isOpen);
           receivedMessage = receivedMessage || event.isGroupMessage;
+          if (event.isGroupMessage &&
+              (newestReceivedMessage == null ||
+                  event.createdAt.isAfter(newestReceivedMessage.createdAt))) {
+            newestReceivedMessage = event;
+          }
         }
       }
     }
@@ -735,8 +754,26 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         unawaited(HapticFeedback.mediumImpact());
       }
     }
+    if (notify && newestReceivedMessage != null) {
+      _showTransientMessage(newestReceivedMessage);
+    }
     _applyDecoratedMarkers();
     if (notify && mounted && !_disposed) setState(() {});
+  }
+
+  void _showTransientMessage(RideEvent event) {
+    _messageBannerTimer?.cancel();
+    _visibleMessageId = event.id;
+    _messageBannerTimer = Timer(_messageBannerDuration, () {
+      if (_disposed || !mounted || _visibleMessageId != event.id) return;
+      setState(() => _visibleMessageId = null);
+    });
+  }
+
+  void _dismissTransientMessage() {
+    _messageBannerTimer?.cancel();
+    _messageBannerTimer = null;
+    setState(() => _visibleMessageId = null);
   }
 
   Set<String> get _openSosMemberIds => _eventsById.values
@@ -1181,11 +1218,11 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     await (widget.openLocationSettings ?? Geolocator.openLocationSettings)();
   }
 
-  RideEvent? get _latestMessage {
-    final messages =
-        _eventsById.values.where((event) => event.isGroupMessage).toList()
-          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    return messages.firstOrNull;
+  RideEvent? get _visibleMessage {
+    final id = _visibleMessageId;
+    if (id == null) return null;
+    final event = _eventsById[id];
+    return event?.isGroupMessage ?? false ? event : null;
   }
 
   Widget _buildSosBanner(RideEvent event) {
@@ -1307,7 +1344,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                     if (canResolve)
                       BrandDangerButton(
                         key: const Key('resolveSosButton'),
-                        label: ownSos ? 'Cancel SOS' : 'Resolve',
+                        label: ownSos ? 'Resolve SOS' : 'Resolve',
                         onPressed: _eventActionPending
                             ? null
                             : () => _resolveSos(event),
@@ -1342,7 +1379,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
           ),
           IconButton(
             tooltip: 'Dismiss message',
-            onPressed: () => setState(() => _dismissedMessageId = event.id),
+            onPressed: _dismissTransientMessage,
             icon: const Icon(Icons.close),
           ),
         ],
@@ -1377,8 +1414,12 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   @override
   void dispose() {
     _disposed = true;
+    _messageBannerTimer?.cancel();
+    _messageBannerTimer = null;
     _chatMessages.dispose();
     if (widget.terminalRideExitRequested) _terminalTeardownRequested = true;
+    _publisher?.pause();
+    unawaited(_stopGroupLifecycle(terminal: _terminalTeardownRequested));
     unawaited(_disposeResources());
     super.dispose();
   }
@@ -1397,7 +1438,10 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   Future<void> _disposeResourcesInternal() async {
     await _authSubscription?.cancel();
     _authSubscription = null;
-    await _stopGroupLifecycle(terminal: _terminalTeardownRequested);
+    // Stop emitting and collecting locations before any potentially slow
+    // realtime teardown. This keeps ride exit from extending GPS use.
+    _publisher?.pause();
+    await _publisher?.stop();
     await _subscription?.cancel();
     await _progressSubscription?.cancel();
     await _gpsHealthSubscription?.cancel();
@@ -1406,6 +1450,8 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     } catch (error) {
       _debugLog('Navigation controller dispose failed: $error');
     }
+    _controller = null;
+    await _stopGroupLifecycle(terminal: _terminalTeardownRequested);
   }
 
   Future<void> _stopGroupLifecycle({bool terminal = false}) {
@@ -1432,6 +1478,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     final alertStates = _alertStateSubscription;
     final alertActions = _alertActionSubscription;
     final autoProjection = _autoProjection;
+    groupController?.stopRefreshTimer();
     _publisher = null;
     _channel = null;
     _groupController = null;
@@ -1494,6 +1541,12 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
               }
             } catch (error) {
               _debugLog('Ride alert coordinator teardown failed: $error');
+            }
+          } else if (_terminalTeardownRequested) {
+            try {
+              await widget.alertPlatform?.endRide();
+            } catch (error) {
+              _debugLog('Ride recovery cleanup failed: $error');
             }
           }
           try {
@@ -1594,7 +1647,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       NavigationStatus.arrived,
     }.contains(_status);
     final openSos = _openSosEvents.firstOrNull;
-    final latestMessage = _latestMessage;
+    final visibleMessage = _visibleMessage;
     return Scaffold(
       body: SafeArea(
         child: Column(
@@ -1615,8 +1668,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                     const Center(child: Icon(Icons.navigation, size: 64)),
                   if (_gpsHealth != NavigationGpsHealth.available ||
                       openSos != null ||
-                      (latestMessage != null &&
-                          latestMessage.id != _dismissedMessageId))
+                      visibleMessage != null)
                     Positioned(
                       top: 12,
                       left: 12,
@@ -1627,13 +1679,12 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                           if (_gpsHealth != NavigationGpsHealth.available)
                             _buildGpsHealthBanner(),
                           if (_gpsHealth != NavigationGpsHealth.available &&
-                              (openSos != null || latestMessage != null))
+                              (openSos != null || visibleMessage != null))
                             const SizedBox(height: 8),
                           if (openSos != null)
                             _buildSosBanner(openSos)
-                          else if (latestMessage != null &&
-                              latestMessage.id != _dismissedMessageId)
-                            _buildMessageBanner(latestMessage),
+                          else if (visibleMessage != null)
+                            _buildMessageBanner(visibleMessage),
                         ],
                       ),
                     ),

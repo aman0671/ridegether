@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../account/application/account_controller.dart';
 import '../../account/application/sign_in_prompt_controller.dart';
 import '../../account/presentation/sign_in_prompt_card.dart';
+import '../application/ride_session_controller.dart';
 import '../../../core/theme/ride_gether_colors.dart';
 import '../../../core/theme/ride_gether_spacing.dart';
 import '../../../core/widgets/ambient_background.dart';
@@ -14,10 +15,12 @@ class HomeScreen extends StatefulWidget {
     super.key,
     this.accountController,
     this.signInPromptController,
+    this.sessionController,
   });
 
   final AccountController? accountController;
   final SignInPromptController? signInPromptController;
+  final RideSessionController? sessionController;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -38,6 +41,46 @@ class _HomeScreenState extends State<HomeScreen> {
         : promptController.shouldShow(
             isAnonymous: accountController.state.isAnonymous,
           );
+    widget.sessionController?.addListener(_followRideFromVisibleHome);
+  }
+
+  @override
+  void didUpdateWidget(covariant HomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sessionController != widget.sessionController) {
+      oldWidget.sessionController?.removeListener(_followRideFromVisibleHome);
+      widget.sessionController?.addListener(_followRideFromVisibleHome);
+    }
+  }
+
+  void _followRideFromVisibleHome() {
+    if (!mounted || !_isCurrentHome()) {
+      return;
+    }
+    final state = widget.sessionController?.state;
+    final rideId = state?.ride?.id;
+    if (rideId == null) return;
+    final target = switch (state!.status) {
+      RideSessionStatus.waitingRoom => '/ride/$rideId/waiting',
+      RideSessionStatus.activeRide => '/ride/$rideId/live',
+      _ => null,
+    };
+    if (target == null) return;
+    context.go(target);
+  }
+
+  bool _isCurrentHome() {
+    final configuration = GoRouter.of(context)
+        .routerDelegate
+        .currentConfiguration;
+    return configuration.isNotEmpty &&
+        configuration.last.matchedLocation == '/';
+  }
+
+  @override
+  void dispose() {
+    widget.sessionController?.removeListener(_followRideFromVisibleHome);
+    super.dispose();
   }
 
   Future<void> _dismissPrompt() async {
@@ -68,7 +111,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             IconButton(
                               key: const Key('homeAccountButton'),
                               tooltip: 'Account',
-                              onPressed: () => context.go('/account'),
+                              onPressed: () => context.push('/account'),
                               icon: const Icon(Icons.person_outline),
                             ),
                           ],
@@ -95,14 +138,14 @@ class _HomeScreenState extends State<HomeScreen> {
                         width: double.infinity,
                         child: BrandGradientButton(
                           label: 'Create Ride',
-                          onPressed: () => context.go('/create'),
+                          onPressed: () => context.push('/create'),
                         ),
                       ),
                       const SizedBox(height: RideGetherSpacing.lg),
                       SizedBox(
                         width: double.infinity,
                         child: OutlinedButton(
-                          onPressed: () => context.go('/join'),
+                          onPressed: () => context.push('/join'),
                           child: const Text('Join Ride'),
                         ),
                       ),
@@ -137,7 +180,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 bottom: RideGetherSpacing.xl,
               ),
               child: SignInPromptCard(
-                accountController: accountController,
+                onSignUp: () => context.push('/account'),
+                onSignIn: () => context.push('/account?mode=signin'),
                 onDismiss: _dismissPrompt,
               ),
             );

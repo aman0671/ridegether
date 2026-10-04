@@ -332,21 +332,29 @@ class RideAlertCoordinator {
       });
   Future<void> updateLocations(Iterable<RideLocationSnapshot> locations) =>
       _enqueue(() async {
-        _mergeLocations(locations);
+        final changed = _mergeLocations(locations);
+        if (!changed) return;
+        final hasDurableSosState =
+            _pending.isNotEmpty ||
+            _events.values.any((event) => event.isSos && event.isOpen);
+        if (!hasDurableSosState) return;
         await _reconcile();
         await _save();
         _emit();
         _considerRoutes();
       });
-  void _mergeLocations(Iterable<RideLocationSnapshot> locations) {
+  bool _mergeLocations(Iterable<RideLocationSnapshot> locations) {
+    var changed = false;
     for (final location in locations) {
       if (location.rideId != rideId || !_validLocation(location)) continue;
       final previous = _locations[location.memberId];
       if (previous == null ||
           location.recordedAt.isAfter(previous.recordedAt)) {
         _locations[location.memberId] = location;
+        changed = true;
       }
     }
+    return changed;
   }
 
   bool _validLocation(RideLocationSnapshot location) =>
@@ -410,11 +418,9 @@ class RideAlertCoordinator {
     alert.location?.latitude,
     alert.location?.longitude,
     alert.location?.recordedAt,
-    alert.locationAge,
     alert.routeSummary?.distanceM,
     alert.routeSummary?.durationS,
     alert.routeSummary?.calculatedAt,
-    alert.routeAge,
     alert.syncError,
     alert.routeError,
   );
@@ -528,6 +534,12 @@ class RideAlertCoordinator {
       );
       await _enqueue(() async {
         if (!_routeStillCurrent(event, receiver, sender)) return;
+        if (summary == null) {
+          _routeErrors[event.id] = 'Route unavailable';
+          await _reconcile();
+          _emit();
+          return;
+        }
         if (summary.eventId != event.id) {
           throw StateError('Unexpected route event.');
         }

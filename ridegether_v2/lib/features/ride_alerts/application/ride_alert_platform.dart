@@ -79,7 +79,9 @@ class SosAlertPresentation {
       ? 'Rider location unavailable'
       : 'Location ${locationAge!.inSeconds} seconds ago';
   String get routeLabel => routeSummary == null
-      ? (offline
+      ? (routeError != null
+            ? 'Route unavailable'
+            : offline
             ? 'Route distance unavailable offline'
             : 'Route distance unavailable')
       : '${routeSummary!.distanceM} m, ${routeSummary!.durationS} seconds'
@@ -133,6 +135,10 @@ class RideAlertSnapshot {
 
 abstract interface class RideAlertPlatform {
   Stream<RideAlertAction> get actions;
+  Future<void> prepareRideRecovery({
+    required String rideId,
+    required String memberId,
+  });
   Future<void> startRide({required String rideId, required String memberId});
 
   /// Stops resources; pending durable intent and recovery data survive disposal.

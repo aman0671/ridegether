@@ -23,12 +23,26 @@ class RideAlertProductionContractTest {
         assertTrue(store.contains("commit()"))
         assertTrue(store.contains("check("))
     }
+    @Test fun `ride recovery identity can be saved before location permission`() {
+        val bridge = source("kotlin/app/ridegether/ridegether_v2/alerts/RideAlertBridge.kt")
+        assertTrue(bridge.contains("\"prepareRideRecovery\" ->"))
+        assertTrue(bridge.contains("store.rideId = rideId"))
+        assertTrue(bridge.contains("store.memberId = memberId"))
+    }
     @Test fun `show rider goes directly to activity and carries ride identity`() {
         val service = source("kotlin/app/ridegether/ridegether_v2/alerts/RideAlertService.kt")
         val receiver = source("kotlin/app/ridegether/ridegether_v2/alerts/RideAlertActionReceiver.kt")
         assertTrue(service.contains("PendingIntent.getActivity("))
         assertTrue(service.contains("EXTRA_RIDE_ID, store.rideId"))
         assertFalse(receiver.contains("context.startActivity("))
+    }
+    @Test fun `SOS sender actions never show or acknowledge the sender`() {
+        val service = source("kotlin/app/ridegether/ridegether_v2/alerts/RideAlertService.kt")
+        val car = source("kotlin/app/ridegether/ridegether_v2/auto/RideGetherNavigationScreen.kt")
+        assertTrue(service.contains("if (presentation.isOwn)"))
+        assertTrue(service.contains("if (!presentation.isOwn && !presentation.acknowledged)"))
+        assertTrue(car.contains("if (!isOwn)"))
+        assertTrue(car.contains("if (!isOwn && !acknowledged)"))
     }
     @Test fun `voice reply has complete car messaging contract`() {
         val prompt = source("kotlin/app/ridegether/ridegether_v2/auto/RideGetherVoiceReplyPrompt.kt")
@@ -49,10 +63,11 @@ class RideAlertProductionContractTest {
         assertTrue(screen.contains("message.sender"))
         assertTrue(screen.contains("message.text"))
     }
-    @Test fun `instant car messages use the host overlay that survives navigation refreshes`() {
+    @Test fun `instant car messages use one replacing five second host alert`() {
         val navigation = source("kotlin/app/ridegether/ridegether_v2/auto/RideGetherNavigationScreen.kt")
-        assertTrue(navigation.contains("appManager.showToast("))
-        assertTrue(navigation.contains("Toast.LENGTH_LONG"))
+        assertTrue(navigation.contains(".showAlert(alert)"))
+        assertTrue(navigation.contains("MESSAGE_ALERT_DURATION_MILLIS = 5_000L"))
+        assertTrue(navigation.contains("MESSAGE_ALERT_ID"))
     }
     @Test fun `car audio toggle controls the native navigator without requiring Flutter`() {
         val screen = source("kotlin/app/ridegether/ridegether_v2/auto/RideGetherNavigationScreen.kt")

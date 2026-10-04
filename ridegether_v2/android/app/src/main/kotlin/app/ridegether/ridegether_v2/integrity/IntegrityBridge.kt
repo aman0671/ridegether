@@ -29,8 +29,12 @@ class IntegrityBridge(context: Context) {
         private const val CHANNEL_NAME = "app.ridegether.mobile/integrity"
         private const val META_DATA_CLOUD_PROJECT_NUMBER =
             "ridegether.playIntegrityCloudProjectNumber"
+        @Volatile private var instance: IntegrityBridge? = null
+        @Volatile private var installedMessenger: BinaryMessenger? = null
 
-        fun install(context: Context, messenger: BinaryMessenger) {
+        @Synchronized
+        fun install(context: Context, messenger: BinaryMessenger): IntegrityBridge {
+            if (messenger === installedMessenger) return requireNotNull(instance)
             val bridge = IntegrityBridge(context)
             bridge.warmUp()
             MethodChannel(messenger, CHANNEL_NAME).setMethodCallHandler { call, result ->
@@ -46,6 +50,9 @@ class IntegrityBridge(context: Context) {
                     else -> result.notImplemented()
                 }
             }
+            installedMessenger = messenger
+            instance = bridge
+            return bridge
         }
     }
 

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../app.dart';
+import '../../android_auto/application/car_prepared_operation_controller.dart';
 import '../../navigation/application/current_location_provider.dart';
 import '../../group_riding/data/rider_avatar_repository.dart';
 import '../../group_riding/presentation/avatar_picker_field.dart';
@@ -15,6 +16,7 @@ import '../../../core/theme/ride_gether_spacing.dart';
 import '../../../core/widgets/ambient_background.dart';
 import '../../../core/widgets/brand_gradient_button.dart';
 import '../data/ride_api.dart';
+import 'car_create_route_screen.dart';
 
 String _generateSessionToken() {
   final random = Random.secure();
@@ -31,12 +33,14 @@ class CreateRideScreen extends StatefulWidget {
     required this.sessionController,
     this.avatarRepository,
     this.currentLocationProvider,
+    this.preparedOperationController,
   });
 
   final RideApi rideApi;
   final RideSessionController sessionController;
   final RiderAvatarRepository? avatarRepository;
   final CurrentLocationProvider? currentLocationProvider;
+  final CarPreparedOperationController? preparedOperationController;
 
   @override
   State<CreateRideScreen> createState() => _CreateRideScreenState();
@@ -51,6 +55,9 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
   double? _biasLongitude;
   String? _locationError;
   String? _avatarError;
+  String? _createdRideId;
+  late final String _carDraftId = _generateSessionToken();
+  int _carDraftRevision = 0;
 
   bool get _canCreate =>
       _displayNameController.text.trim().isNotEmpty &&
@@ -112,6 +119,7 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
           lng: location.longitude,
         );
       });
+      _markCarDraftEdited();
     } on CurrentLocationException catch (error) {
       if (mounted) setState(() => _locationError = error.message);
     } catch (_) {
@@ -126,10 +134,75 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
     }
   }
 
+  void _markCarDraftEdited() {
+    final revision = ++_carDraftRevision;
+    final controller = widget.preparedOperationController;
+    if (controller != null) {
+      unawaited(controller.markDraftEdited(_carDraftId, revision));
+    }
+  }
+
+  void _prepareForAndroidAuto() {
+    final origin = _origin;
+    final destination = _destination;
+    if (origin == null ||
+        destination == null ||
+        widget.preparedOperationController == null) {
+      return;
+    }
+    context.push(
+      '/create/android-auto',
+      extra: CarCreateDraft(
+        draftId: _carDraftId,
+        revision: _carDraftRevision,
+        displayName: _displayNameController.text.trim(),
+        originPlaceId: origin.placeId,
+        originName: origin.name,
+        originLat: origin.lat,
+        originLng: origin.lng,
+        destinationPlaceId: destination.placeId,
+        destinationName: destination.name,
+        destinationLat: destination.lat,
+        destinationLng: destination.lng,
+        travelMode: 'TWO_WHEELER',
+      ),
+    );
+  }
+
   Future<void> _create() async {
     final origin = _origin;
     final destination = _destination;
     if (origin == null || destination == null) return;
+
+    final existingRide = widget.sessionController.state.ride;
+    if (_createdRideId != null &&
+        existingRide != null &&
+        existingRide.id == _createdRideId &&
+        !existingRide.isEnded) {
+      await widget.sessionController.updateRideDetails(
+        originPlaceId: origin.placeId,
+        originName: origin.name,
+        originLat: origin.lat,
+        originLng: origin.lng,
+        destinationPlaceId: destination.placeId,
+        destinationName: destination.name,
+        destinationLat: destination.lat,
+        destinationLng: destination.lng,
+      );
+      if (!mounted) return;
+
+      final updatedRide = widget.sessionController.state.ride;
+      if (updatedRide != null &&
+          updatedRide.id == _createdRideId &&
+          widget.sessionController.state.status != RideSessionStatus.error) {
+        final avatarRepository = widget.avatarRepository;
+        context.push('/ride/${updatedRide.id}/routes');
+        if (avatarRepository?.hasSelected == true) {
+          unawaited(_uploadAvatar(avatarRepository!, updatedRide.id));
+        }
+      }
+      return;
+    }
 
     await widget.sessionController.createRide(
       displayName: _displayNameController.text.trim(),
@@ -148,9 +221,10 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
     final ride = widget.sessionController.state.ride;
     if (ride != null &&
         widget.sessionController.state.status != RideSessionStatus.error) {
+      setState(() => _createdRideId = ride.id);
       final avatarRepository = widget.avatarRepository;
       avatarRepository?.beginSession();
-      context.go('/ride/${ride.id}/routes');
+      context.push('/ride/${ride.id}/routes');
       if (avatarRepository != null) {
         unawaited(_uploadAvatar(avatarRepository, ride.id));
       }
@@ -213,7 +287,10 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
                   key: const Key('createDisplayNameField'),
                   controller: _displayNameController,
                   decoration: const InputDecoration(labelText: 'Display name'),
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (_) {
+                    setState(() {});
+                    _markCarDraftEdited();
+                  },
                 ),
                 if (!isTablet && avatarSection != null) ...[
                   const SizedBox(height: RideGetherSpacing.lg),
@@ -227,10 +304,13 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
                   selectedPlace: _origin,
                   biasLatitude: _biasLatitude,
                   biasLongitude: _biasLongitude,
-                  onSelected: (place) => setState(() {
-                    _origin = place;
-                    _locationError = null;
-                  }),
+                  onSelected: (place) {
+                    setState(() {
+                      _origin = place;
+                      _locationError = null;
+                    });
+                    _markCarDraftEdited();
+                  },
                 ),
                 Align(
                   alignment: Alignment.centerLeft,
@@ -261,13 +341,26 @@ class _CreateRideScreenState extends State<CreateRideScreen> {
                   selectedPlace: _destination,
                   biasLatitude: _biasLatitude,
                   biasLongitude: _biasLongitude,
-                  onSelected: (place) => setState(() => _destination = place),
+                  onSelected: (place) {
+                    setState(() => _destination = place);
+                    _markCarDraftEdited();
+                  },
                 ),
                 const SizedBox(height: RideGetherSpacing.xxl),
                 BrandGradientButton(
                   label: 'Create Ride',
                   onPressed: !isLoading && _canCreate ? _create : null,
                 ),
+                if (widget.preparedOperationController != null) ...[
+                  const SizedBox(height: RideGetherSpacing.md),
+                  OutlinedButton(
+                    key: const Key('prepareCreateForAndroidAutoButton'),
+                    onPressed: !isLoading && _canCreate
+                        ? _prepareForAndroidAuto
+                        : null,
+                    child: const Text('Prepare for Android Auto'),
+                  ),
+                ],
                 if (state.status == RideSessionStatus.error) ...[
                   const SizedBox(height: RideGetherSpacing.lg),
                   Text(

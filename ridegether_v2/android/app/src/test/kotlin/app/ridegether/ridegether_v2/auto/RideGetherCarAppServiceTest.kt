@@ -33,6 +33,89 @@ class RideGetherCarAppServiceTest {
     }
 
     @Test
+    fun `map controls provide pan and explicit zoom for non-touch head units`() {
+        assertEquals(
+            listOf(
+                RideGetherMapAction.PAN,
+                RideGetherMapAction.ZOOM_OUT,
+                RideGetherMapAction.ZOOM_IN,
+            ),
+            RideGetherMapActionStripSpec.actions,
+        )
+    }
+
+    @Test
+    fun `incoming ride message uses a visible five-second navigation alert`() {
+        val alert =
+            requireNotNull(
+                RideGetherNavigationScreen.buildMessageAlert(
+                mapOf(
+                    "eventId" to "message-1",
+                    "sender" to "Priya",
+                    "text" to "Slow down",
+                )
+                )
+            )
+
+        assertEquals(5_000L, alert.durationMillis)
+        assertEquals("Priya", alert.title.toString())
+        assertEquals("Slow down", alert.subtitle.toString())
+    }
+
+    @Test
+    fun `a newer ride message replaces the currently visible alert`() {
+        val first =
+            requireNotNull(
+                RideGetherNavigationScreen.buildMessageAlert(
+                    mapOf("eventId" to "message-1", "sender" to "Priya", "text" to "First")
+                )
+            )
+        val second =
+            requireNotNull(
+                RideGetherNavigationScreen.buildMessageAlert(
+                    mapOf("eventId" to "message-2", "sender" to "Sam", "text" to "Second")
+                )
+            )
+
+        assertEquals(first.id, second.id)
+        assertEquals(5_000L, second.durationMillis)
+    }
+
+    @Test
+    fun `SOS alert rendering ignores volatile age labels but reacts to state changes`() {
+        val initial =
+            mapOf<String, Any?>(
+                "eventId" to "sos-1",
+                "senderName" to "Rider",
+                "isOwn" to false,
+                "acknowledged" to false,
+                "pendingSync" to false,
+                "locationLabel" to "Location 1 seconds ago",
+                "routeLabel" to "4500 m, 500 seconds - calculated 0 min ago",
+                "syncError" to null,
+            )
+        val aged =
+            initial +
+                mapOf(
+                    "locationLabel" to "Location 9 seconds ago",
+                    "routeLabel" to "4500 m, 500 seconds - calculated 1 min ago",
+                )
+
+        assertEquals(
+            RideGetherNavigationScreen.sosAlertRenderKey(initial),
+            RideGetherNavigationScreen.sosAlertRenderKey(aged),
+        )
+        assert(
+            RideGetherNavigationScreen.sosAlertRenderKey(initial) !=
+                RideGetherNavigationScreen.sosAlertRenderKey(aged + ("acknowledged" to true))
+        )
+        assert(
+            RideGetherNavigationScreen.sosAlertRenderKey(initial) !=
+                RideGetherNavigationScreen.sosAlertRenderKey(aged + ("eventId" to "sos-2"))
+        )
+    }
+
+    @Test
     fun `message presets match the phone's ten presets in the same order`() {
         val codes = RideGetherMessagePresets.all.map { it.code }
         assertEquals(

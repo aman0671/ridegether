@@ -37,7 +37,10 @@ class ApiFailure implements Exception {
       case 'place_required':
         return const ApiFailure('Choose a location to continue.');
       default:
-        return const ApiFailure('Something went wrong. Please try again.');
+        return ApiFailure(
+          'Something went wrong. Please try again.',
+          code: code,
+        );
     }
   }
 

@@ -183,7 +183,8 @@ class _WaitingRoomScreenState extends State<WaitingRoomScreen> {
                     if (canChooseAnotherRoute) ...[
                       OutlinedButton.icon(
                         key: const Key('chooseAnotherRouteButton'),
-                        onPressed: () => context.go('/ride/${ride.id}/routes'),
+                        onPressed: () =>
+                            context.replace('/ride/${ride.id}/routes'),
                         icon: const Icon(Icons.alt_route_rounded),
                         label: const Text('Choose another route'),
                       ),

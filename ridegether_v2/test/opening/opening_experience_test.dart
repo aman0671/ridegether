@@ -91,6 +91,54 @@ void main() {
     expect(completed, isTrue);
   });
 
+  testWidgets('playback watchdog completes when the player call stalls', (
+    tester,
+  ) async {
+    final playbackGate = Completer<void>();
+    final player = _FakeOpeningVideoPlayer(playbackGate: playbackGate);
+    var completions = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: OpeningExperience(
+          player: player,
+          onComplete: () => completions += 1,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(player.played, isTrue);
+    await tester.pump(const Duration(seconds: 8, milliseconds: 1));
+    expect(completions, 1);
+
+    playbackGate.complete();
+    await tester.pump();
+    expect(completions, 1);
+  });
+
+  testWidgets('keeps the dark placeholder until the first video frame', (
+    tester,
+  ) async {
+    final player = _FakeOpeningVideoPlayer(automaticFirstFrame: false);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: OpeningExperience(player: player, onComplete: () {}),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byKey(const Key('opening-video-placeholder')), findsOneWidget);
+    expect(find.byKey(const Key('fake-video-surface')), findsNothing);
+
+    player.renderFirstFrame();
+    await tester.pump();
+
+    expect(find.byKey(const Key('opening-video-placeholder')), findsNothing);
+    expect(find.byKey(const Key('fake-video-surface')), findsOneWidget);
+  });
+
   testWidgets('a full-screen tap skips the static fallback', (tester) async {
     final player = _FakeOpeningVideoPlayer();
     var completed = false;
@@ -168,21 +216,29 @@ class _FakeOpeningVideoPlayer extends ChangeNotifier
   _FakeOpeningVideoPlayer({
     this.failInitialization = false,
     this.initializationGate,
+    this.playbackGate,
+    this.automaticFirstFrame = true,
   });
 
   final bool failInitialization;
   final Completer<void>? initializationGate;
+  final Completer<void>? playbackGate;
+  final bool automaticFirstFrame;
   bool initialized = false;
   bool muted = false;
   bool played = false;
   bool disposed = false;
   bool completed = false;
+  bool renderedFrame = false;
 
   @override
   bool get isInitialized => initialized;
 
   @override
   bool get isCompleted => completed;
+
+  @override
+  bool get hasRenderedFrame => renderedFrame;
 
   @override
   double get aspectRatio => 9 / 16;
@@ -201,7 +257,14 @@ class _FakeOpeningVideoPlayer extends ChangeNotifier
   Future<void> setMuted() async => muted = true;
 
   @override
-  Future<void> play() async => played = true;
+  Future<void> play() async {
+    played = true;
+    if (automaticFirstFrame) {
+      renderedFrame = true;
+      notifyListeners();
+    }
+    await playbackGate?.future;
+  }
 
   @override
   Widget buildView() => const ColoredBox(
@@ -211,6 +274,11 @@ class _FakeOpeningVideoPlayer extends ChangeNotifier
 
   void finish() {
     completed = true;
+    notifyListeners();
+  }
+
+  void renderFirstFrame() {
+    renderedFrame = true;
     notifyListeners();
   }
 

@@ -69,6 +69,13 @@ void main() {
     });
   });
 
+  test('prepareRideRecovery stores identity without starting alerts', () async {
+    await platform.prepareRideRecovery(rideId: 'ride-1', memberId: 'me');
+
+    expect(calls.single.method, 'prepareRideRecovery');
+    expect(calls.single.arguments, {'rideId': 'ride-1', 'memberId': 'me'});
+  });
+
   test(
     'activateSos and updateSos send the presentation label wire keys',
     () async {
@@ -92,6 +99,7 @@ void main() {
         expect(call.arguments, {
           'eventId': 'a',
           'senderName': 'Aman Kumar',
+          'isOwn': false,
           'acknowledged': false,
           'pendingSync': false,
           'locationLabel': 'Rider location unavailable',

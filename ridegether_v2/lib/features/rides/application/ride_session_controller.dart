@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 
 import '../../../core/api/api_failure.dart';
@@ -56,6 +58,7 @@ class RideSessionState {
       RideSessionState._(
         status: RideSessionStatus.waitingRoom,
         ride: created.ride,
+        activeRoute: created.activeRoute,
         members: [created.member],
         myMemberId: created.member.id,
       );
@@ -82,6 +85,16 @@ class RideSessionState {
         : RideSessionStatus.waitingRoom,
     ride: nextRide,
     activeRoute: activeRoute,
+    members: members,
+    locations: locations,
+    events: events,
+    myMemberId: myMemberId,
+  );
+
+  RideSessionState withRouteDetails(Ride nextRide) => RideSessionState._(
+    status: RideSessionStatus.waitingRoom,
+    ride: nextRide,
+    activeRoute: null,
     members: members,
     locations: locations,
     events: events,
@@ -121,6 +134,13 @@ class RideSessionController extends ChangeNotifier {
   RideSessionState _state = const RideSessionState.idle();
   RideSessionState get state => _state;
 
+  void resetForAuthChange() {
+    if (_disposed) return;
+    _operation++;
+    _refreshFuture = null;
+    _setState(const RideSessionState.idle());
+  }
+
   /// Cold-process recovery entry point. The native store supplies only scoped
   /// identity; the backend remains authoritative for membership and ride state.
   Future<bool> restoreActiveRide(String rideId, String memberId) async {
@@ -153,6 +173,7 @@ class RideSessionController extends ChangeNotifier {
   }
 
   Future<void> createRide({
+    String? operationId,
     required String displayName,
     String? name,
     required String originPlaceId,
@@ -165,9 +186,11 @@ class RideSessionController extends ChangeNotifier {
     required double destinationLng,
     String travelMode = 'TWO_WHEELER',
     int behindThresholdM = 800,
+    RouteCandidate? selectedRoute,
   }) {
     return _run((_) async {
       final created = await _api.createRide(
+        operationId: operationId ?? _newOperationId(),
         displayName: displayName,
         name: name,
         originPlaceId: originPlaceId,
@@ -180,14 +203,19 @@ class RideSessionController extends ChangeNotifier {
         destinationLng: destinationLng,
         travelMode: travelMode,
         behindThresholdM: behindThresholdM,
+        selectedRoute: selectedRoute,
       );
       return RideSessionState.fromCreatedRide(created);
     });
   }
 
-  Future<void> join(String code, String displayName) {
+  Future<void> join(String code, String displayName, {String? operationId}) {
     return _run((_) async {
-      final result = await _api.joinRide(code, displayName);
+      final result = await _api.joinRide(
+        code,
+        displayName,
+        operationId: operationId,
+      );
       return RideSessionState.fromRideState(result);
     });
   }
@@ -201,6 +229,36 @@ class RideSessionController extends ChangeNotifier {
     });
   }
 
+  Future<void> updateRideDetails({
+    required String originPlaceId,
+    required String originName,
+    required double originLat,
+    required double originLng,
+    required String destinationPlaceId,
+    required String destinationName,
+    required double destinationLat,
+    required double destinationLng,
+  }) {
+    return _run((previous) async {
+      final ride = previous.ride;
+      if (ride == null) return previous;
+
+      final updated = await _api.updateRideDetails(
+        rideId: ride.id,
+        originPlaceId: originPlaceId,
+        originName: originName,
+        originLat: originLat,
+        originLng: originLng,
+        destinationPlaceId: destinationPlaceId,
+        destinationName: destinationName,
+        destinationLat: destinationLat,
+        destinationLng: destinationLng,
+      );
+
+      return previous.withRouteDetails(updated);
+    });
+  }
+
   Future<void> setTravelMode(String travelMode) {
     return _run((previous) async {
       final ride = previous.ride;
@@ -210,11 +268,11 @@ class RideSessionController extends ChangeNotifier {
     });
   }
 
-  Future<void> startRide() {
+  Future<void> startRide({String? operationId}) {
     return _run((previous) async {
       final ride = previous.ride;
       if (ride == null) return previous;
-      final updated = await _api.startRide(ride.id);
+      final updated = await _api.startRide(ride.id, operationId: operationId);
       return previous.withRide(updated);
     });
   }
@@ -304,4 +362,17 @@ class RideSessionController extends ChangeNotifier {
     _state = next;
     notifyListeners();
   }
+}
+
+String _newOperationId() {
+  final random = Random.secure();
+  final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  final hex = bytes
+      .map((value) => value.toRadixString(16).padLeft(2, '0'))
+      .join();
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-'
+      '${hex.substring(20)}';
 }

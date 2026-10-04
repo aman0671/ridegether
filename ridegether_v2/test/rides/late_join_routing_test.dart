@@ -1,6 +1,11 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ridegether_v2/features/android_auto/application/car_prepared_operation_controller.dart';
+import 'package:ridegether_v2/features/android_auto/data/car_prepared_operation_store.dart';
+import 'package:ridegether_v2/features/android_auto/domain/car_prepared_operation.dart';
 import 'package:ridegether_v2/features/rides/application/ride_session_controller.dart';
 import 'package:ridegether_v2/features/rides/data/ride_api.dart';
+import 'package:ridegether_v2/features/rides/presentation/join_ride_screen.dart';
 
 class FakeRideApiClient implements RideApiClient {
   FakeRideApiClient(this.response);
@@ -34,6 +39,61 @@ Map<String, dynamic> rideJson(String status) => {
 };
 
 void main() {
+  testWidgets(
+    'Android Auto Join preparation previews then requires explicit handoff',
+    (tester) async {
+      final client = _RecordingRideApiClient({'ride': rideJson('active')});
+      final api = RideApi(client);
+      final session = RideSessionController(api);
+      final prepared = CarPreparedOperationController(
+        rideApi: api,
+        sessionController: session,
+        store: MemoryCarPreparedOperationStore(),
+        currentUserId: () => 'user-1',
+        newId: () => 'handoff-join-1',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: JoinRideScreen(
+            sessionController: session,
+            rideApi: api,
+            preparedOperationController: prepared,
+          ),
+        ),
+      );
+      await tester.enterText(
+        find.byKey(const Key('joinCodeField')),
+        'abcd1234',
+      );
+      await tester.enterText(
+        find.byKey(const Key('joinDisplayNameField')),
+        'Rider',
+      );
+      await tester.pump();
+
+      final prepareButton = find.byKey(
+        const Key('prepareJoinForAndroidAutoButton'),
+      );
+      expect(tester.widget<OutlinedButton>(prepareButton).onPressed, isNotNull);
+      await tester.ensureVisible(prepareButton);
+      await tester.tap(prepareButton);
+      await tester.pumpAndSettle();
+      expect(client.bodies, [
+        {'action': 'preview', 'code': 'ABCD-1234'},
+      ]);
+      expect(find.text('Ride in progress'), findsOneWidget);
+      expect(prepared.record!.handoff, isNull);
+
+      await tester.tap(find.text('Continue on Android Auto'));
+      await tester.pumpAndSettle();
+      expect(prepared.record!.handoff!.state, CarHandoffState.carReady);
+      expect(client.bodies, [
+        {'action': 'preview', 'code': 'ABCD-1234'},
+      ]);
+      expect(client.bodies.where((body) => body['action'] == 'join'), isEmpty);
+    },
+  );
+
   test(
     'joining a waiting ride routes to the waiting room, not live navigation',
     () async {
@@ -84,4 +144,17 @@ void main() {
     expect(controller.state.status, RideSessionStatus.error);
     expect(controller.state.errorMessage, isNot(contains('ride_not_found')));
   });
+}
+
+final class _RecordingRideApiClient implements RideApiClient {
+  _RecordingRideApiClient(this.response);
+
+  final Map<String, dynamic> response;
+  final List<Map<String, dynamic>> bodies = [];
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
+    bodies.add(body);
+    return response;
+  }
 }

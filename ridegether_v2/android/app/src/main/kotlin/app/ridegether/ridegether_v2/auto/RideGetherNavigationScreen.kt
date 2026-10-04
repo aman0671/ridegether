@@ -2,8 +2,8 @@ package app.ridegether.ridegether_v2.auto
 
 import android.content.Context
 import android.app.Application
+import android.util.Log
 import androidx.car.app.AppManager
-import androidx.car.app.CarToast
 import androidx.car.app.CarContext
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
@@ -23,6 +23,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Observer
 import app.ridegether.ridegether_v2.R
 import app.ridegether.ridegether_v2.alerts.RideAlertBridge
+import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.libraries.mapsplatform.turnbyturn.model.NavInfo
 import com.google.android.libraries.navigation.AudioGuidanceSettings
 import com.google.android.libraries.navigation.NavigationApi
@@ -40,7 +41,17 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
     private var navigationAudioMuted = true
     private var navigationEnded = false
     private var destroyed = false
+    private var activeSosAlertId: Int? = null
+    private var activeSosRenderKey: CarSosAlertRenderKey? = null
+    private var activeMessageEventId: String? = null
+    private var observedAlertBridge: RideAlertBridge? = null
     private val messageHistory = mutableListOf<RideGetherCarMessage>()
+    private val carSosObserver: (Map<String, Any?>?) -> Unit = { presentation ->
+        if (!destroyed) showCurrentSos(presentation)
+    }
+    private val carMessageObserver: (Map<String, Any?>) -> Unit = { presentation ->
+        if (!destroyed) showCurrentMessage(presentation)
+    }
 
     private val navInfoObserver = Observer<NavInfo> { navInfo ->
         if (navigationEnded) return@Observer
@@ -68,8 +79,17 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
         }
         lifecycle.addObserver(
             object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) {
+                    attachCarSosObserver()
+                }
+
+                override fun onStop(owner: LifecycleOwner) {
+                    detachCarSosObserver()
+                }
+
                 override fun onDestroy(owner: LifecycleOwner) {
                     destroyed = true
+                    detachCarSosObserver()
                     GoogleMapsNavigatorHolder.removeNavInfoObserver(navInfoObserver)
                     GoogleMapsNavigatorHolder.unregisterTurnByTurnService()
                 }
@@ -138,7 +158,23 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
                         },
                     )
                 )
-                .setMapActionStrip(ActionStrip.Builder().addAction(Action.PAN).build())
+                .setMapActionStrip(
+                    buildMapActionStrip(
+                        icons =
+                            mapOf(
+                                RideGetherMapAction.ZOOM_OUT to
+                                    iconFor(carContext, R.drawable.ic_zoom_out),
+                                RideGetherMapAction.ZOOM_IN to
+                                    iconFor(carContext, R.drawable.ic_zoom_in),
+                            ),
+                        onZoomOut = {
+                            mGoogleMap?.animateCamera(CameraUpdateFactory.zoomOut())
+                        },
+                        onZoomIn = {
+                            mGoogleMap?.animateCamera(CameraUpdateFactory.zoomIn())
+                        },
+                    )
+                )
         AndroidAutoNavInfoMapper.routingInfo(latestNavInfo)?.let { routing ->
             builder.setNavigationInfo(
                 RoutingInfo.Builder()
@@ -181,6 +217,69 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
         RideAlertBridge.current()?.dispatchAction(action)
     }
 
+    private fun attachCarSosObserver() {
+        val bridge = RideAlertBridge.current() ?: return
+        if (observedAlertBridge === bridge) return
+        detachCarSosObserver()
+        observedAlertBridge = bridge
+        bridge.addCarSosObserver(carSosObserver)
+        bridge.addCarMessageObserver(carMessageObserver)
+    }
+
+    private fun detachCarSosObserver() {
+        observedAlertBridge?.removeCarSosObserver(carSosObserver)
+        observedAlertBridge?.removeCarMessageObserver(carMessageObserver)
+        observedAlertBridge = null
+    }
+
+    private fun showCurrentMessage(presentation: Map<*, *>) {
+        val eventId = presentation["eventId"] as? String ?: return
+        if (activeMessageEventId == eventId) return
+        val alert = buildMessageAlert(presentation) ?: return
+        runCatching {
+            carContext.getCarService(AppManager::class.java).showAlert(alert)
+        }.onSuccess {
+            activeMessageEventId = eventId
+            Log.d("RideGetherCarMessage", "showAlert=success")
+        }.onFailure { error ->
+            Log.e(
+                "RideGetherCarMessage",
+                "showAlert=failure type=${error.javaClass.simpleName} message=${error.message}",
+            )
+        }
+    }
+
+    private fun showCurrentSos(presentation: Map<*, *>?) {
+        val appManager = carContext.getCarService(AppManager::class.java)
+        if (presentation == null) {
+            activeSosAlertId?.let(appManager::dismissAlert)
+            activeSosAlertId = null
+            activeSosRenderKey = null
+            return
+        }
+        val renderKey = sosAlertRenderKey(presentation) ?: return
+        if (activeSosRenderKey == renderKey) return
+        val eventId = renderKey.eventId
+        val nextAlertId = sosAlertId(eventId)
+        if (activeSosAlertId != nextAlertId) {
+            activeSosAlertId?.let(appManager::dismissAlert)
+        }
+        runCatching {
+            appManager.showAlert(buildSosAlert(presentation))
+            activeSosAlertId = nextAlertId
+            activeSosRenderKey = renderKey
+        }
+    }
+
+    private fun dismissSos(eventId: String) {
+        val alertId = sosAlertId(eventId)
+        carContext.getCarService(AppManager::class.java).dismissAlert(alertId)
+        if (activeSosAlertId == alertId) {
+            activeSosAlertId = null
+            activeSosRenderKey = null
+        }
+    }
+
     private fun toggleNavigationAudio(): Boolean {
         val muted = !navigationAudioMuted
         navigationAudioMuted = muted
@@ -215,18 +314,13 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
     /** Custom events sent from Flutter via `sendCustomNavigationAutoEvent`. */
     override fun onCustomNavigationAutoEventFromFlutter(event: String, data: Any) {
         val map = data as? Map<*, *> ?: return
-        val appManager = carContext.getCarService(AppManager::class.java)
         when (event) {
-            "showSos" -> appManager.showAlert(buildSosAlert(map))
+            "showSos" -> showCurrentSos(map)
             "resolveSos" -> {
                 val eventId = map["eventId"] as? String ?: return
-                appManager.dismissAlert(sosAlertId(eventId))
+                dismissSos(eventId)
             }
-            "showMessage" -> {
-                val sender = map["sender"] as? String ?: "Rider"
-                val text = map["text"] as? String ?: return
-                appManager.showToast("$sender: $text", CarToast.LENGTH_LONG)
-            }
+            "showMessage" -> showCurrentMessage(map)
             "syncMessages" -> {
                 val messages = map["messages"] as? List<*> ?: return
                 messageHistory.clear()
@@ -256,6 +350,7 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
     private fun buildSosAlert(map: Map<*, *>): Alert {
         val eventId = map["eventId"] as? String ?: ""
         val senderName = map["senderName"] as? String ?: "Rider"
+        val isOwn = map["isOwn"] as? Boolean ?: false
         val acknowledged = map["acknowledged"] as? Boolean ?: false
         val pendingSync = map["pendingSync"] as? Boolean ?: false
         val locationLabel = map["locationLabel"] as? String ?: ""
@@ -267,11 +362,12 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
         val builder =
             Alert.Builder(
                     sosAlertId(eventId),
-                    CarText.create("SOS — $senderName"),
+                    CarText.create(if (isOwn) "SOS sent to your ride" else "SOS — $senderName"),
                     Alert.DURATION_SHOW_INDEFINITELY.toLong(),
                 )
                 .setSubtitle(CarText.create(subtitle))
-                .addAction(
+        if (!isOwn) {
+            builder.addAction(
                     Action.Builder()
                         .setTitle("Show rider")
                         .setOnClickListener {
@@ -280,7 +376,8 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
                         }
                         .build()
                 )
-        if (!acknowledged) {
+        }
+        if (!isOwn && !acknowledged) {
             builder.addAction(
                 Action.Builder()
                     .setTitle("Acknowledge")
@@ -325,8 +422,71 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
             }
             return builder.build()
         }
+
+        fun buildMapActionStrip(
+            icons: Map<RideGetherMapAction, CarIcon>,
+            onZoomOut: () -> Unit,
+            onZoomIn: () -> Unit,
+        ): ActionStrip {
+            val callbacks =
+                mapOf(
+                    RideGetherMapAction.ZOOM_OUT to onZoomOut,
+                    RideGetherMapAction.ZOOM_IN to onZoomIn,
+                )
+            val builder = ActionStrip.Builder()
+            for (action in RideGetherMapActionStripSpec.actions) {
+                if (action == RideGetherMapAction.PAN) {
+                    builder.addAction(Action.PAN)
+                } else {
+                    builder.addAction(
+                        Action.Builder()
+                            .setIcon(requireNotNull(icons[action]))
+                            .setOnClickListener(requireNotNull(callbacks[action]))
+                            .build()
+                    )
+                }
+            }
+            return builder.build()
+        }
+
+        fun buildMessageAlert(map: Map<*, *>): Alert? {
+            map["eventId"] as? String ?: return null
+            val sender = map["sender"] as? String ?: "Rider"
+            val text = map["text"] as? String ?: return null
+            return Alert.Builder(
+                    MESSAGE_ALERT_ID,
+                    CarText.create(sender),
+                    MESSAGE_ALERT_DURATION_MILLIS,
+                )
+                .setSubtitle(CarText.create(text))
+                .build()
+        }
+
+        internal fun sosAlertRenderKey(map: Map<*, *>): CarSosAlertRenderKey? {
+            val eventId = map["eventId"] as? String ?: return null
+            return CarSosAlertRenderKey(
+                eventId = eventId,
+                senderName = map["senderName"] as? String ?: "Rider",
+                isOwn = map["isOwn"] as? Boolean ?: false,
+                acknowledged = map["acknowledged"] as? Boolean ?: false,
+                pendingSync = map["pendingSync"] as? Boolean ?: false,
+                syncError = map["syncError"] as? String,
+            )
+        }
+
+        private const val MESSAGE_ALERT_DURATION_MILLIS = 5_000L
+        private const val MESSAGE_ALERT_ID = 0x4D5347
     }
 }
+
+internal data class CarSosAlertRenderKey(
+    val eventId: String,
+    val senderName: String,
+    val isOwn: Boolean,
+    val acknowledged: Boolean,
+    val pendingSync: Boolean,
+    val syncError: String?,
+)
 
 /** One of the four driver-safe navigation-template actions. */
 enum class RideGetherAutoAction { SOS, MESSAGE, TOGGLE_AUDIO, END_NAVIGATION }
@@ -345,6 +505,17 @@ object RideGetherActionStripSpec {
                 if (navigationAudioMuted) "Unmute" else "Mute",
             ),
             RideGetherAutoActionSpec(RideGetherAutoAction.END_NAVIGATION, "End navigation"),
+        )
+}
+
+enum class RideGetherMapAction { PAN, ZOOM_OUT, ZOOM_IN }
+
+object RideGetherMapActionStripSpec {
+    val actions =
+        listOf(
+            RideGetherMapAction.PAN,
+            RideGetherMapAction.ZOOM_OUT,
+            RideGetherMapAction.ZOOM_IN,
         )
 }
 

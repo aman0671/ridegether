@@ -215,6 +215,39 @@ void main() {
     },
   );
 
+  test('invalid server route fails after permission readiness without starting navigation', () async {
+    controller = NavigationSessionController(
+      navigationService: service,
+      permissionService: LocationPermissionService(_GrantedPermissions()),
+      route: const CanonicalRoute(
+        version: 8,
+        routeToken: 'invalid-route-token',
+        encodedPolyline: 'not-a-valid-polyline',
+        distanceM: 100,
+        durationS: 10,
+        originLat: 0,
+        originLng: 0,
+        destinationLat: 0,
+        destinationLng: 0.01,
+      ),
+    );
+
+    await expectLater(
+      controller.start(),
+      throwsA(
+        isA<NavigationException>().having(
+          (error) => error.code,
+          'code',
+          NavigationErrorCode.routeRejected,
+        ),
+      ),
+    );
+
+    expect(await controller.permissionReady, isTrue);
+    expect(controller.currentStatus, NavigationStatus.error);
+    expect(service.calls, isEmpty);
+  });
+
   test(
     'stopped guidance cannot restart from later off-route samples',
     () async {
@@ -424,7 +457,30 @@ void main() {
     ]);
   });
 
-  test('applies the ride audio choice after every guidance start', () async {
+  test(
+    'disposes native tracking before downstream stream closure can block',
+    () async {
+      final start = controller.start();
+      await settle();
+      service.locations.add(
+        const NavigationLocation(latitude: 0, longitude: 0.001),
+      );
+      await start;
+      final progress = controller.progressSamples.listen((_) {});
+      progress.pause();
+
+      final disposal = controller.dispose();
+      await settle();
+      final nativeTrackingStopped = service.calls.contains('dispose');
+      progress.resume();
+      await progress.cancel();
+      await disposal;
+
+      expect(nativeTrackingStopped, isTrue);
+    },
+  );
+
+  test('applies the ride audio choice before every guidance start', () async {
     final audioService = _AudioNavigationService();
     final audioController = NavigationSessionController(
       navigationService: audioService,
@@ -438,7 +494,7 @@ void main() {
     );
     await start;
 
-    expect(audioService.calls, containsAllInOrder(['start', 'audio:true']));
+    expect(audioService.calls, containsAllInOrder(['audio:true', 'start']));
     await audioController.setAudioMuted(false);
 
     for (var i = 0; i < 3; i++) {
@@ -450,7 +506,7 @@ void main() {
     await settle();
     expect(
       audioService.calls,
-      containsAllInOrder(['rejoin:7', 'start', 'audio:false']),
+      containsAllInOrder(['rejoin:7', 'audio:false', 'start']),
     );
     await audioController.dispose();
   });

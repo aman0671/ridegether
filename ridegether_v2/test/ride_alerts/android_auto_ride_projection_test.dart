@@ -46,15 +46,20 @@ RideEvent _messageEvent({
   required String memberId,
   required String text,
   int version = 0,
-}) => RideEvent.fromJson(
-  _eventJson(
+  int createdOffsetSeconds = 0,
+}) {
+  final json = _eventJson(
     id,
     memberId: memberId,
     message: true,
     text: text,
     version: version,
-  ),
-);
+  );
+  json['createdAt'] = _epoch
+      .add(Duration(seconds: createdOffsetSeconds))
+      .toIso8601String();
+  return RideEvent.fromJson(json);
+}
 
 class _NoopApiClient implements RideApiClient {
   @override
@@ -68,6 +73,11 @@ class _FakePlatform implements RideAlertPlatform {
   final _actions = StreamController<RideAlertAction>.broadcast();
   @override
   Stream<RideAlertAction> get actions => _actions.stream;
+  @override
+  Future<void> prepareRideRecovery({
+    required String rideId,
+    required String memberId,
+  }) async {}
   @override
   Future<void> startRide({
     required String rideId,
@@ -229,9 +239,19 @@ void main() {
           .last;
       expect(shown.name, 'showSos');
       expect((shown.data as Map)['eventId'], 'a');
+      expect((shown.data as Map)['isOwn'], isFalse);
       expect((shown.data as Map)['acknowledged'], false);
     },
   );
+
+  test('marks the sender own SOS for role-aware car actions', () async {
+    await projection.attach();
+    await coordinator.mergeEvents([_sosEvent(id: 'own', memberId: 'me')]);
+    await _flush();
+
+    final shown = carSurface.sentEvents.lastWhere((e) => e.name == 'showSos');
+    expect((shown.data as Map)['isOwn'], isTrue);
+  });
 
   test('car attachment projects alerts without replaying audio', () async {
     await projection.attach();
@@ -280,6 +300,79 @@ void main() {
       final data = shown.single.data as Map<String, Object?>;
       expect(data['eventId'], 'm-1');
       expect(data['text'], 'Slow down');
+    },
+  );
+
+  test(
+    'attachment syncs message history without replaying a stale banner',
+    () async {
+      await coordinator.mergeEvents([
+        _messageEvent(
+          id: 'history',
+          memberId: 'other',
+          text: 'Earlier message',
+        ),
+      ]);
+
+      await projection.attach();
+      await _flush();
+
+      expect(
+        carSurface.sentEvents.where((event) => event.name == 'syncMessages'),
+        isNotEmpty,
+      );
+      expect(
+        carSurface.sentEvents.where((event) => event.name == 'showMessage'),
+        isEmpty,
+      );
+    },
+  );
+
+  test('a message batch projects only the newest remote message', () async {
+    await projection.attach();
+    await coordinator.mergeEvents([
+      _messageEvent(id: 'm-1', memberId: 'other', text: 'First'),
+      _messageEvent(
+        id: 'm-2',
+        memberId: 'other',
+        text: 'Second',
+        createdOffsetSeconds: 1,
+      ),
+      _messageEvent(
+        id: 'm-3',
+        memberId: 'other',
+        text: 'Newest',
+        createdOffsetSeconds: 2,
+      ),
+    ]);
+    await _flush();
+
+    final shown = carSurface.sentEvents
+        .where((event) => event.name == 'showMessage')
+        .toList();
+    expect(shown, hasLength(1));
+    expect((shown.single.data as Map)['eventId'], 'm-3');
+  });
+
+  test(
+    'message received during SOS stays in history without appearing later',
+    () async {
+      await projection.attach();
+      await coordinator.mergeEvents([_sosEvent()]);
+      await coordinator.mergeEvents([
+        _messageEvent(id: 'during-sos', memberId: 'other', text: 'Wait'),
+      ]);
+      await coordinator.mergeEvents([_sosEvent(resolved: true, version: 1)]);
+      await _flush();
+
+      expect(
+        carSurface.sentEvents.where((event) => event.name == 'showMessage'),
+        isEmpty,
+      );
+      final sync = carSurface.sentEvents
+          .where((event) => event.name == 'syncMessages')
+          .last;
+      expect((sync.data as Map<String, Object?>)['messages'], hasLength(1));
     },
   );
 

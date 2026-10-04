@@ -115,18 +115,29 @@ class RideAlertService : Service() {
 
     private fun handleSos(intent: Intent, activate: Boolean) {
         val eventId = intent.getStringExtra(EXTRA_EVENT_ID) ?: return
-        val acknowledged = intent.getBooleanExtra(EXTRA_ACKNOWLEDGED, false)
+        val locallyAcknowledged =
+            store.pendingAcknowledgements.any { pending -> pending.eventId == eventId }
+        val acknowledged =
+            intent.getBooleanExtra(EXTRA_ACKNOWLEDGED, false) || locallyAcknowledged
         presentations[eventId] =
             SosPresentationWire(
                 eventId = eventId,
                 senderName = intent.getStringExtra(EXTRA_SENDER_NAME).orEmpty(),
+                isOwn = intent.getBooleanExtra(EXTRA_IS_OWN, false),
                 acknowledged = acknowledged,
                 pendingSync = intent.getBooleanExtra(EXTRA_PENDING_SYNC, false),
                 locationLabel = intent.getStringExtra(EXTRA_LOCATION_LABEL).orEmpty(),
                 routeLabel = intent.getStringExtra(EXTRA_ROUTE_LABEL).orEmpty(),
                 syncError = intent.getStringExtra(EXTRA_SYNC_ERROR),
             )
-        activeSosIds = RideAlertReducer.present(activeSosIds, eventId, activate, acknowledged)
+        activeSosIds =
+            RideAlertReducer.present(
+                activeSosIds,
+                eventId,
+                activate,
+                acknowledged,
+                locallyAcknowledged,
+            )
         persistPresentations()
         store.activeSosIds = activeSosIds
         reconcileAlarm()
@@ -140,6 +151,7 @@ class RideAlertService : Service() {
                 ?: SosPresentationWire(
                     eventId = eventId,
                     senderName = "",
+                    isOwn = false,
                     acknowledged = true,
                     pendingSync = true,
                     locationLabel = "",
@@ -288,8 +300,9 @@ class RideAlertService : Service() {
             notificationManager.cancel(SOS_NOTIFICATION_ID)
             return
         }
-        // The most urgent unacknowledged SOS drives the ongoing notification content.
-        val current = presentations.values.firstOrNull { !it.acknowledged } ?: presentations.values.first()
+        // Incoming unacknowledged SOS takes priority over the sender's own SOS.
+        val current = presentations.values.firstOrNull { !it.isOwn && !it.acknowledged }
+            ?: presentations.values.first()
         notificationManager.notify(SOS_NOTIFICATION_ID, buildSosNotification(current))
     }
 
@@ -316,10 +329,22 @@ class RideAlertService : Service() {
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+        val openRideIntent =
+            PendingIntent.getActivity(
+                this,
+                (presentation.eventId + "_open").hashCode(),
+                Intent(this, MainActivity::class.java).apply {
+                    putExtra(EXTRA_RIDE_ID, store.rideId)
+                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
         val builder =
             NotificationCompat.Builder(this, CHANNEL_SOS)
                 .setSmallIcon(android.R.drawable.ic_dialog_alert)
-                .setContentTitle("SOS — ${presentation.senderName}")
+                .setContentTitle(
+                    if (presentation.isOwn) "SOS sent to your ride" else "SOS — ${presentation.senderName}",
+                )
                 .setContentText(
                     presentation.syncError
                         ?: if (presentation.pendingSync) "Acknowledged — waiting to sync" else presentation.routeLabel,
@@ -329,8 +354,13 @@ class RideAlertService : Service() {
                 .setOnlyAlertOnce(true)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
-                .addAction(0, "Show rider", showRiderIntent)
-        if (!presentation.acknowledged) {
+                .setContentIntent(openRideIntent)
+        if (presentation.isOwn) {
+            builder.addAction(0, "Open ride", openRideIntent)
+        } else {
+            builder.addAction(0, "Show rider", showRiderIntent)
+        }
+        if (!presentation.isOwn && !presentation.acknowledged) {
             builder.addAction(0, "Acknowledge", acknowledgeIntent)
         }
         return builder.build()
@@ -343,6 +373,7 @@ class RideAlertService : Service() {
                 JSONObject()
                     .put("eventId", presentation.eventId)
                     .put("senderName", presentation.senderName)
+                    .put("isOwn", presentation.isOwn)
                     .put("acknowledged", presentation.acknowledged)
                     .put("pendingSync", presentation.pendingSync)
                     .put("locationLabel", presentation.locationLabel)
@@ -363,6 +394,7 @@ class RideAlertService : Service() {
                     SosPresentationWire(
                         eventId = item.getString("eventId"),
                         senderName = item.optString("senderName"),
+                        isOwn = item.optBoolean("isOwn"),
                         acknowledged = item.optBoolean("acknowledged"),
                         pendingSync = item.optBoolean("pendingSync"),
                         locationLabel = item.optString("locationLabel"),
@@ -421,6 +453,7 @@ class RideAlertService : Service() {
     private data class SosPresentationWire(
         val eventId: String,
         val senderName: String,
+        val isOwn: Boolean,
         val acknowledged: Boolean,
         val pendingSync: Boolean,
         val locationLabel: String,
@@ -447,6 +480,7 @@ class RideAlertService : Service() {
         private const val EXTRA_SENDER = "sender"
         private const val EXTRA_TEXT = "text"
         private const val EXTRA_SENDER_NAME = "sender_name"
+        private const val EXTRA_IS_OWN = "is_own"
         private const val EXTRA_ACKNOWLEDGED = "acknowledged"
         private const val EXTRA_PENDING_SYNC = "pending_sync"
         private const val EXTRA_LOCATION_LABEL = "location_label"
@@ -486,6 +520,7 @@ class RideAlertService : Service() {
                 this.action = action
                 putExtra(EXTRA_EVENT_ID, arguments?.get("eventId") as? String)
                 putExtra(EXTRA_SENDER_NAME, arguments?.get("senderName") as? String)
+                putExtra(EXTRA_IS_OWN, arguments?.get("isOwn") as? Boolean ?: false)
                 putExtra(EXTRA_ACKNOWLEDGED, arguments?.get("acknowledged") as? Boolean ?: false)
                 putExtra(EXTRA_PENDING_SYNC, arguments?.get("pendingSync") as? Boolean ?: false)
                 putExtra(EXTRA_LOCATION_LABEL, arguments?.get("locationLabel") as? String)

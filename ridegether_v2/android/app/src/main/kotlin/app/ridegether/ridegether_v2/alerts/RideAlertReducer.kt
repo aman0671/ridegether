@@ -13,10 +13,20 @@ sealed interface RideAlertCommand {
 
 /** Pure reducer for the active-SOS-alarm set. Urgent audio continues while the result is non-empty. */
 object RideAlertReducer {
-    fun present(active: Set<String>, eventId: String, activate: Boolean, acknowledged: Boolean): Set<String> =
-        if (activate && !acknowledged) reduce(active, RideAlertCommand.Activate(eventId))
-        else if (acknowledged) reduce(active, RideAlertCommand.Acknowledge(eventId))
-        else active
+    fun present(
+        active: Set<String>,
+        eventId: String,
+        activate: Boolean,
+        acknowledged: Boolean,
+        locallyAcknowledged: Boolean = false,
+    ): Set<String> =
+        if (activate && !acknowledged && !locallyAcknowledged) {
+            reduce(active, RideAlertCommand.Activate(eventId))
+        } else if (acknowledged || locallyAcknowledged) {
+            reduce(active, RideAlertCommand.Acknowledge(eventId))
+        } else {
+            active
+        }
 
     fun reduce(activeSosIds: Set<String>, command: RideAlertCommand): Set<String> =
         when (command) {

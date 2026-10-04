@@ -11,6 +11,7 @@ abstract class OpeningVideoPlayer implements Listenable {
 
   bool get isInitialized;
   bool get isCompleted;
+  bool get hasRenderedFrame;
   double get aspectRatio;
   Duration get duration;
   Widget buildView();
@@ -27,6 +28,10 @@ class AssetOpeningVideoPlayer extends OpeningVideoPlayer {
 
   @override
   bool get isCompleted => _controller.value.isCompleted;
+
+  @override
+  bool get hasRenderedFrame =>
+      _controller.value.position > Duration.zero || isCompleted;
 
   @override
   double get aspectRatio => _controller.value.aspectRatio;
@@ -82,6 +87,7 @@ class _OpeningExperienceState extends State<OpeningExperience> {
   bool _started = false;
   bool _reducedMotion = false;
   bool _videoReady = false;
+  bool _videoVisible = false;
   bool _videoFailed = false;
   bool _completed = false;
 
@@ -113,10 +119,9 @@ class _OpeningExperienceState extends State<OpeningExperience> {
       await _player.setMuted();
       if (!mounted) return;
       setState(() => _videoReady = true);
-      await _player.play();
-      if (!mounted) return;
       final timeout = _player.duration + const Duration(seconds: 2);
       _completionTimer = Timer(timeout, _complete);
+      await _player.play();
     } catch (_) {
       if (!mounted) return;
       setState(() => _videoFailed = true);
@@ -125,6 +130,9 @@ class _OpeningExperienceState extends State<OpeningExperience> {
   }
 
   void _handlePlayerChanged() {
+    if (!_videoVisible && _player.hasRenderedFrame && mounted) {
+      setState(() => _videoVisible = true);
+    }
     if (_player.isCompleted) _complete();
   }
 
@@ -165,14 +173,17 @@ class _OpeningExperienceState extends State<OpeningExperience> {
         child: Semantics(
           label: 'RideGether opening video',
           child: SizedBox.expand(
-            child: _videoReady
+            child: _videoReady && _videoVisible
                 ? Center(
                     child: AspectRatio(
                       aspectRatio: aspectRatio,
                       child: _player.buildView(),
                     ),
                   )
-                : const ColoredBox(color: Colors.black),
+                : const ColoredBox(
+                    key: ValueKey('opening-video-placeholder'),
+                    color: Colors.black,
+                  ),
           ),
         ),
       );

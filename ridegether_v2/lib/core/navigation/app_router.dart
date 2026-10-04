@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
@@ -7,10 +8,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../features/account/application/account_controller.dart';
 import '../../features/account/application/sign_in_prompt_controller.dart';
 import '../../features/account/presentation/account_screen.dart';
+import '../../features/android_auto/application/car_prepared_operation_controller.dart';
 import '../../features/ride_alerts/infrastructure/android_ride_alert_platform.dart';
 import '../../features/rides/application/ride_session_controller.dart';
 import '../../features/group_riding/data/rider_avatar_repository.dart';
 import '../../features/rides/data/ride_api.dart';
+import '../../features/rides/presentation/car_create_route_screen.dart';
 import '../../features/rides/presentation/create_ride_screen.dart';
 import '../../features/rides/presentation/home_screen.dart';
 import '../../features/rides/presentation/join_ride_screen.dart';
@@ -27,17 +30,49 @@ class AppRouter {
     this.avatarRepository,
     this.supabaseClient,
     this.mapId,
+    this.routeMapBuilder,
     this.accountController,
     this.signInPromptController,
-  }) : sessionController = RideSessionController(rideApi);
+    this.preparedOperationController,
+    RideSessionController? sessionController,
+  }) : sessionController = sessionController ?? RideSessionController(rideApi) {
+    final client = supabaseClient;
+    if (client != null && accountController != null) {
+      _authSubscription = client.auth.onAuthStateChange.listen(
+        (data) {
+          if (data.event == AuthChangeEvent.passwordRecovery) {
+            router.go('/account?mode=recovery');
+          }
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (kDebugMode) {
+            debugPrint('Auth state listener failed: ${error.runtimeType}');
+          }
+        },
+      );
+    }
+  }
 
   final RideApi rideApi;
   final RiderAvatarRepository? avatarRepository;
   final SupabaseClient? supabaseClient;
   final String? mapId;
+  final RouteMapBuilder? routeMapBuilder;
   final AccountController? accountController;
   final SignInPromptController? signInPromptController;
-  RideSessionController sessionController;
+  CarPreparedOperationController? preparedOperationController;
+  StreamSubscription<AuthState>? _authSubscription;
+  final RideSessionController sessionController;
+
+  void attachPreparedOperationController(
+    CarPreparedOperationController controller,
+  ) {
+    final existing = preparedOperationController;
+    if (existing != null && !identical(existing, controller)) {
+      throw StateError('Prepared-operation controller already attached');
+    }
+    preparedOperationController = controller;
+  }
 
   late final GoRouter router = GoRouter(
     initialLocation: _initialLocation,
@@ -47,6 +82,7 @@ class AppRouter {
         builder: (context, state) => HomeScreen(
           accountController: accountController,
           signInPromptController: signInPromptController,
+          sessionController: sessionController,
         ),
       ),
       if (accountController != null)
@@ -58,6 +94,8 @@ class AppRouter {
             sessionController: sessionController,
             onDeletionComplete: _clearAfterAccountDeletion,
             onReturnHome: () => router.go('/'),
+            initialSignIn: state.uri.queryParameters['mode'] == 'signin',
+            initialRecovery: state.uri.queryParameters['mode'] == 'recovery',
           ),
         ),
       GoRoute(
@@ -68,6 +106,27 @@ class AppRouter {
             rideApi: rideApi,
             sessionController: sessionController,
             avatarRepository: avatarRepository,
+            preparedOperationController: preparedOperationController,
+          );
+        },
+      ),
+      GoRoute(
+        path: '/create/android-auto',
+        builder: (context, state) {
+          final draft = state.extra;
+          final controller = preparedOperationController;
+          if (draft is! CarCreateDraft || controller == null) {
+            return CreateRideScreen(
+              rideApi: rideApi,
+              sessionController: sessionController,
+              avatarRepository: avatarRepository,
+              preparedOperationController: controller,
+            );
+          }
+          return CarCreateRouteScreen(
+            rideApi: rideApi,
+            preparedOperationController: controller,
+            draft: draft,
           );
         },
       ),
@@ -78,6 +137,8 @@ class AppRouter {
           return JoinRideScreen(
             sessionController: sessionController,
             avatarRepository: avatarRepository,
+            rideApi: rideApi,
+            preparedOperationController: preparedOperationController,
           );
         },
       ),
@@ -86,6 +147,7 @@ class AppRouter {
         builder: (context, state) => RouteChoiceScreen(
           rideApi: rideApi,
           sessionController: sessionController,
+          routeMapBuilder: routeMapBuilder,
         ),
       ),
       GoRoute(
@@ -106,6 +168,12 @@ class AppRouter {
     ],
   );
 
+  Future<void> dispose() async {
+    await _authSubscription?.cancel();
+    router.dispose();
+    sessionController.dispose();
+  }
+
   Future<void> _clearAfterAccountDeletion() async {
     avatarRepository?.clearSelected();
     avatarRepository?.clearSessionCache();
@@ -119,16 +187,21 @@ class AppRouter {
         }
       }
     }
-    final previous = sessionController;
-    sessionController = RideSessionController(rideApi);
-    previous.dispose();
+    sessionController.resetForAuthChange();
   }
 
   String get _initialLocation {
+    return _rideLocation ?? '/';
+  }
+
+  String? get _rideLocation {
     final state = sessionController.state;
     final rideId = state.ride?.id;
-    return state.status == RideSessionStatus.activeRide && rideId != null
-        ? '/ride/$rideId/live'
-        : '/';
+    if (rideId == null) return null;
+    return switch (state.status) {
+      RideSessionStatus.waitingRoom => '/ride/$rideId/waiting',
+      RideSessionStatus.activeRide => '/ride/$rideId/live',
+      _ => null,
+    };
   }
 }

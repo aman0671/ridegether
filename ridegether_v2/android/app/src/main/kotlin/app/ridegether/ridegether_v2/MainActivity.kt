@@ -8,17 +8,25 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.content.Intent
+import android.net.Uri
 import androidx.core.content.ContextCompat
 import app.ridegether.ridegether_v2.alerts.RideAlertBridge
 import app.ridegether.ridegether_v2.alerts.RideAlertForegroundReadiness
 import app.ridegether.ridegether_v2.alerts.RideAlertService
 import app.ridegether.ridegether_v2.alerts.RideAlertStore
-import app.ridegether.ridegether_v2.integrity.IntegrityBridge
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var externalLinkChannel: MethodChannel? = null
+    private var diagnosticsChannel: MethodChannel? = null
+
+    override fun provideFlutterEngine(context: Context): FlutterEngine =
+        (context.applicationContext as RideGetherApplication).flutterEngineOwner.getOrCreate()
+
+    override fun shouldDestroyEngineWithHost(): Boolean = false
+
     override fun onStart() {
         super.onStart()
         RideAlertForegroundReadiness.activityVisible = true
@@ -30,14 +38,12 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        super.configureFlutterEngine(flutterEngine)
-        val alertBridge = RideAlertBridge.install(this, flutterEngine.dartExecutor.binaryMessenger)
-        IntegrityBridge.install(this, flutterEngine.dartExecutor.binaryMessenger)
-        consumeShowRiderIntent(intent, alertBridge)
-        MethodChannel(
+        installExternalLinkChannel(flutterEngine)
+        consumeShowRiderIntent(intent, RideAlertBridge.current())
+        diagnosticsChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "app.ridegether.mobile/navigation_diagnostics",
-        ).setMethodCallHandler { call, result ->
+        ).also { channel -> channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getRuntimeDiagnostics" -> result.success(runtimeDiagnostics())
                 "recordNavigationStage" -> {
@@ -60,9 +66,49 @@ class MainActivity : FlutterActivity() {
                 "getPreviousNavigationExit" -> result.success(previousNavigationExit())
                 else -> result.notImplemented()
             }
-        }
+        } }
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        externalLinkChannel?.setMethodCallHandler(null)
+        diagnosticsChannel?.setMethodCallHandler(null)
+        externalLinkChannel = null
+        diagnosticsChannel = null
+    }
+
+    private fun installExternalLinkChannel(flutterEngine: FlutterEngine) {
+        externalLinkChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "app.ridegether.mobile/external_links",
+        ).also { channel -> channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "openExternal" -> {
+                    val value = call.argument<String>("url")
+                    val uri = value?.let(Uri::parse)
+
+                    if (
+                        uri == null ||
+                        (uri.scheme != "https" && uri.scheme != "http")
+                    ) {
+                        result.error("invalid_url", "A valid HTTP(S) URL is required.", null)
+                        return@setMethodCallHandler
+                    }
+
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        result.success(true)
+                    } catch (error: Exception) {
+                        result.error(
+                            "open_failed",
+                            "No application could open this link.",
+                            error.javaClass.simpleName,
+                        )
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        } }
+    }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

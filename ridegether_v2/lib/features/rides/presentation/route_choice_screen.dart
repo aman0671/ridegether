@@ -6,14 +6,20 @@ import '../../navigation/application/route_geometry.dart';
 import '../application/ride_session_controller.dart';
 import '../../../core/api/api_failure.dart';
 import '../../../core/theme/ride_gether_colors.dart';
-import '../../../core/theme/ride_gether_spacing.dart';
 import '../../../core/widgets/brand_gradient_button.dart';
 import '../data/ride_api.dart';
 import '../domain/route_candidate.dart';
+import 'route_candidate_picker.dart';
 
 /// The only file in Stage 1 that imports google_navigation_flutter directly,
 /// per the RideGether-owned-abstraction rule; this is a plain map preview
 /// (not guidance), so it stays local to the route-choice UI.
+typedef RouteMapBuilder = Widget Function(
+  List<RouteCandidate> candidates,
+  int selectedIndex,
+  ValueChanged<int> onSelected,
+);
+
 class RouteChoiceScreen extends StatefulWidget {
   const RouteChoiceScreen({
     super.key,
@@ -85,28 +91,14 @@ class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
     final ride = widget.sessionController.state.ride;
     if (ride != null &&
         widget.sessionController.state.status != RideSessionStatus.error) {
-      context.go('/ride/${ride.id}/waiting');
+      context.replace('/ride/${ride.id}/waiting');
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final ride = widget.sessionController.state.ride;
-    final canReturnToWaiting =
-        ride?.isWaiting == true &&
-        widget.sessionController.state.activeRoute != null;
     return Scaffold(
-      appBar: AppBar(
-        leading: canReturnToWaiting
-            ? IconButton(
-                key: const Key('returnToWaitingRoomButton'),
-                onPressed: () => context.go('/ride/${ride!.id}/waiting'),
-                tooltip: 'Return to Waiting Room',
-                icon: const Icon(Icons.arrow_back_rounded),
-              )
-            : null,
-        title: const Text('Choose a route'),
-      ),
+      appBar: AppBar(title: const Text('Choose a route')),
       body: Column(
         children: [
           SafeArea(
@@ -221,58 +213,10 @@ class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
                         ],
                       ),
                     ),
-                    SizedBox(
-                      height: 92,
-                      child: ListView.builder(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        itemCount: candidates.length,
-                        itemBuilder: (context, index) {
-                          final candidate = candidates[index];
-                          final isSelected = index == _selectedIndex;
-                          return SizedBox(
-                            width: 160,
-                            child: Card(
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(
-                                  RideGetherRadii.card,
-                                ),
-                                side: BorderSide(
-                                  color: isSelected
-                                      ? RideGetherColors.borderFocus
-                                      : RideGetherColors.borderSubtle,
-                                  width: isSelected ? 1.6 : 1,
-                                ),
-                              ),
-                              child: InkWell(
-                                onTap: () =>
-                                    setState(() => _selectedIndex = index),
-                                borderRadius: BorderRadius.circular(12),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(10),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Text(
-                                        'Route ${index + 1}',
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                      Text(
-                                        '${(candidate.durationS / 60).round()} min  •  '
-                                        '${(candidate.distanceM / 1000).toStringAsFixed(1)} km',
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
+                    RouteCandidatePicker(
+                      candidates: candidates,
+                      selectedIndex: _selectedIndex,
+                      onSelected: _selectRouteIndex,
                     ),
                     Padding(
                       padding: const EdgeInsets.all(16),

@@ -30,6 +30,37 @@ class FakeAccountRepository implements AccountRepository {
   Stream<AccountState> get changes => _changes.stream;
 
   @override
+  Future<void> continueWithGoogle({required String redirectTo}) async {
+    googleCalls++;
+  }
+
+  @override
+  Future<void> signUpWithEmail({
+    required String email,
+    required String password,
+    required String redirectTo,
+  }) async {
+    emailCalls++;
+  }
+
+  @override
+  Future<void> signInWithEmailPassword({
+    required String email,
+    required String password,
+  }) async {
+    emailCalls++;
+  }
+
+  @override
+  Future<void> sendPasswordReset({
+    required String email,
+    required String redirectTo,
+  }) async {}
+
+  @override
+  Future<void> updatePassword({required String password}) async {}
+
+  @override
   Future<void> linkGoogle({required String redirectTo}) async {
     googleCalls++;
   }
@@ -48,12 +79,6 @@ class FakeAccountRepository implements AccountRepository {
   Future<void> sendExistingAccountLink({
     required String email,
     required String redirectTo,
-  }) async {}
-
-  @override
-  Future<void> signInWithPassword({
-    required String email,
-    required String password,
   }) async {}
 
   @override
@@ -109,40 +134,29 @@ void main() {
     return (appRouter, accountController, repository, store);
   }
 
-  testWidgets('home has one non-modal card with approved copy and actions', (
+  testWidgets('home has one non-modal card with sign-up and sign-in actions', (
     tester,
   ) async {
-    final (_, _, repository, _) = await pumpHome(tester);
+    await pumpHome(tester);
 
     expect(find.byKey(const Key('signInPromptCard')), findsOneWidget);
     expect(find.text('Secure your account'), findsOneWidget);
     expect(
-      find.text(
-        'Sign in to keep access if you reinstall RideGether or change phones.',
-      ),
+      find.text('Keep access if you reinstall RideGether or change phones.'),
       findsOneWidget,
     );
-    expect(find.text('Continue with Google'), findsOneWidget);
-    expect(find.text('Use email'), findsOneWidget);
+    expect(find.text('Sign up'), findsOneWidget);
+    expect(find.text('Sign in'), findsOneWidget);
     expect(find.byType(Dialog), findsNothing);
 
-    await tester.tap(find.text('Continue with Google'));
-    await tester.pump();
-    expect(repository.googleCalls, 1);
-
-    await tester.tap(find.text('Use email'));
-    await tester.pump();
-    expect(find.byKey(const Key('signInPromptEmailField')), findsOneWidget);
-    expect(find.byType(Dialog), findsNothing);
-
-    await tester.enterText(
-      find.byKey(const Key('signInPromptEmailField')),
-      'rider@example.com',
-    );
-    await tester.tap(find.text('Send link'));
+    final signInButton = find.byKey(const Key('promptSignInButton'));
+    await tester.ensureVisible(signInButton);
     await tester.pumpAndSettle();
-    expect(repository.emailCalls, 1);
-    expect(find.byKey(const Key('signInPromptCard')), findsNothing);
+    await tester.tap(signInButton);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Forgot password?'), findsOneWidget);
+    expect(find.byKey(const Key('accountConfirmPasswordField')), findsNothing);
   });
 
   testWidgets('Create and Join routes do not produce another prompt', (

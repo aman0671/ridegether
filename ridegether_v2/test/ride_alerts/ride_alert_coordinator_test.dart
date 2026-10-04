@@ -92,6 +92,7 @@ class FakeClient implements RideApiClient {
   bool offline = false;
   bool unauthorized = false;
   bool resolvedOnAck = false;
+  bool routeUnavailable = false;
   Completer<Map<String, dynamic>>? routeGate;
   Completer<Map<String, dynamic>>? ackGate;
   List<Map<String, dynamic>> events = [];
@@ -116,6 +117,7 @@ class FakeClient implements RideApiClient {
     }
     if (body['action'] == 'sos_route_summary') {
       if (routeGate != null) return routeGate!.future;
+      if (routeUnavailable) return {'routeSummary': null};
       return routeResponse(body['eventId'] as String);
     }
     return {
@@ -161,11 +163,13 @@ class FakePlatform implements RideAlertPlatform {
   Completer<void>? persistGate;
   bool failPersistence = false;
   bool failAudio = false;
+  int saveCalls = 0;
   RideAlertSnapshot? snapshot;
   @override
   Future<RideAlertSnapshot?> loadSnapshot() async => snapshot;
   @override
   Future<void> saveSnapshot(RideAlertSnapshot value) async {
+    saveCalls++;
     snapshot = value;
   }
 
@@ -177,6 +181,11 @@ class FakePlatform implements RideAlertPlatform {
 
   @override
   Stream<RideAlertAction> get actions => actionController.stream;
+  @override
+  Future<void> prepareRideRecovery({
+    required String rideId,
+    required String memberId,
+  }) async {}
   @override
   Future<void> startRide({
     required String rideId,
@@ -263,6 +272,27 @@ void main() {
   tearDown(() async {
     await coordinator.dispose();
     await platform.actionController.close();
+  });
+
+  test(
+    'ordinary location samples avoid durable alert snapshot writes',
+    () async {
+      await coordinator.updateLocations([location('me', 0.01, clock.now)]);
+      await clock.advance(const Duration(seconds: 1));
+      await coordinator.updateLocations([location('me', 0.02, clock.now)]);
+
+      expect(platform.saveCalls, 0);
+      expect(platform.snapshot, isNull);
+    },
+  );
+
+  test('location samples remain durable while an SOS is open', () async {
+    await coordinator.mergeEvents([sos('a')]);
+    final before = platform.saveCalls;
+    await coordinator.updateLocations([location('me', 0.01, clock.now)]);
+
+    expect(platform.saveCalls, before + 1);
+    expect(platform.snapshot?.locations['me']?.latitude, 0.01);
   });
 
   test(
@@ -610,6 +640,22 @@ void main() {
       expect(platform.commands.length, count);
     },
   );
+  test(
+    'elapsed display age alone does not repeat SOS presentation commands',
+    () async {
+      await coordinator.mergeEvents([sos('a')]);
+      final count = platform.commands.length;
+
+      await clock.advance(const Duration(seconds: 1));
+      await coordinator.mergeEvents([sos('a')]);
+
+      expect(
+        coordinator.state.sos['a']!.locationAge,
+        const Duration(seconds: 1),
+      );
+      expect(platform.commands.length, count);
+    },
+  );
   test('legacy acknowledged status remains active; embedded member acknowledgement silences it', () async {
     final json = eventJson('a')
       ..['status'] = 'acknowledged'
@@ -734,6 +780,16 @@ void main() {
       expect(platform.activeSosIds, {'a'});
     },
   );
+  test('unavailable Google route stays secondary to the active SOS', () async {
+    client.routeUnavailable = true;
+    await coordinator.updateLocations([location('me', 1, epoch)]);
+    await coordinator.mergeEvents([sos('a')]);
+    await flush();
+
+    expect(coordinator.state.sos['a']!.routeLabel, 'Route unavailable');
+    expect(coordinator.state.sos['a']!.resolved, isFalse);
+    expect(platform.activeSosIds, {'a'});
+  });
   test('a hung route request does not delay local acknowledgement or resurrect a resolved alert', () async {
     client.routeGate = Completer<Map<String, dynamic>>();
     await coordinator.updateLocations([location('me', 0, epoch)]);
