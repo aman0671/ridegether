@@ -265,7 +265,7 @@ These capabilities are part of the accepted baseline. A later task may test or e
 - Started: —
 - Completed: —
 - Commit: —
-- Notes: A version bump, commit, push, or release requires its own authorization at delivery time.
+- Notes: Standalone Android Auto ride setup means routine Create and Join can be completed on the car display after initial phone setup and permissions. Android Auto uses the connected phone for projection and the shared ride runtime. A version bump, commit, push, or release requires its own authorization at delivery time.
 
 ### RG-007 — Establish the release quality-engineering program
 
@@ -998,7 +998,7 @@ The older seven-rider estimate of 70,560 deliveries/hour must be verified agains
 | Phone-selected route for Create | Implemented; Task 9 device proof pending | `RG-004` |
 | Join waiting or already-active ride | Implemented; Task 9 device proof pending | `RG-004` |
 | QR ride sharing and Join | Planned: code → URL → QR → validated waiting/active Join and fallback | `RG-016` |
-| Direct car destination/code input | Design after Task 9 | `RG-005`, `RG-006` |
+| Direct Android Auto Create/Join without phone interaction | Design after Task 9; destination search, route choice, and ride-code entry on the car display after initial setup | `RG-005`, `RG-006` |
 | Traffic-aware route behavior | Requires capability and field proof | `RG-011` |
 | Same-destination reroute | Leader-authorized versioned replacement required | `RG-011`, `RG-014`, `RG-015` |
 | Road closure handling | Dynamic guidance versus canonical leader decision must be proven | `RG-011`, `RG-014`, `RG-015` |
