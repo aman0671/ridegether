@@ -11,6 +11,12 @@ import 'package:ridegether_v2/features/android_auto/data/car_pending_operation_s
 import 'package:ridegether_v2/features/android_auto/data/car_prepared_operation_store.dart';
 import 'package:ridegether_v2/features/android_auto/domain/car_prepared_operation.dart';
 import 'package:ridegether_v2/features/android_auto/domain/car_runtime_contract.dart';
+import 'package:ridegether_v2/features/group_riding/data/realtime_ride_channel.dart';
+import 'package:ridegether_v2/features/group_riding/domain/live_rider_state.dart';
+import 'package:ridegether_v2/features/ride_alerts/application/ride_alert_platform.dart';
+import 'package:ridegether_v2/features/ride_alerts/application/ride_alert_runtime_controller.dart';
+import 'package:ridegether_v2/features/ride_alerts/domain/pending_sos_acknowledgement.dart';
+import 'package:ridegether_v2/features/ride_events/domain/ride_event.dart';
 import 'package:ridegether_v2/features/rides/application/ride_session_controller.dart';
 import 'package:ridegether_v2/features/rides/data/ride_api.dart';
 
@@ -86,6 +92,14 @@ void main() {
         ),
         isTrue,
       );
+      expect(
+        identical(
+          runtimes.first.alertRuntimeController,
+          runtimes.first.appRouter.alertRuntimeController,
+        ),
+        isTrue,
+      );
+      expect(fixture.alertPlatform.startRideCalls, 0);
       expect(
         identical(
           runtimes.first.preparedOperationController,
@@ -477,11 +491,20 @@ final class _RuntimeFixture {
     sessionController = RideSessionController(rideApi);
     authBootstrap = AuthBootstrap(this.authClient);
     appRouter = AppRouter(rideApi, sessionController: sessionController);
+    alertPlatform = _RuntimeAlertPlatform();
+    alertChannel = _RuntimeAlertChannel();
+    alertRuntimeController = RideAlertRuntimeController(
+      sessionController: sessionController,
+      rideApi: rideApi,
+      platform: alertPlatform,
+      channelFactory: ({required rideId, required memberId}) => alertChannel,
+    );
     components = RideGetherRuntimeComponents(
       appRouter: appRouter,
       rideApi: rideApi,
       authBootstrap: authBootstrap,
       sessionController: sessionController,
+      alertRuntimeController: alertRuntimeController,
       startupDiagnostic: null,
       pendingOperationStore: pendingOperationStore,
       preparedOperationStore: preparedOperationStore,
@@ -494,6 +517,9 @@ final class _RuntimeFixture {
   late final RideSessionController sessionController;
   late final AuthBootstrap authBootstrap;
   late final AppRouter appRouter;
+  late final _RuntimeAlertPlatform alertPlatform;
+  late final _RuntimeAlertChannel alertChannel;
+  late final RideAlertRuntimeController alertRuntimeController;
   late final RideGetherRuntimeComponents components;
 
   RideGetherRuntimeDependencies dependencies({
@@ -509,6 +535,73 @@ final class _RuntimeFixture {
     },
     clearTerminalRecoveryIdentity: onClearRecovery ?? () async {},
   );
+}
+
+final class _RuntimeAlertChannel implements RealtimeRideChannel {
+  @override
+  Stream<LiveRiderState> get states => const Stream.empty();
+  @override
+  Stream<RideEvent> get events => const Stream.empty();
+  @override
+  Stream<RideEventAcknowledgement> get acknowledgements => const Stream.empty();
+  @override
+  Stream<void> get membershipChanges => const Stream.empty();
+  @override
+  Stream<RideChannelConnectionState> get connectionStates =>
+      const Stream.empty();
+  @override
+  Future<void> connect() async {}
+  @override
+  Future<void> send(LiveRiderState state) async {}
+  @override
+  Future<void> dispose() async {}
+}
+
+final class _RuntimeAlertPlatform implements RideAlertPlatform {
+  int startRideCalls = 0;
+  @override
+  Stream<RideAlertAction> get actions => const Stream.empty();
+  @override
+  Future<void> prepareRideRecovery({
+    required String rideId,
+    required String memberId,
+  }) async {}
+  @override
+  Future<void> startRide({
+    required String rideId,
+    required String memberId,
+  }) async => startRideCalls++;
+  @override
+  Future<void> stopRide() async {}
+  @override
+  Future<void> endRide() async {}
+  @override
+  Future<void> playMessage({
+    required String eventId,
+    required String sender,
+    required String text,
+  }) async {}
+  @override
+  Future<void> activateSos(SosAlertPresentation alert) async {}
+  @override
+  Future<void> updateSos(SosAlertPresentation alert) async {}
+  @override
+  Future<void> acknowledgeSosLocally(
+    PendingSosAcknowledgement acknowledgement,
+  ) async {}
+  @override
+  Future<void> resolveSos(String eventId) async {}
+  @override
+  Future<List<PendingSosAcknowledgement>> pendingAcknowledgements() async =>
+      const [];
+  @override
+  Future<void> completeAcknowledgement(
+    PendingSosAcknowledgement acknowledgement,
+  ) async {}
+  @override
+  Future<RideAlertSnapshot?> loadSnapshot() async => null;
+  @override
+  Future<void> saveSnapshot(RideAlertSnapshot snapshot) async {}
 }
 
 final class _RecordingPreparedStore implements CarPreparedOperationStore {

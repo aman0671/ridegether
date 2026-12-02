@@ -19,10 +19,12 @@ import '../../features/android_auto/domain/car_runtime_contract.dart';
 import '../../features/android_auto/infrastructure/android_car_runtime_channel.dart';
 import '../../features/auth/auth_bootstrap.dart';
 import '../../features/group_riding/data/rider_avatar_repository.dart';
+import '../../features/group_riding/data/realtime_ride_channel.dart';
 import '../../features/integrity/application/integrity_request_signer.dart';
 import '../../features/integrity/data/integrity_token_provider.dart';
 import '../../features/navigation/infrastructure/navigation_crash_diagnostics.dart';
 import '../../features/ride_alerts/infrastructure/android_ride_alert_platform.dart';
+import '../../features/ride_alerts/application/ride_alert_runtime_controller.dart';
 import '../../features/rides/application/ride_session_controller.dart';
 import '../../features/rides/data/ride_api.dart';
 import '../navigation/app_router.dart';
@@ -47,6 +49,7 @@ final class RideGetherRuntimeComponents {
     required this.rideApi,
     required this.authBootstrap,
     required this.sessionController,
+    required this.alertRuntimeController,
     required this.startupDiagnostic,
     this.accountController,
     this.pendingOperationStore,
@@ -58,6 +61,7 @@ final class RideGetherRuntimeComponents {
   final RideApi rideApi;
   final AuthBootstrap authBootstrap;
   final RideSessionController sessionController;
+  final RideAlertRuntimeController alertRuntimeController;
   final String? startupDiagnostic;
   final AccountController? accountController;
   final CarPendingOperationStore? pendingOperationStore;
@@ -128,6 +132,17 @@ final class RideGetherRuntimeDependencies {
         );
         final sessionController = RideSessionController(rideApi);
         sessionControllerHolder.add(sessionController);
+        final alertRuntimeController = RideAlertRuntimeController(
+          sessionController: sessionController,
+          rideApi: rideApi,
+          platform: alertPlatform,
+          channelFactory: ({required rideId, required memberId}) =>
+              SupabaseRealtimeRideChannel.fromSupabase(
+                client: client,
+                rideId: rideId,
+                memberId: memberId,
+              ),
+        );
         final preparedOperationStore =
             SharedPreferencesCarPreparedOperationStore(preferences);
         final preparedOperationController = CarPreparedOperationController(
@@ -157,6 +172,7 @@ final class RideGetherRuntimeDependencies {
           rideApi: rideApi,
           authBootstrap: authBootstrap,
           sessionController: sessionController,
+          alertRuntimeController: alertRuntimeController,
           startupDiagnostic: previousNavigationExit,
           accountController: accountController,
           pendingOperationStore: SharedPreferencesCarPendingOperationStore(
@@ -193,6 +209,7 @@ final class RideGetherRuntime {
     required this.rideApi,
     required this.authBootstrap,
     required this.sessionController,
+    required this.alertRuntimeController,
     required this.authenticatedUserId,
     required this.startupDiagnostic,
     required this.carRideCoordinator,
@@ -203,6 +220,7 @@ final class RideGetherRuntime {
   final RideApi rideApi;
   final AuthBootstrap authBootstrap;
   final RideSessionController sessionController;
+  final RideAlertRuntimeController alertRuntimeController;
   final String authenticatedUserId;
   final String? startupDiagnostic;
   final CarRideCoordinator carRideCoordinator;
@@ -306,6 +324,10 @@ final class RideGetherRuntimeBootstrap implements CarRuntimeEndpoint {
     // identity needed by the later native ride validation phase.
     await coordinator.initialize();
     await _restoreNativeRideIdentity(components);
+    components.appRouter.attachAlertRuntimeController(
+      components.alertRuntimeController,
+    );
+    await components.alertRuntimeController.start();
 
     _coordinatorSubscription ??= coordinator.snapshots.listen(
       _publishCoordinatorSnapshot,
@@ -317,6 +339,7 @@ final class RideGetherRuntimeBootstrap implements CarRuntimeEndpoint {
       rideApi: components.rideApi,
       authBootstrap: components.authBootstrap,
       sessionController: components.sessionController,
+      alertRuntimeController: components.alertRuntimeController,
       authenticatedUserId: authenticatedUserId,
       startupDiagnostic: components.startupDiagnostic,
       carRideCoordinator: coordinator,
@@ -460,6 +483,7 @@ final class RideGetherRuntimeBootstrap implements CarRuntimeEndpoint {
   void dispose() {
     unawaited(_coordinatorSubscription?.cancel());
     _coordinator?.dispose();
+    unawaited(_components?.alertRuntimeController.dispose());
     unawaited(_channel?.detach());
     unawaited(_snapshots.close());
   }

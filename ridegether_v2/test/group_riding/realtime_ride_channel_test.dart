@@ -33,7 +33,11 @@ void main() {
       final subscription = channel.states.listen(received.add);
 
       await channel.connect();
-      adapters.adapters.single.emit(remoteState.toJson());
+      adapters.adapters.single.emit({
+        'type': 'broadcast',
+        'event': 'position',
+        'payload': remoteState.toJson(),
+      });
       adapters.adapters.single.emit({
         ...remoteState.toJson(),
         'memberId': 'member-1',
@@ -169,6 +173,74 @@ void main() {
     await channel.dispose();
   });
 
+  test(
+    'unwraps the SDK broadcast envelope before parsing ride events',
+    () async {
+      final adapters = FakeAdapters();
+      final channel = SupabaseRealtimeRideChannel(
+        rideId: 'ride-1',
+        memberId: 'member-1',
+        adapterFactory: adapters.create,
+        timerFactory: FakePeriodicTimers().create,
+        now: () => now,
+      );
+      final received = <RideEvent>[];
+      final subscription = channel.events.listen(received.add);
+
+      await channel.connect();
+      adapters.adapters.single.emitEvent({
+        'type': 'broadcast',
+        'event': 'ride_event',
+        'payload': {
+          'id': 'event-1',
+          'rideId': 'ride-1',
+          'memberId': 'member-2',
+          'type': 'talk',
+          'status': 'open',
+          'payload': {'text': 'Group update'},
+          'createdAt': '2026-09-18T12:00:00Z',
+          'updatedAt': '2026-09-18T12:00:00Z',
+        },
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      expect(received, hasLength(1));
+      expect(received.single.id, 'event-1');
+      expect(received.single.isGroupMessage, isTrue);
+
+      await subscription.cancel();
+      await channel.dispose();
+    },
+  );
+
+  test('unwraps the SDK broadcast envelope for membership changes', () async {
+    final adapters = FakeAdapters();
+    final channel = SupabaseRealtimeRideChannel(
+      rideId: 'ride-1',
+      memberId: 'member-1',
+      adapterFactory: adapters.create,
+      timerFactory: FakePeriodicTimers().create,
+      now: () => now,
+    );
+    var changeCount = 0;
+    final subscription = channel.membershipChanges.listen((_) {
+      changeCount++;
+    });
+
+    await channel.connect();
+    adapters.adapters.single.emitMembershipChange({
+      'type': 'broadcast',
+      'event': 'member_joined',
+      'payload': {'rideId': 'ride-1', 'id': 'member-2'},
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    expect(changeCount, 1);
+
+    await subscription.cancel();
+    await channel.dispose();
+  });
+
   test('emits acknowledgements for this ride on the distinct acknowledgement stream', () async {
     final adapters = FakeAdapters();
     final channel = SupabaseRealtimeRideChannel(
@@ -183,10 +255,14 @@ void main() {
 
     await channel.connect();
     adapters.adapters.single.emitAcknowledgement({
-      'rideId': 'ride-1',
-      'eventId': 'event-1',
-      'memberId': 'member-2',
-      'acknowledgedAt': '2026-09-21T03:00:00Z',
+      'type': 'broadcast',
+      'event': 'ride_event_acknowledgement',
+      'payload': {
+        'rideId': 'ride-1',
+        'eventId': 'event-1',
+        'memberId': 'member-2',
+        'acknowledgedAt': '2026-09-21T03:00:00Z',
+      },
     });
     adapters.adapters.single.emitAcknowledgement({
       'rideId': 'ride-2',

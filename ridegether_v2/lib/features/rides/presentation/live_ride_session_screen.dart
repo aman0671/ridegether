@@ -8,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../navigation/presentation/live_navigation_screen.dart';
 import '../../group_riding/data/rider_avatar_repository.dart';
 import '../../ride_alerts/application/ride_alert_platform.dart';
+import '../../ride_alerts/application/ride_alert_runtime_controller.dart';
 import '../../ride_alerts/infrastructure/android_ride_alert_platform.dart';
 import '../../../core/widgets/brand_danger_button.dart';
 import '../../../core/widgets/responsive_dialog_width.dart';
@@ -19,12 +20,14 @@ class LiveRideSessionScreen extends StatefulWidget {
   const LiveRideSessionScreen({
     super.key,
     required this.sessionController,
+    this.alertRuntimeController,
     this.rideApi,
     this.supabaseClient,
     this.avatarRepository,
     this.mapId,
   });
   final RideSessionController sessionController;
+  final RideAlertRuntimeController? alertRuntimeController;
   final RideApi? rideApi;
   final SupabaseClient? supabaseClient;
   final RiderAvatarRepository? avatarRepository;
@@ -172,6 +175,7 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
                 joinCode: state.ride?.code,
                 riderCount: state.members.length,
                 sessionController: widget.sessionController,
+                alertRuntimeController: widget.alertRuntimeController,
                 rideApi: widget.rideApi,
                 supabaseClient: widget.supabaseClient,
                 avatarRepository: widget.avatarRepository,

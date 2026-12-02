@@ -113,6 +113,37 @@ void main() {
     },
   );
 
+  test(
+    'custom marker pixel ratio applies to initial and replacement images',
+    () async {
+      final map = _FakeMap();
+      final overlay = GoogleGroupOverlayController(
+        map: map,
+        render: (state) async =>
+            ByteData.sublistView(Uint8List.fromList([state.freshness.index])),
+        markerImagePixelRatio: 3.0,
+      );
+
+      await overlay.apply([marker('other', 12)]);
+      await overlay.apply([
+        marker('other', 12, freshness: RiderFreshness.delayed),
+      ]);
+
+      expect(map.registeredPixelRatios, [3.0, 3.0]);
+    },
+  );
+
+  test('rejects a non-positive marker pixel ratio', () {
+    expect(
+      () => GoogleGroupOverlayController(
+        map: _FakeMap(),
+        render: (state) async => ByteData(0),
+        markerImagePixelRatio: 0,
+      ),
+      throwsA(isA<AssertionError>()),
+    );
+  });
+
   test('clear prevents an in-flight render from adding a marker', () async {
     final renderStarted = Completer<void>();
     final renderResult = Completer<ByteData>();

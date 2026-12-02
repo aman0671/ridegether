@@ -207,7 +207,10 @@ class SupabaseRealtimeRideChannel implements RealtimeRideChannel {
   ) {
     if (_disposed || !identical(adapter, _adapter)) return;
     try {
-      final state = LiveRiderState.fromJson(payload, now: _now());
+      final state = LiveRiderState.fromJson(
+        _unwrapBroadcastPayload(payload),
+        now: _now(),
+      );
       if (state.memberId == memberId) return;
       _states.add(state);
     } on FormatException {
@@ -221,12 +224,19 @@ class SupabaseRealtimeRideChannel implements RealtimeRideChannel {
   ) {
     if (_disposed || !identical(adapter, _adapter)) return;
     try {
-      final event = RideEvent.fromJson(payload);
+      final event = RideEvent.fromJson(_unwrapBroadcastPayload(payload));
       if (event.rideId != rideId) return;
       _events.add(event);
     } on FormatException {
       // Invalid event broadcasts are ignored and recovered by state polling.
     }
+  }
+
+  Map<String, dynamic> _unwrapBroadcastPayload(Map<String, dynamic> message) {
+    final payload = message['payload'];
+    return message['type'] == 'broadcast' && payload is Map
+        ? Map<String, dynamic>.from(payload)
+        : message;
   }
 
   void _handleAcknowledgementPayload(
@@ -235,8 +245,9 @@ class SupabaseRealtimeRideChannel implements RealtimeRideChannel {
   ) {
     if (_disposed || !identical(adapter, _adapter)) return;
     try {
-      if (payload['rideId'] != rideId) return;
-      _acknowledgements.add(RideEventAcknowledgement.fromJson(payload));
+      final acknowledgement = _unwrapBroadcastPayload(payload);
+      if (acknowledgement['rideId'] != rideId) return;
+      _acknowledgements.add(RideEventAcknowledgement.fromJson(acknowledgement));
     } on FormatException {
       // Invalid acknowledgement broadcasts are recovered by state polling.
     }
@@ -247,7 +258,7 @@ class SupabaseRealtimeRideChannel implements RealtimeRideChannel {
     Map<String, dynamic> payload,
   ) {
     if (_disposed || !identical(adapter, _adapter)) return;
-    if (payload['rideId'] != rideId) return;
+    if (_unwrapBroadcastPayload(payload)['rideId'] != rideId) return;
     if (!_membershipChanges.isClosed) _membershipChanges.add(null);
   }
 

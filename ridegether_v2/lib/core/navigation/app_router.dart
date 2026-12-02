@@ -10,6 +10,7 @@ import '../../features/account/application/sign_in_prompt_controller.dart';
 import '../../features/account/presentation/account_screen.dart';
 import '../../features/android_auto/application/car_prepared_operation_controller.dart';
 import '../../features/ride_alerts/infrastructure/android_ride_alert_platform.dart';
+import '../../features/ride_alerts/application/ride_alert_runtime_controller.dart';
 import '../../features/rides/application/ride_session_controller.dart';
 import '../../features/group_riding/data/rider_avatar_repository.dart';
 import '../../features/rides/data/ride_api.dart';
@@ -61,6 +62,7 @@ class AppRouter {
   final AccountController? accountController;
   final SignInPromptController? signInPromptController;
   CarPreparedOperationController? preparedOperationController;
+  RideAlertRuntimeController? alertRuntimeController;
   StreamSubscription<AuthState>? _authSubscription;
   final RideSessionController sessionController;
 
@@ -72,6 +74,14 @@ class AppRouter {
       throw StateError('Prepared-operation controller already attached');
     }
     preparedOperationController = controller;
+  }
+
+  void attachAlertRuntimeController(RideAlertRuntimeController controller) {
+    final existing = alertRuntimeController;
+    if (existing != null && !identical(existing, controller)) {
+      throw StateError('Alert runtime controller already attached');
+    }
+    alertRuntimeController = controller;
   }
 
   late final GoRouter router = GoRouter(
@@ -159,6 +169,7 @@ class AppRouter {
         path: '/ride/:rideId/live',
         builder: (context, state) => LiveRideSessionScreen(
           sessionController: sessionController,
+          alertRuntimeController: alertRuntimeController,
           rideApi: rideApi,
           supabaseClient: supabaseClient,
           avatarRepository: avatarRepository,

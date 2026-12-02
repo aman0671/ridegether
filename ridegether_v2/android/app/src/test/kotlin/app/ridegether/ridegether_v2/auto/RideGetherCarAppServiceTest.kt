@@ -2,8 +2,11 @@ package app.ridegether.ridegether_v2.auto
 
 import androidx.car.app.validation.HostValidator
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RideGetherCarAppServiceTest {
@@ -30,6 +33,25 @@ class RideGetherCarAppServiceTest {
     fun `the mute action title reflects the current muted state`() {
         val muted = RideGetherActionStripSpec.actions(navigationAudioMuted = true)
         assertEquals("Unmute", muted[2].title)
+    }
+
+    @Test
+    fun `host and app End navigation requests stop once through the same coordinator`() {
+        var localStops = 0
+        var hostEnds = 0
+        var dispatches = 0
+        val coordinator =
+            RideGetherNavigationStopCoordinator(
+                stopLocally = { localStops += 1 },
+                notifyHostEnded = { hostEnds += 1 },
+                dispatchEnd = { dispatches += 1 },
+            )
+
+        assertTrue(coordinator.requestStop())
+        assertFalse(coordinator.requestStop())
+        assertEquals(1, localStops)
+        assertEquals(1, hostEnds)
+        assertEquals(1, dispatches)
     }
 
     @Test
@@ -77,7 +99,7 @@ class RideGetherCarAppServiceTest {
                 )
             )
 
-        assertEquals(first.id, second.id)
+        assertNotEquals(first.id, second.id)
         assertEquals(5_000L, second.durationMillis)
     }
 

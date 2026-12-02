@@ -14,8 +14,10 @@ import 'package:ridegether_v2/features/navigation/domain/navigation_gps_health.d
 import 'package:ridegether_v2/features/navigation/domain/navigation_status.dart';
 import 'package:ridegether_v2/features/navigation/presentation/live_navigation_screen.dart';
 import 'package:ridegether_v2/features/ride_alerts/application/ride_alert_platform.dart';
+import 'package:ridegether_v2/features/ride_alerts/application/ride_alert_runtime_controller.dart';
 import 'package:ridegether_v2/features/ride_alerts/domain/pending_sos_acknowledgement.dart';
 import 'package:ridegether_v2/features/ride_events/domain/ride_event.dart';
+import 'package:ridegether_v2/features/rides/application/ride_session_controller.dart';
 import 'package:ridegether_v2/features/rides/data/ride_api.dart';
 import 'package:ridegether_v2/features/rides/domain/canonical_route.dart';
 import 'package:ridegether_v2/features/rides/domain/ride_member.dart';
@@ -106,6 +108,8 @@ class _FakeChannel implements RealtimeRideChannel {
   final statesController = StreamController<LiveRiderState>.broadcast();
   final connectionController =
       StreamController<RideChannelConnectionState>.broadcast();
+  int disposeCalls = 0;
+  bool connected = false;
 
   @override
   Stream<LiveRiderState> get states => statesController.stream;
@@ -121,7 +125,9 @@ class _FakeChannel implements RealtimeRideChannel {
       connectionController.stream;
 
   @override
-  Future<void> connect() async {}
+  Future<void> connect() async {
+    connected = true;
+  }
 
   void emit(RideChannelConnectionState state) =>
       connectionController.add(state);
@@ -131,6 +137,7 @@ class _FakeChannel implements RealtimeRideChannel {
 
   @override
   Future<void> dispose() async {
+    disposeCalls++;
     unawaited(eventsController.close());
     unawaited(acknowledgementsController.close());
     unawaited(statesController.close());
@@ -347,6 +354,8 @@ Widget _harness({
   List<RideEvent> events = const [],
   bool currentIsLeader = false,
   LocationPermissionAdapter? permissions,
+  RideSessionController? sessionController,
+  RideAlertRuntimeController? alertRuntimeController,
 }) => MaterialApp(
   home: LiveNavigationScreen(
     route: _route,
@@ -354,6 +363,8 @@ Widget _harness({
     currentMemberId: 'me',
     rideApi: RideApi(client),
     alertPlatform: platform,
+    sessionController: sessionController,
+    alertRuntimeController: alertRuntimeController,
     channelFactory: ({required rideId, required memberId}) => channel,
     navigationService: navigation,
     permissionService: LocationPermissionService(
@@ -413,6 +424,75 @@ Widget _harness({
 );
 
 void main() {
+  testWidgets(
+    'phone navigation borrows the runtime channel and preserves it on dispose',
+    (tester) async {
+      final client = _Client();
+      final api = RideApi(client);
+      final session = RideSessionController(api);
+      await session.restoreActiveRide('ride-1', 'me');
+      final platform = _FakePlatform();
+      final runtimeChannel = _FakeChannel();
+      final screenChannel = _FakeChannel();
+      final runtime = RideAlertRuntimeController(
+        sessionController: session,
+        rideApi: api,
+        platform: platform,
+        channelFactory: ({required rideId, required memberId}) =>
+            runtimeChannel,
+      );
+      await runtime.start();
+      addTearDown(() async {
+        await tester.runAsync(
+          () => runtime.dispose().timeout(const Duration(seconds: 5)),
+        );
+        session.dispose();
+        await platform.actionController.close();
+      });
+
+      await tester.pumpWidget(
+        _harness(
+          client: client,
+          platform: platform,
+          channel: screenChannel,
+          navigation: _NavService(),
+          sessionController: session,
+          alertRuntimeController: runtime,
+        ),
+      );
+      await _pumpUntil(tester, () => runtimeChannel.connected);
+      runtimeChannel.emit(RideChannelConnectionState.subscribed);
+      await _pumpUntil(
+        tester,
+        () => !find.text('Starting group ride…').evaluate().isNotEmpty,
+      );
+
+      await _finish(tester);
+      await tester.runAsync(() async {
+        for (
+          var attempt = 0;
+          attempt < 100 && find.byType(LiveNavigationScreen).evaluate().isNotEmpty;
+          attempt++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      });
+      runtimeChannel.eventsController.add(
+        RideEvent.fromJson(_messageJson('after-phone-dispose')),
+      );
+      await tester.runAsync(() async {
+        await Future<void>.delayed(Duration.zero);
+        await runtime.settled.timeout(const Duration(seconds: 5));
+      });
+
+      expect(platform.played, contains('after-phone-dispose'));
+      expect(screenChannel.connected, isFalse);
+      expect(screenChannel.disposeCalls, 0);
+      expect(runtimeChannel.disposeCalls, 0);
+    },
+  );
+
   testWidgets('ride recovery identity is saved before location permission', (
     tester,
   ) async {

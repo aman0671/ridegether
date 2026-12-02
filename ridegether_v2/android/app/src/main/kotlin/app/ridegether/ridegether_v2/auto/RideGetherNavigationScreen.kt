@@ -13,6 +13,8 @@ import androidx.car.app.model.CarText
 import androidx.car.app.model.DateTimeWithZone
 import androidx.car.app.model.Distance
 import androidx.car.app.model.Template
+import androidx.car.app.navigation.NavigationManager
+import androidx.car.app.navigation.NavigationManagerCallback
 import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.car.app.navigation.model.RoutingInfo
 import androidx.car.app.navigation.model.Step
@@ -40,11 +42,25 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
     private var latestNavInfo: RideGetherNavInfo? = null
     private var navigationAudioMuted = true
     private var navigationEnded = false
+    private var hostNavigationStarted = false
     private var destroyed = false
     private var activeSosAlertId: Int? = null
     private var activeSosRenderKey: CarSosAlertRenderKey? = null
     private var activeMessageEventId: String? = null
     private var observedAlertBridge: RideAlertBridge? = null
+    private val navigationManager = carContext.getCarService(NavigationManager::class.java)
+    private val navigationManagerCallback =
+        object : NavigationManagerCallback {
+            override fun onStopNavigation() {
+                stopCoordinator.requestStop()
+            }
+        }
+    private val stopCoordinator =
+        RideGetherNavigationStopCoordinator(
+            stopLocally = ::endNavigationLocally,
+            notifyHostEnded = ::notifyHostNavigationEnded,
+            dispatchEnd = { dispatch(mapOf("type" to "endNavigation")) },
+        )
     private val messageHistory = mutableListOf<RideGetherCarMessage>()
     private val carSosObserver: (Map<String, Any?>?) -> Unit = { presentation ->
         if (!destroyed) showCurrentSos(presentation)
@@ -81,15 +97,23 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
                     attachCarSosObserver()
+                    navigationManager.setNavigationManagerCallback(navigationManagerCallback)
+                    if (!hostNavigationStarted && !navigationEnded) {
+                        navigationManager.navigationStarted()
+                        hostNavigationStarted = true
+                    }
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
                     detachCarSosObserver()
+                    navigationManager.clearNavigationManagerCallback()
                 }
 
                 override fun onDestroy(owner: LifecycleOwner) {
                     destroyed = true
                     detachCarSosObserver()
+                    navigationManager.clearNavigationManagerCallback()
+                    notifyHostNavigationEnded()
                     GoogleMapsNavigatorHolder.removeNavInfoObserver(navInfoObserver)
                     GoogleMapsNavigatorHolder.unregisterTurnByTurnService()
                 }
@@ -153,8 +177,7 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
                             )
                         },
                         onEndNavigation = {
-                            endNavigation()
-                            dispatch(mapOf("type" to "endNavigation"))
+                            stopCoordinator.requestStop()
                         },
                     )
                 )
@@ -290,11 +313,17 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
         return muted
     }
 
-    private fun endNavigation() {
+    private fun endNavigationLocally() {
         navigationEnded = true
         latestNavInfo = null
         invalidate()
         runCatching { GoogleMapsNavigatorHolder.getNavigator()?.stopGuidance() }
+    }
+
+    private fun notifyHostNavigationEnded() {
+        if (!hostNavigationStarted) return
+        navigationManager.navigationEnded()
+        hostNavigationStarted = false
     }
 
     private fun applyNavigationAudio(navigator: Navigator, muted: Boolean) {
@@ -334,6 +363,9 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
             }
             "navigationAudioState" -> {
                 navigationAudioMuted = map["muted"] as? Boolean ?: return
+                GoogleMapsNavigatorHolder.getNavigator()?.let { navigator ->
+                    applyNavigationAudio(navigator, navigationAudioMuted)
+                }
                 invalidate()
             }
         }
@@ -450,17 +482,19 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
         }
 
         fun buildMessageAlert(map: Map<*, *>): Alert? {
-            map["eventId"] as? String ?: return null
+            val eventId = map["eventId"] as? String ?: return null
             val sender = map["sender"] as? String ?: "Rider"
             val text = map["text"] as? String ?: return null
             return Alert.Builder(
-                    MESSAGE_ALERT_ID,
+                    messageAlertId(eventId),
                     CarText.create(sender),
                     MESSAGE_ALERT_DURATION_MILLIS,
                 )
                 .setSubtitle(CarText.create(text))
                 .build()
         }
+
+        private fun messageAlertId(eventId: String): Int = "message:$eventId".hashCode()
 
         internal fun sosAlertRenderKey(map: Map<*, *>): CarSosAlertRenderKey? {
             val eventId = map["eventId"] as? String ?: return null
@@ -475,7 +509,6 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
         }
 
         private const val MESSAGE_ALERT_DURATION_MILLIS = 5_000L
-        private const val MESSAGE_ALERT_ID = 0x4D5347
     }
 }
 
@@ -487,6 +520,23 @@ internal data class CarSosAlertRenderKey(
     val pendingSync: Boolean,
     val syncError: String?,
 )
+
+internal class RideGetherNavigationStopCoordinator(
+    private val stopLocally: () -> Unit,
+    private val notifyHostEnded: () -> Unit,
+    private val dispatchEnd: () -> Unit,
+) {
+    private var stopped = false
+
+    fun requestStop(): Boolean {
+        if (stopped) return false
+        stopped = true
+        stopLocally()
+        notifyHostEnded()
+        dispatchEnd()
+        return true
+    }
+}
 
 /** One of the four driver-safe navigation-template actions. */
 enum class RideGetherAutoAction { SOS, MESSAGE, TOGGLE_AUDIO, END_NAVIGATION }

@@ -34,7 +34,7 @@ internal object CarFlowPresenter {
         localMessage: String? = null,
         nowMillis: Long = System.currentTimeMillis(),
     ): CarFlowView {
-        if (localMessage != null) {
+        if (localMessage != null && snapshot.runtimeStatus != "error") {
             return CarFlowView("RideGether", listOf(localMessage), emptyList())
         }
         if (snapshot.runtimeStatus == "starting" ||
@@ -51,8 +51,13 @@ internal object CarFlowPresenter {
         if (snapshot.runtimeStatus == "error") {
             return CarFlowView(
                 title = "RideGether",
-                lines = listOf("RideGether is unavailable. Try again on your phone."),
-                actions = emptyList(),
+                lines = listOf(localMessage ?: "RideGether is unavailable. Try again on your phone."),
+                actions =
+                    if ("retryBootstrap" in snapshot.availableActions) {
+                        listOf(CarFlowAction.RETRY)
+                    } else {
+                        emptyList()
+                    },
             )
         }
         if (snapshot.phoneSetup.required) {
@@ -270,6 +275,9 @@ internal class CarFlowCommandFactory(
                 )
             }
             CarFlowAction.RETRY -> {
+                if (prepared == null && "retryBootstrap" in snapshot.availableActions) {
+                    return stable("retryBootstrap", "retryBootstrap", emptyMap())
+                }
                 val operationId = prepared?.executionOperationId ?: return null
                 val payload =
                     if (prepared.executionType == "start") {

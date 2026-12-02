@@ -67,7 +67,7 @@ class RideAlertProductionContractTest {
         val navigation = source("kotlin/app/ridegether/ridegether_v2/auto/RideGetherNavigationScreen.kt")
         assertTrue(navigation.contains(".showAlert(alert)"))
         assertTrue(navigation.contains("MESSAGE_ALERT_DURATION_MILLIS = 5_000L"))
-        assertTrue(navigation.contains("MESSAGE_ALERT_ID"))
+        assertTrue(navigation.contains("messageAlertId(eventId)"))
     }
     @Test fun `car audio toggle controls the native navigator without requiring Flutter`() {
         val screen = source("kotlin/app/ridegether/ridegether_v2/auto/RideGetherNavigationScreen.kt")
@@ -80,6 +80,12 @@ class RideAlertProductionContractTest {
         assertFalse(screen.contains("android.R.drawable.ic_lock_silent_mode"))
         assertTrue(screen.contains("\"type\" to \"setNavigationAudioMuted\""))
         assertTrue(screen.contains("\"muted\" to muted"))
+        assertTrue(
+            Regex(
+                "\\\"navigationAudioState\\\" -> \\{[\\s\\S]*?" +
+                    "applyNavigationAudio\\(navigator, navigationAudioMuted\\)",
+            ).containsMatchIn(screen),
+        )
     }
     @Test fun `car end navigation stops the native navigator before notifying Flutter`() {
         val screen = source("kotlin/app/ridegether/ridegether_v2/auto/RideGetherNavigationScreen.kt")

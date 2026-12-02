@@ -84,21 +84,19 @@ class GoogleGroupOverlayController {
     required this.map,
     required this.render,
     this.myMemberId,
+    this.markerImagePixelRatio = 2.0,
     DateTime Function()? now,
     PeriodicTimerFactory? timerFactory,
-  }) : _now = now ?? DateTime.now,
+  }) : assert(markerImagePixelRatio > 0),
+       _now = now ?? DateTime.now,
        _timerFactory = timerFactory ?? Timer.periodic;
 
   static const _animationDuration = Duration(milliseconds: 750);
   static const _animationTick = Duration(milliseconds: 100);
-  // The renderer creates a 2x bitmap. Registering the density keeps the
-  // on-map marker near Google Maps' compact location-sharing footprint while
-  // retaining sharp photos and initials on high-density screens.
-  static const _markerImagePixelRatio = 2.0;
-
   final GroupMarkerMap map;
   final Future<ByteData> Function(RiderMarkerState state) render;
   final String? myMemberId;
+  final double markerImagePixelRatio;
   final DateTime Function() _now;
   final PeriodicTimerFactory _timerFactory;
   final _markers = <String, Marker>{};
@@ -174,7 +172,7 @@ class GoogleGroupOverlayController {
     if (!_isCurrent(revision)) return;
     final image = await map.registerImage(
       bitmap,
-      imagePixelRatio: _markerImagePixelRatio,
+      imagePixelRatio: markerImagePixelRatio,
     );
     if (!_isCurrent(revision)) {
       await map.unregisterImage(image);
@@ -231,7 +229,7 @@ class GoogleGroupOverlayController {
     if (!_isCurrent(revision)) return;
     final image = await map.registerImage(
       bitmap,
-      imagePixelRatio: _markerImagePixelRatio,
+      imagePixelRatio: markerImagePixelRatio,
     );
     if (!_isCurrent(revision)) {
       await map.unregisterImage(image);

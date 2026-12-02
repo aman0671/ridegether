@@ -88,6 +88,48 @@ class RideGetherCarFlowScreenTest {
     }
 
     @Test
+    fun `retryable runtime failure exposes a stable bootstrap retry`() {
+        var generated = 0
+        val value =
+            snapshot(
+                runtimeStatus = "error",
+                availableActions = listOf("retryBootstrap"),
+            )
+        val view = CarFlowPresenter.present(value)
+        val factory =
+            CarFlowCommandFactory {
+                generated++
+                "123e4567-e89b-42d3-a456-426614174010"
+            }
+
+        val first = factory.commandFor(CarFlowAction.RETRY, value)
+        val second = factory.commandFor(CarFlowAction.RETRY, value)
+
+        assertEquals(listOf(CarFlowAction.RETRY), view.actions)
+        assertEquals("retryBootstrap", first?.type)
+        assertTrue(first?.payload?.isEmpty() == true)
+        assertEquals(first?.operationId, second?.operationId)
+        assertEquals(1, generated)
+    }
+
+    @Test
+    fun `failed bootstrap retry keeps the runtime Retry action available`() {
+        val value =
+            snapshot(
+                runtimeStatus = "error",
+                availableActions = listOf("retryBootstrap"),
+            )
+
+        val view =
+            CarFlowPresenter.present(
+                value,
+                localMessage = "Could not complete the ride operation. Retry when connected.",
+            )
+
+        assertEquals(listOf(CarFlowAction.RETRY), view.actions)
+    }
+
+    @Test
     fun `host repeats reuse one UUID per confirm and start operation`() {
         var generated = 0
         val factory =
@@ -170,6 +212,7 @@ class RideGetherCarFlowScreenTest {
         runtimeStatus: String = "ready",
         prepared: NativePreparedOperation? = null,
         phoneSetupRequired: Boolean = false,
+        availableActions: List<String>? = null,
     ) =
         NativeCarRuntimeSnapshot(
             revision = 2,
@@ -179,7 +222,7 @@ class RideGetherCarFlowScreenTest {
             preparedOperation = prepared,
             phoneSetup = NativePhoneSetup(phoneSetupRequired, emptyList(), "Complete setup on phone"),
             availableActions =
-                when {
+                availableActions ?: when {
                     prepared?.state == "carReady" ->
                         listOf("confirmPreparedOperation", "cancelPreparedOperation")
                     prepared?.retryable == true -> listOf("resolveOperation")

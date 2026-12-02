@@ -149,6 +149,7 @@ class _FakeCarSurface implements AndroidAutoCarSurface {
 class _FakeMarkerMap implements GroupMarkerMap {
   final added = <Marker>[];
   final removed = <Marker>[];
+  final registeredPixelRatios = <double>[];
   Completer<void>? blockNextAddMarkers;
   Completer<void>? addMarkersStarted;
   var _nextId = 0;
@@ -179,7 +180,11 @@ class _FakeMarkerMap implements GroupMarkerMap {
   Future<ImageDescriptor> registerImage(
     ByteData image, {
     required double imagePixelRatio,
-  }) async => ImageDescriptor(registeredImageId: 'img-$_nextId');
+  }) async {
+    registeredPixelRatios.add(imagePixelRatio);
+    return ImageDescriptor(registeredImageId: 'img-$_nextId');
+  }
+
   @override
   Future<void> unregisterImage(ImageDescriptor image) async {}
 }
@@ -447,6 +452,29 @@ void main() {
       ]);
       await projection.attach();
       expect(markerMap.added, hasLength(2));
+    },
+  );
+
+  test(
+    'registers Android Auto rider images at the car-specific pixel ratio',
+    () async {
+      await projection.updateMarkers([
+        RiderMarkerState(
+          memberId: 'other',
+          displayName: 'Rider',
+          avatarPath: null,
+          latitude: 12.9,
+          longitude: 77.5,
+          recordedAt: _epoch,
+          freshness: RiderFreshness.live,
+        ),
+      ]);
+
+      await projection.attach();
+      await projection.detach();
+      await projection.attach();
+
+      expect(markerMap.registeredPixelRatios, [8.0, 8.0]);
     },
   );
 

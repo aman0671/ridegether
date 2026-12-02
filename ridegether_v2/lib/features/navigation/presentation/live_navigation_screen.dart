@@ -33,6 +33,7 @@ import '../../rides/domain/ride_member.dart';
 import '../../ride_events/domain/ride_event.dart';
 import '../../ride_alerts/application/ride_alert_coordinator.dart';
 import '../../ride_alerts/application/ride_alert_platform.dart';
+import '../../ride_alerts/application/ride_alert_runtime_controller.dart';
 import '../../ride_alerts/infrastructure/android_auto_ride_projection.dart';
 import '../../../core/theme/ride_gether_colors.dart';
 import '../../../core/theme/ride_gether_spacing.dart';
@@ -98,6 +99,7 @@ class LiveNavigationScreen extends StatefulWidget {
     this.permissionService,
     this.rideActions,
     this.sessionController,
+    this.alertRuntimeController,
     this.rideId,
     this.members = const [],
     this.currentMemberId,
@@ -127,6 +129,7 @@ class LiveNavigationScreen extends StatefulWidget {
   final LocationPermissionService? permissionService;
   final Widget? rideActions;
   final RideSessionController? sessionController;
+  final RideAlertRuntimeController? alertRuntimeController;
   final String? rideId;
   final List<RideMember> members;
   final String? currentMemberId;
@@ -158,6 +161,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   StreamSubscription<NavigationProgressSample>? _progressSubscription;
   StreamSubscription<NavigationGpsHealth>? _gpsHealthSubscription;
   RealtimeRideChannel? _channel;
+  bool _ownsChannel = false;
   LiveStatePublisher? _publisher;
   GroupRideController? _groupController;
   GoogleGroupOverlayController? _overlay;
@@ -172,6 +176,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   StreamSubscription<void>? _membershipChangeSubscription;
   StreamSubscription<LiveRiderState>? _remoteStateSubscription;
   RideAlertCoordinator? _alertCoordinator;
+  bool _ownsAlertCoordinator = false;
   StreamSubscription<RideAlertState>? _alertStateSubscription;
   StreamSubscription<RideAlertAction>? _alertActionSubscription;
   GoogleMapsAutoViewController? _autoController;
@@ -478,6 +483,11 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     final generation = _groupGeneration;
     final values = _authoritativeValues;
     if (values == null) return;
+    final alertRuntimeController = widget.alertRuntimeController;
+    if (alertRuntimeController != null) {
+      await alertRuntimeController.start();
+      await alertRuntimeController.settled;
+    }
     final recoveryPlatform = widget.alertPlatform;
     if (recoveryPlatform != null) {
       try {
@@ -497,7 +507,9 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     unawaited(_requestNotificationPermission());
     if (!mounted || _disposed || generation != _groupGeneration) return;
 
+    final sharedChannel = alertRuntimeController?.channel;
     final channel =
+        sharedChannel ??
         widget.channelFactory?.call(
           rideId: values.rideId,
           memberId: values.memberId,
@@ -509,6 +521,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                 rideId: values.rideId,
                 memberId: values.memberId,
               ));
+    final ownsChannel = sharedChannel == null;
     if (channel == null) {
       _setGroupError('Live rider updates are unavailable.');
       return;
@@ -546,7 +559,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
               ));
     if (publisher == null) {
       await groupController.dispose();
-      await channel.dispose();
+      if (ownsChannel) await channel.dispose();
       _setGroupError('Live rider updates are unavailable.');
       return;
     }
@@ -554,24 +567,39 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     if (generation != _groupGeneration || !_groupIsConfigured || _disposed) {
       await publisher.dispose();
       await groupController.dispose();
-      await channel.dispose();
+      if (ownsChannel) await channel.dispose();
       return;
     }
 
-    _channel = channel;
-    _groupController = groupController;
-    _publisher = publisher;
     final rideApi = widget.rideApi;
     final alertPlatform = widget.alertPlatform;
-    final coordinator = alertPlatform == null || rideApi == null
-        ? null
-        : RideAlertCoordinator(
-            rideId: values.rideId,
-            memberId: values.memberId,
-            api: rideApi,
-            platform: alertPlatform,
-          );
+    final sharedCoordinator = alertRuntimeController?.coordinator;
+    if (alertRuntimeController != null &&
+        (sharedCoordinator == null ||
+            sharedCoordinator.rideId != values.rideId ||
+            sharedCoordinator.memberId != values.memberId)) {
+      await publisher.dispose();
+      await groupController.dispose();
+      if (ownsChannel) await channel.dispose();
+      _setGroupError('Live ride alerts are unavailable.');
+      return;
+    }
+    _channel = channel;
+    _ownsChannel = ownsChannel;
+    _groupController = groupController;
+    _publisher = publisher;
+    final coordinator =
+        sharedCoordinator ??
+        (alertPlatform == null || rideApi == null
+            ? null
+            : RideAlertCoordinator(
+                rideId: values.rideId,
+                memberId: values.memberId,
+                api: rideApi,
+                platform: alertPlatform,
+              ));
     _alertCoordinator = coordinator;
+    _ownsAlertCoordinator = coordinator != null && sharedCoordinator == null;
     final autoController = _autoController;
     final autoProjection = coordinator == null || autoController == null
         ? null
@@ -589,31 +617,37 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     }
     _rideEventSubscription = channel.events.listen((event) {
       _mergeRideEvents([event]);
-      unawaited(coordinator?.mergeEvents([event]));
+      if (_ownsAlertCoordinator) {
+        unawaited(coordinator?.mergeEvents([event]));
+      }
     });
     _remoteStateSubscription = channel.states.listen((state) {
-      unawaited(
-        coordinator?.updateLocations([
-          RideLocationSnapshot(
-            rideId: values.rideId,
-            memberId: state.memberId,
-            latitude: state.latitude,
-            longitude: state.longitude,
-            recordedAt: state.recordedAt,
-            speedMps: state.speedMps,
-            headingDeg: state.headingDeg,
-            accuracyM: state.accuracyM,
-            routeProgressM: state.routeProgressM,
-            navigationState: state.navigationState,
-            routeVersion: state.routeVersion,
-          ),
-        ]),
-      );
+      if (_ownsAlertCoordinator) {
+        unawaited(
+          coordinator?.updateLocations([
+            RideLocationSnapshot(
+              rideId: values.rideId,
+              memberId: state.memberId,
+              latitude: state.latitude,
+              longitude: state.longitude,
+              recordedAt: state.recordedAt,
+              speedMps: state.speedMps,
+              headingDeg: state.headingDeg,
+              accuracyM: state.accuracyM,
+              routeProgressM: state.routeProgressM,
+              navigationState: state.navigationState,
+              routeVersion: state.routeVersion,
+            ),
+          ]),
+        );
+      }
     });
     _rideAcknowledgementSubscription = channel.acknowledgements.listen((
       acknowledgement,
     ) {
-      unawaited(coordinator?.mergeAcknowledgement(acknowledgement));
+      if (_ownsAlertCoordinator) {
+        unawaited(coordinator?.mergeAcknowledgement(acknowledgement));
+      }
     });
     // A member joining/leaving isn't broadcast with full membership data (to
     // avoid duplicating membership logic client-side); refresh authoritative
@@ -624,7 +658,9 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _alertStateSubscription = coordinator?.states.listen((_) {
       if (mounted && !_disposed) setState(() {});
     });
-    _alertActionSubscription = coordinator?.actions.listen(_handleAlertAction);
+    _alertActionSubscription = alertRuntimeController != null
+        ? alertRuntimeController.actions.listen(_handleAlertAction)
+        : coordinator?.actions.listen(_handleAlertAction);
     _groupMessageSubscription = groupController.connectionMessage.listen(
       _setGroupError,
     );
@@ -633,9 +669,13 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     });
     final initialSubscription = Completer<void>();
     _connectionSubscription = channel.connectionStates.listen((state) {
-      unawaited(
-        coordinator?.setOnline(state == RideChannelConnectionState.subscribed),
-      );
+      if (_ownsAlertCoordinator) {
+        unawaited(
+          coordinator?.setOnline(
+            state == RideChannelConnectionState.subscribed,
+          ),
+        );
+      }
       if (state == RideChannelConnectionState.subscribed) {
         if (!initialSubscription.isCompleted) {
           initialSubscription.complete();
@@ -668,7 +708,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
       publisher.start(navigationController.progressSamples);
       _groupReady = true;
       _attachOverlayIfPossible();
-      if (coordinator != null) {
+      if (coordinator != null && _ownsAlertCoordinator) {
         unawaited(coordinator.mergeEvents(_eventsById.values));
         unawaited(coordinator.onSubscribed());
       }
@@ -717,6 +757,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   }
 
   void _mergeRideEvents(Iterable<RideEvent> events, {bool notify = true}) {
+    if (_disposed) return;
     var changed = false;
     var receivedSos = false;
     var receivedMessage = false;
@@ -1392,7 +1433,9 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.events != widget.events) {
       _mergeRideEvents(widget.events);
-      unawaited(_alertCoordinator?.mergeAuthoritativeEvents(widget.events));
+      if (_ownsAlertCoordinator) {
+        unawaited(_alertCoordinator?.mergeAuthoritativeEvents(widget.events));
+      }
     }
     if (!_groupIsConfigured) {
       unawaited(
@@ -1464,6 +1507,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     if (pending != null) return pending;
     final publisher = _publisher;
     final channel = _channel;
+    final ownsChannel = _ownsChannel;
     final groupController = _groupController;
     final overlay = _overlay;
     final publisherErrors = _publisherErrorSubscription;
@@ -1475,12 +1519,14 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     final membershipChanges = _membershipChangeSubscription;
     final remoteStates = _remoteStateSubscription;
     final alertCoordinator = _alertCoordinator;
+    final ownsAlertCoordinator = _ownsAlertCoordinator;
     final alertStates = _alertStateSubscription;
     final alertActions = _alertActionSubscription;
     final autoProjection = _autoProjection;
     groupController?.stopRefreshTimer();
     _publisher = null;
     _channel = null;
+    _ownsChannel = false;
     _groupController = null;
     _overlay = null;
     _publisherErrorSubscription = null;
@@ -1492,6 +1538,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     _membershipChangeSubscription = null;
     _remoteStateSubscription = null;
     _alertCoordinator = null;
+    _ownsAlertCoordinator = false;
     _alertStateSubscription = null;
     _alertActionSubscription = null;
     _autoProjection = null;
@@ -1506,7 +1553,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
             _debugLog('Live rider publisher dispose failed: $error');
           }
           try {
-            await channel?.dispose();
+            if (ownsChannel) await channel?.dispose();
           } catch (error) {
             _debugLog('Live rider channel dispose failed: $error');
           }
@@ -1531,7 +1578,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
               _debugLog('Android Auto projection teardown failed: $error');
             }
           }
-          if (alertCoordinator != null) {
+          if (alertCoordinator != null && ownsAlertCoordinator) {
             try {
               // Explicit leave/end clears durable recovery; any other teardown preserves it.
               if (_terminalTeardownRequested) {

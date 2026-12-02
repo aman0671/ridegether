@@ -34,6 +34,8 @@ class GoogleMapsAndroidAutoCarSurface implements AndroidAutoCarSurface {
 /// Android Auto surface. Never calls [RideAlertPlatform] and never owns audio;
 /// see docs/superpowers/specs/2026-09-21-android-auto-ride-alerts-design.md.
 class AndroidAutoRideProjection {
+  static const _markerImagePixelRatio = 8.0;
+
   AndroidAutoRideProjection({
     required this.coordinator,
     required this.carSurface,
@@ -72,6 +74,7 @@ class AndroidAutoRideProjection {
       map: markerMap,
       myMemberId: myMemberId,
       render: render,
+      markerImagePixelRatio: _markerImagePixelRatio,
     );
     _overlay = overlay;
     await _applyDesiredMarkers(generation, overlay);
