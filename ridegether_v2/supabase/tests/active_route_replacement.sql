@@ -1,0 +1,142 @@
+begin;
+
+select plan(14);
+
+select has_function(
+  'public', 'ride_api_v2_replace_active_route',
+  array['uuid', 'uuid', 'integer', 'uuid', 'text', 'jsonb'],
+  'the replacement RPC exists'
+);
+
+select ok(
+  not has_function_privilege(
+    'authenticated',
+    to_regprocedure('public.ride_api_v2_replace_active_route(uuid,uuid,integer,uuid,text,jsonb)'),
+    'execute'
+  ),
+  'authenticated clients cannot call the replacement RPC directly'
+);
+
+insert into auth.users (id, email)
+values
+  ('63000000-0000-0000-0000-000000000001', 'replace-leader@example.test'),
+  ('63000000-0000-0000-0000-000000000002', 'replace-rider@example.test');
+
+insert into public.rides (
+  id, code, leader_user_id, origin_name, origin_lat, origin_lng,
+  destination_name, destination_lat, destination_lng
+)
+values (
+  '63000000-0000-0000-0000-000000000003', 'RPC-EDIT',
+  '63000000-0000-0000-0000-000000000001', 'Original start', 12, 77,
+  'Old destination', 13, 78
+);
+
+insert into public.ride_members (ride_id, user_id, display_name, role)
+values
+  ('63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001', 'Leader', 'leader'),
+  ('63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000002', 'Rider', 'rider');
+
+do $$
+begin
+  perform public.ride_api_v2_select_route(
+    '63000000-0000-0000-0000-000000000003',
+    '63000000-0000-0000-0000-000000000001', 'old-token', 'old-polyline', 5000, 600
+  );
+end
+$$;
+
+update public.rides
+set status = 'active', started_at = now()
+where id = '63000000-0000-0000-0000-000000000003';
+
+-- The test invokes the real RPC. The helper only fixes the repeatable payload.
+create function pg_temp.replace_route(actor uuid, operation uuid, request_hash text)
+returns integer
+language plpgsql
+as $$
+begin
+  return (
+    select version from public.ride_api_v2_replace_active_route(
+      '63000000-0000-0000-0000-000000000003', actor, 1, operation, request_hash,
+      '{"routeToken":"new-token","encodedPolyline":"new-polyline","distanceM":6000,"durationS":900,"originLat":12.2,"originLng":77.2,"destinationPlaceId":"new-place","destinationName":"New destination","destinationLat":14,"destinationLng":79}'::jsonb
+    )
+  );
+end
+$$;
+
+select throws_ok(
+  $$select pg_temp.replace_route('63000000-0000-0000-0000-000000000002', '63000000-0000-0000-0000-000000000004', repeat('a', 64))$$,
+  'P0001', 'leader_only', 'members cannot change the canonical route'
+);
+
+select results_eq(
+  $$select pg_temp.replace_route('63000000-0000-0000-0000-000000000001', '63000000-0000-0000-0000-000000000004', repeat('a', 64))$$,
+  array[2], 'leader replacement creates version 2'
+);
+
+select results_eq(
+  $$select pg_temp.replace_route('63000000-0000-0000-0000-000000000001', '63000000-0000-0000-0000-000000000004', repeat('a', 64))$$,
+  array[2], 'exact replay returns version 2 despite the old base version'
+);
+
+select throws_ok(
+  $$select pg_temp.replace_route('63000000-0000-0000-0000-000000000001', '63000000-0000-0000-0000-000000000004', repeat('b', 64))$$,
+  'P0001', 'operation_id_conflict', 'a reused UUID cannot apply different input'
+);
+
+select throws_ok(
+  $$select pg_temp.replace_route('63000000-0000-0000-0000-000000000001', '63000000-0000-0000-0000-000000000005', repeat('a', 64))$$,
+  'P0001', 'route_version_mismatch', 'a competing operation on the old version loses'
+);
+
+select throws_ok(
+  $$select * from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001',
+    2, '63000000-0000-0000-0000-000000000005', repeat('c', 64), '{}'::jsonb
+  )$$,
+  'P0001', 'route_candidate_required', 'an incomplete candidate leaves the prior route usable'
+);
+
+select is((
+  select count(*) from public.ride_routes
+  where ride_id = '63000000-0000-0000-0000-000000000003'
+), 2::bigint, 'only one new route row exists');
+
+select results_eq(
+  $$select active_route_version, destination_name, destination_place_id, origin_name, status
+    from public.rides where id = '63000000-0000-0000-0000-000000000003'$$,
+  $$values (2, 'New destination'::text, 'new-place'::text, 'Original start'::text, 'active'::text)$$,
+  'route pointer and destination change without changing original origin or ride status'
+);
+
+select is((
+  select destination_name from public.ride_routes
+  where ride_id = '63000000-0000-0000-0000-000000000003' and version = 1
+), 'Old destination', 'the previous route version stays intact');
+
+select is((
+  select count(*) from public.ride_members
+  where ride_id = '63000000-0000-0000-0000-000000000003' and left_at is null
+), 2::bigint, 'both riders remain in the same ride');
+
+select ok(
+  has_function_privilege(
+    'service_role',
+    to_regprocedure('public.ride_api_v2_replace_active_route(uuid,uuid,integer,uuid,text,jsonb)'),
+    'execute'
+  ),
+  'the Edge Function server role can call the replacement RPC'
+);
+
+update public.ride_members
+set left_at = now()
+where ride_id = '63000000-0000-0000-0000-000000000003' and role = 'leader';
+
+select throws_ok(
+  $$select pg_temp.replace_route('63000000-0000-0000-0000-000000000001', '63000000-0000-0000-0000-000000000004', repeat('a', 64))$$,
+  'P0001', 'not_a_member', 'replay also requires a current leader membership'
+);
+
+select * from finish();
+rollback;

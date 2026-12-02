@@ -136,6 +136,11 @@ class FakeRideApiDeps implements RideApiDeps {
     bias?: PlaceSearchBias;
   }> = [];
   placeDetailsCalls: Array<{ placeId: string; sessionToken: string }> = [];
+  routeCandidateCalls: Array<{
+    origin: PlaceDetails;
+    destination: PlaceDetails;
+    travelMode: TravelMode;
+  }> = [];
   rateLimitCalls: Array<
     {
       subject: string;
@@ -745,10 +750,11 @@ class FakeRideApiDeps implements RideApiDeps {
   }
 
   computeRouteCandidates(
-    _origin: PlaceDetails,
-    _destination: PlaceDetails,
-    _travelMode: TravelMode,
+    origin: PlaceDetails,
+    destination: PlaceDetails,
+    travelMode: TravelMode,
   ): Promise<RouteCandidate[]> {
+    this.routeCandidateCalls.push({ origin, destination, travelMode });
     return Promise.resolve([
       {
         routeToken: "token-1",
@@ -1247,6 +1253,106 @@ Deno.test("only the leader may request route_options", async () => {
   });
   assertEquals(Array.isArray(asLeader.candidates), true);
   assertEquals((asLeader.candidates as unknown[]).length, 2);
+});
+
+const activeRoutePreviewInput = {
+  action: "active_route_options",
+  expectedRouteVersion: 3,
+  originLat: 12,
+  originLng: 77,
+};
+
+Deno.test("active_route_options previews the current or replacement destination without changing the ride", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({
+    status: "active",
+    activeRouteVersion: 3,
+    travelMode: "TWO_WHEELER",
+  });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  const preview = (extra: Record<string, unknown>) =>
+    handleRideApiAction(deps, { userId: "leader-1" }, {
+      ...activeRoutePreviewInput,
+      rideId: ride.id,
+      ...extra,
+    });
+
+  const original = await preview({});
+  const replacement = await preview({
+    destinationPlaceId: "new-place",
+    destinationSessionToken: "places-session",
+  });
+
+  assertEquals(original.baseRouteVersion, 3);
+  assertEquals(replacement.baseRouteVersion, 3);
+  assertEquals(replacement.candidates, original.candidates);
+  assertEquals((original.candidates as unknown[]).length, 2);
+  assertEquals(replacement.destination, {
+    placeId: "new-place",
+    name: "Fake place",
+    lat: 0,
+    lng: 0,
+  });
+  assertEquals(original.destination, {
+    placeId: "dest-place",
+    name: "Destination",
+    lat: 3,
+    lng: 4,
+  });
+  assertEquals(deps.placeDetailsCalls, [{
+    placeId: "new-place",
+    sessionToken: "places-session",
+  }]);
+  assertEquals(
+    deps.routeCandidateCalls.map((call) => [
+      call.origin.lat,
+      call.origin.lng,
+      call.destination.placeId,
+      call.travelMode,
+    ]),
+    [
+      [12, 77, "dest-place", "TWO_WHEELER"],
+      [12, 77, "new-place", "TWO_WHEELER"],
+    ],
+  );
+  assertEquals(deps.rides.get(ride.id)?.activeRouteVersion, 3);
+  assertEquals(deps.rides.get(ride.id)?.destinationPlaceId, "dest-place");
+  assertEquals(deps.atomicSelectCalls, 0);
+});
+
+Deno.test("active_route_options rejects unauthorized, stale, invalid, and throttled requests before provider calls", async () => {
+  const deps = new FakeRideApiDeps();
+  const activeRide = deps.seedRide({ status: "active", activeRouteVersion: 3 });
+  const waitingRide = deps.seedRide();
+  deps.seedMember(activeRide.id, "leader-1", "leader");
+  deps.seedMember(activeRide.id, "rider-1");
+  deps.seedMember(waitingRide.id, "leader-1", "leader");
+  const preview = (userId: string, overrides: Record<string, unknown> = {}) =>
+    handleRideApiAction(deps, { userId }, {
+      ...activeRoutePreviewInput,
+      rideId: activeRide.id,
+      destinationPlaceId: "new-place",
+      destinationSessionToken: "places-session",
+      ...overrides,
+    });
+
+  assertEquals(await preview("rider-1"), { error: "leader_only" });
+  assertEquals(await preview("leader-1", { rideId: waitingRide.id }), {
+    error: "ride_not_active",
+  });
+  assertEquals(await preview("leader-1", { expectedRouteVersion: 2 }), {
+    error: "route_version_mismatch",
+  });
+  assertEquals(await preview("leader-1", { originLat: null }), {
+    error: "invalid_ride_details",
+  });
+  assertEquals(await preview("leader-1", { destinationSessionToken: "" }), {
+    error: "place_required",
+  });
+  deps.forceRateLimited.add("route_options");
+  assertEquals((await preview("leader-1")).error, "rate_limited");
+  assertEquals(deps.placeDetailsCalls.length, 0);
+  assertEquals(deps.routeCandidateCalls.length, 0);
 });
 
 Deno.test("create rejects a missing or invalid operation id", async () => {

@@ -938,6 +938,60 @@ async function handleRouteOptions(
   return { candidates };
 }
 
+async function handleActiveRouteOptions(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const rideId = asNonEmptyString(body.rideId);
+  if (!rideId) throw new RideApiError("ride_not_found");
+  await enforceRateLimit(deps, auth.userId, "route_options", rideId);
+  const ride = await requireRide(deps, rideId);
+  requireLeader(ride, auth.userId);
+  await requireMember(deps, rideId, auth.userId);
+  if (ride.status !== "active") throw new RideApiError("ride_not_active");
+  const baseRouteVersion = ride.activeRouteVersion;
+  if (baseRouteVersion == null) throw new RideApiError("route_required");
+  if (body.expectedRouteVersion !== baseRouteVersion) {
+    throw new RideApiError("route_version_mismatch");
+  }
+
+  const { originLat, originLng } = body;
+  if (
+    typeof originLat !== "number" || typeof originLng !== "number" ||
+    !validCoordinate(originLat, -90, 90) ||
+    !validCoordinate(originLng, -180, 180)
+  ) throw new RideApiError("invalid_ride_details");
+
+  const origin: PlaceDetails = {
+    placeId: "",
+    name: "Current location",
+    lat: originLat,
+    lng: originLng,
+  };
+  let destination: PlaceDetails = {
+    placeId: ride.destinationPlaceId ?? "",
+    name: ride.destinationName,
+    lat: ride.destinationLat,
+    lng: ride.destinationLng,
+  };
+  if (
+    Object.hasOwn(body, "destinationPlaceId") ||
+    Object.hasOwn(body, "destinationSessionToken")
+  ) {
+    const placeId = asNonEmptyString(body.destinationPlaceId);
+    const sessionToken = asNonEmptyString(body.destinationSessionToken);
+    if (!placeId || !sessionToken) throw new RideApiError("place_required");
+    destination = await deps.getPlaceDetails(placeId, sessionToken);
+  }
+  const candidates = await deps.computeRouteCandidates(
+    origin,
+    destination,
+    ride.travelMode,
+  );
+  return { baseRouteVersion, origin, destination, candidates };
+}
+
 async function handleSelectRoute(
   deps: RideApiDeps,
   auth: AuthContext,
@@ -1579,6 +1633,8 @@ export async function handleRideApiAction(
         return await handleState(deps, auth, body);
       case "route_options":
         return await handleRouteOptions(deps, auth, body);
+      case "active_route_options":
+        return await handleActiveRouteOptions(deps, auth, body);
       case "route_preview":
         return await handleRoutePreview(deps, auth, body);
       case "set_travel_mode":
