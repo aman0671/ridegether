@@ -1,0 +1,1 @@
+-- Test fixtures are created and rolled back by the pgTAP files in ./tests.

@@ -3,12 +3,15 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../../core/theme/ride_gether_colors.dart';
 import '../../../core/theme/ride_gether_spacing.dart';
 import '../../../core/widgets/ambient_background.dart';
+import '../../../core/widgets/brand_danger_button.dart';
 import '../../../core/widgets/brand_gradient_button.dart';
 import '../application/ride_session_controller.dart';
+import '../domain/ride_join_link.dart';
 
 class WaitingRoomScreen extends StatefulWidget {
   const WaitingRoomScreen({super.key, required this.sessionController});
@@ -20,6 +23,7 @@ class WaitingRoomScreen extends StatefulWidget {
 class _WaitingRoomScreenState extends State<WaitingRoomScreen> {
   Timer? _poll;
   bool _navigating = false;
+  bool _confirmingLeave = false;
 
   @override
   void initState() {
@@ -59,6 +63,84 @@ class _WaitingRoomScreenState extends State<WaitingRoomScreen> {
     }
   }
 
+  Future<void> _leaveRide() async {
+    if (_confirmingLeave ||
+        widget.sessionController.state.status == RideSessionStatus.loading) {
+      return;
+    }
+    _confirmingLeave = true;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Leave this ride?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          BrandDangerButton(
+            label: 'Leave ride',
+            onPressed: () => Navigator.pop(context, true),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (confirmed == true) {
+      await widget.sessionController.leaveRide();
+    }
+    _confirmingLeave = false;
+    if (mounted &&
+        confirmed == true &&
+        widget.sessionController.state.status == RideSessionStatus.ended) {
+      context.go('/');
+    }
+  }
+
+  Future<void> _showRideQr(String code) async {
+    final link = RideJoinLink.shareUrl(code);
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Share this ride'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox.square(
+              dimension: 240,
+              child: QrImageView(
+                data: link,
+                version: QrVersions.auto,
+                backgroundColor: Colors.white,
+                padding: const EdgeInsets.all(32),
+                semanticsLabel: 'QR code to join this ride',
+              ),
+            ),
+            const SizedBox(height: 12),
+            SelectableText(code),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: link));
+              if (!context.mounted || !mounted) return;
+              Navigator.of(context).pop();
+              ScaffoldMessenger.of(
+                this.context,
+              ).showSnackBar(const SnackBar(content: Text('Ride link copied')));
+            },
+            child: const Text('Copy link'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _poll?.cancel();
@@ -92,6 +174,9 @@ class _WaitingRoomScreenState extends State<WaitingRoomScreen> {
           final isLeader = state.members.any(
             (m) => m.id == state.myMemberId && m.isLeader,
           );
+          final isRider = state.members.any(
+            (m) => m.id == state.myMemberId && !m.isLeader,
+          );
           final canChooseAnotherRoute = ride.isWaiting && isLeader;
           final route = state.activeRoute;
           final textTheme = Theme.of(context).textTheme;
@@ -123,15 +208,35 @@ class _WaitingRoomScreenState extends State<WaitingRoomScreen> {
                             tooltip: 'Copy code',
                             icon: const Icon(Icons.copy_rounded),
                           ),
+                          IconButton(
+                            key: const Key('showRideQrButton'),
+                            onPressed: () => _showRideQr(ride.code),
+                            tooltip: 'Show QR code',
+                            icon: const Icon(Icons.qr_code_2_rounded),
+                          ),
                         ],
                       ),
                       const SizedBox(height: RideGetherSpacing.sm),
-                      if (route != null)
+                      if (route != null) ...[
                         Text(
                           '${(route.distanceM / 1000).toStringAsFixed(1)} km '
                           '\u2022 ${(route.durationS / 60).round()} min',
-                        )
-                      else
+                        ),
+                        if (route.waypoints.isNotEmpty)
+                          Text(
+                            'Stops: ${route.waypoints.map((stop) => stop.name).join(' → ')}',
+                            style: textTheme.bodySmall,
+                          ),
+                        for (final stop in route.waypoints)
+                          if (stop.category.name != 'other' ||
+                              stop.dwellS > 0 ||
+                              stop.notes.isNotEmpty ||
+                              stop.etaS != null)
+                            Text(
+                              '${stop.name}: ${stop.etaS == null ? '' : 'ETA +${(stop.etaS! / 60).ceil()} min after departure - '}${stop.categoryLabel} - planned wait ${(stop.dwellS / 60).ceil()} min${stop.notes.isEmpty ? '' : ' - ${stop.notes}'}',
+                              style: textTheme.bodySmall,
+                            ),
+                      ] else
                         Text(
                           'Waiting for the leader to choose a route\u2026',
                           style: textTheme.bodySmall,
@@ -201,10 +306,22 @@ class _WaitingRoomScreenState extends State<WaitingRoomScreen> {
                     ),
                   ],
                 )
-              else
+              else ...[
                 const Center(
                   child: Text('Waiting for the leader to start\u2026'),
                 ),
+                if (isRider) ...[
+                  const SizedBox(height: RideGetherSpacing.lg),
+                  OutlinedButton.icon(
+                    key: const Key('leaveWaitingRideButton'),
+                    onPressed: state.status == RideSessionStatus.loading
+                        ? null
+                        : _leaveRide,
+                    icon: const Icon(Icons.exit_to_app),
+                    label: const Text('Leave ride'),
+                  ),
+                ],
+              ],
             ],
           );
         },

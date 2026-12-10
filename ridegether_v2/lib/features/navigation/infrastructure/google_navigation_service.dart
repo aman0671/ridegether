@@ -40,10 +40,45 @@ google.NavigationTravelMode googleNavigationTravelModeFor(String travelMode) =>
     ? google.NavigationTravelMode.twoWheeler
     : google.NavigationTravelMode.driving;
 
+bool isGoogleFinalDestinationArrival(
+  google.NavigationWaypoint arrived,
+  CanonicalRoute? route,
+) {
+  final target = arrived.target;
+  if (route == null || target == null) return false;
+  bool matches(double latitude, double longitude) =>
+      (target.latitude - latitude).abs() < 0.000001 &&
+      (target.longitude - longitude).abs() < 0.000001;
+  return matches(route.destinationLat, route.destinationLng) &&
+      !route.waypoints.any((waypoint) => matches(waypoint.lat, waypoint.lng));
+}
+
+int? googleIntermediateWaypointArrivalIndex(
+  google.NavigationWaypoint arrived,
+  CanonicalRoute? route,
+) {
+  final target = arrived.target;
+  if (route == null ||
+      target == null ||
+      isGoogleFinalDestinationArrival(arrived, route)) {
+    return null;
+  }
+  final matches = <int>[];
+  for (var index = 0; index < route.waypoints.length; index++) {
+    final waypoint = route.waypoints[index];
+    if ((target.latitude - waypoint.lat).abs() < 0.000001 &&
+        (target.longitude - waypoint.lng).abs() < 0.000001) {
+      matches.add(index);
+    }
+  }
+  return matches.length == 1 ? matches.single : null;
+}
+
 class GoogleNavigationService
     implements
         NavigationService,
         NavigationAudioController,
+        NavigationWaypointProgressSource,
         NavigationGpsHealthSource {
   static const _diagnosticsChannel = MethodChannel(
     'app.ridegether.mobile/navigation_diagnostics',
@@ -51,6 +86,8 @@ class GoogleNavigationService
 
   final _locations = StreamController<NavigationLocation>.broadcast();
   final _statuses = StreamController<NavigationStatus>.broadcast();
+  final _waypointArrivals =
+      StreamController<NavigationWaypointArrival>.broadcast();
   final _gpsHealth = StreamController<NavigationGpsHealth>.broadcast();
   StreamSubscription<google.RoadSnappedLocationUpdatedEvent>? _locationListener;
   StreamSubscription<google.OnArrivalEvent>? _arrivalListener;
@@ -60,11 +97,15 @@ class GoogleNavigationService
   bool _disposed = false;
   bool _rejoining = false;
   bool _hasLocation = false;
+  CanonicalRoute? _arrivalRoute;
 
   @override
   Stream<NavigationLocation> get snappedLocations => _locations.stream;
   @override
   Stream<NavigationStatus> get status => _statuses.stream;
+  @override
+  Stream<NavigationWaypointArrival> get waypointArrivals =>
+      _waypointArrivals.stream;
   @override
   Stream<NavigationGpsHealth> get gpsHealth => _gpsHealth.stream;
   @override
@@ -92,7 +133,24 @@ class GoogleNavigationService
           );
         });
     _arrivalListener = google.GoogleMapsNavigator.setOnArrivalListener((event) {
-      if (!_disposed && !_rejoining) _statuses.add(NavigationStatus.arrived);
+      if (_disposed || _rejoining) return;
+      if (isGoogleFinalDestinationArrival(event.waypoint, _arrivalRoute)) {
+        _statuses.add(NavigationStatus.arrived);
+        return;
+      }
+      final stopIndex = googleIntermediateWaypointArrivalIndex(
+        event.waypoint,
+        _arrivalRoute,
+      );
+      final route = _arrivalRoute;
+      if (stopIndex != null && route != null) {
+        _waypointArrivals.add(
+          NavigationWaypointArrival(
+            routeVersion: route.version,
+            stopIndex: stopIndex,
+          ),
+        );
+      }
     });
     try {
       _gpsListener =
@@ -332,9 +390,18 @@ class GoogleNavigationService
   @override
   Future<void> loadCanonicalRoute(CanonicalRoute route) async {
     _rejoining = false;
+    _arrivalRoute = null;
     await _load(
       google.Destinations(
         waypoints: [
+          for (final waypoint in route.waypoints)
+            google.NavigationWaypoint.withLatLngTarget(
+              title: waypoint.name,
+              target: google.LatLng(
+                latitude: waypoint.lat,
+                longitude: waypoint.lng,
+              ),
+            ),
           google.NavigationWaypoint.withLatLngTarget(
             title: 'Ride destination',
             target: google.LatLng(
@@ -350,6 +417,7 @@ class GoogleNavigationService
         ),
       ),
     );
+    if (!_disposed) _arrivalRoute = route;
   }
 
   @override
@@ -358,6 +426,7 @@ class GoogleNavigationService
     required CanonicalRoute canonicalRoute,
   }) async {
     _rejoining = true;
+    _arrivalRoute = null;
     await _load(
       google.Destinations(
         waypoints: [
@@ -383,6 +452,19 @@ class GoogleNavigationService
       await NavigationCrashDiagnostics.recordStage('START_GUIDANCE');
       await google.GoogleMapsNavigator.startGuidance();
       await NavigationCrashDiagnostics.recordStage('GUIDANCE_STARTED');
+    }
+  }
+
+  @override
+  Future<void> continueToNextWaypoint() async {
+    if (!_initialized || _disposed || _rejoining) return;
+    final response =
+        await google.GoogleMapsNavigator.continueToNextDestination();
+    if (response.waypoint == null) {
+      throw const NavigationException(
+        NavigationErrorCode.routeRejected,
+        'The next group destination is unavailable. Refresh the ride.',
+      );
     }
   }
 
@@ -415,6 +497,7 @@ class GoogleNavigationService
     if (_initialized) await google.GoogleMapsNavigator.cleanup();
     await _locations.close();
     await _statuses.close();
+    await _waypointArrivals.close();
     await _gpsHealth.close();
   }
 }

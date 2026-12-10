@@ -29,11 +29,11 @@ class MainActivity : FlutterActivity() {
 
     override fun onStart() {
         super.onStart()
-        RideAlertForegroundReadiness.activityVisible = true
+        RideAlertForegroundReadiness.markVisible()
     }
 
     override fun onStop() {
-        RideAlertForegroundReadiness.activityVisible = false
+        RideAlertForegroundReadiness.markHidden()
         super.onStop()
     }
 

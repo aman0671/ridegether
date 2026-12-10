@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 
 const readSiteFile = (path) =>
   readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -33,12 +34,37 @@ test('root preserves RideGether branding and captured query-share behavior', () 
   assert.match(styles, /--bg:#07100e/);
 });
 
+test('website ride links reject ambiguous or malformed codes before preview', () => {
+  const app = readSiteFile('app.js');
+  const parser = app.slice(app.indexOf('function rideCodeFromUrl()'), app.indexOf('function shareUrl('));
+  const parse = (query) => runInNewContext(`${parser}\nrideCodeFromUrl()`, {
+    URL,
+    location: { href: `https://ridegether.netlify.app/${query}` },
+  });
+
+  assert.equal(parse('?ride=abcd1234'), 'ABCD-1234');
+  assert.equal(parse('?ride=ABCD-1234'), 'ABCD-1234');
+  assert.equal(parse('?ride=ABCD-1234&ride=WXYZ5678'), '');
+  assert.equal(parse('?ride=ABCD%2F1234'), '');
+  assert.equal(parse('?ride=ABC-1234'), '');
+  assert.equal(parse('?ride='), '');
+  assert.equal(parse(''), '');
+  assert.equal(parse('ride/abcd1234'), 'ABCD-1234');
+  assert.equal(parse('ride/abcd%31%32%33%34'), 'ABCD-1234');
+  assert.equal(parse('ride/ABCD1234/extra'), '');
+  assert.equal(parse('ride/ABCD%2F1234'), '');
+  assert.equal(parse('ride/ABCD%ZZ1234'), '');
+  assert.equal(parse('ride/ABCD1234?ride=WXYZ5678'), 'WXYZ-5678');
+  assert.equal(parse('ride/ABCD1234?ride=WXYZ5678&ride=MNOP9012'), '');
+});
+
 test('routes do not rewrite unsupported /ride paths, delete-requested, or catch all paths to home', () => {
   const redirects = readSiteFile('_redirects');
 
   assert.doesNotMatch(redirects, /^\s*\/ride\/\*\s+/m);
   assert.doesNotMatch(redirects, /^\s*\/\*\s+/m);
   assert.doesNotMatch(redirects, /delete-requested/);
+  assert.match(redirects, /^\/ride\/:code\s+\/index\.html\s+200\s*$/m);
   assert.match(redirects, /^\/privacy /m);
   assert.match(redirects, /^\/delete-account /m);
 });
@@ -73,6 +99,13 @@ test('privacy policy has required identity, collection, use, retention, and cont
     /Effective date: 2026-09-26/,
   ];
   for (const expression of required) assert.match(privacy, expression);
+});
+
+test('privacy policy discloses identifiers in retained security records', () => {
+  const privacy = readSiteFile('privacy/index.html');
+  assert.match(privacy, /security records can contain account and ride-scope identifiers/i);
+  assert.match(privacy, /authorization or rate-limit outcomes/i);
+  assert.doesNotMatch(privacy, /non-personal security/i);
 });
 
 test('privacy policy describes Netlify as website hosting only', () => {

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:google_navigation_flutter/google_navigation_flutter.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../group_riding/application/group_ride_controller.dart';
@@ -28,8 +29,10 @@ import '../infrastructure/google_navigation_service.dart';
 import '../../rides/domain/canonical_route.dart';
 import '../../rides/application/ride_session_controller.dart';
 import '../../rides/data/ride_api.dart';
+import '../../rides/domain/ride_join_link.dart';
 import '../../rides/domain/ride_location_snapshot.dart';
 import '../../rides/domain/ride_member.dart';
+import '../../rides/domain/ride_route_progress.dart';
 import '../../ride_events/domain/ride_event.dart';
 import '../../ride_alerts/application/ride_alert_coordinator.dart';
 import '../../ride_alerts/application/ride_alert_platform.dart';
@@ -119,6 +122,8 @@ class LiveNavigationScreen extends StatefulWidget {
     this.locationServiceEnabledCheck,
     this.openLocationSettings,
     this.requestBackgroundLocationDisclosure,
+    this.routeProgress,
+    this.onWaypointArrival,
     this.terminalRideExitRequested = false,
   });
   final CanonicalRoute route;
@@ -150,6 +155,8 @@ class LiveNavigationScreen extends StatefulWidget {
   final OpenLocationSettings? openLocationSettings;
   final RequestBackgroundLocationDisclosure?
   requestBackgroundLocationDisclosure;
+  final RideRouteProgress? routeProgress;
+  final ValueChanged<NavigationWaypointArrival>? onWaypointArrival;
   final bool terminalRideExitRequested;
   @override
   State<LiveNavigationScreen> createState() => _LiveNavigationScreenState();
@@ -160,6 +167,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   StreamSubscription<NavigationStatus>? _subscription;
   StreamSubscription<NavigationProgressSample>? _progressSubscription;
   StreamSubscription<NavigationGpsHealth>? _gpsHealthSubscription;
+  StreamSubscription<NavigationWaypointArrival>? _waypointArrivalSubscription;
   RealtimeRideChannel? _channel;
   bool _ownsChannel = false;
   LiveStatePublisher? _publisher;
@@ -208,6 +216,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   bool _authRecoveryPending = false;
   bool _navigationAudioMuted = true;
   bool _requestedNavigationAudioMuted = true;
+  int _navigationAudioRequest = 0;
   NavigationGpsHealth _gpsHealth = NavigationGpsHealth.unknown;
   bool _locationServiceOff = false;
   bool _safetyNoticeShown = false;
@@ -254,6 +263,54 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     });
   }
 
+  Future<void> _replaceNavigationRoute(CanonicalRoute route) async {
+    final controller = _controller;
+    if (controller == null) return;
+    try {
+      await controller.replaceCanonicalRoute(route);
+      if (!mounted) return;
+      setState(() {
+        _status = controller.currentStatus;
+        _error = null;
+        _errorCode = null;
+      });
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error is NavigationException
+            ? error.userMessage
+            : 'Could not load the updated group route. Refresh the ride.';
+        _errorCode = error is NavigationException ? error.code : null;
+      });
+    }
+  }
+
+  Future<void> _continueAfterGroupStop() async {
+    final controller = _controller;
+    if (controller == null ||
+        _disposed ||
+        controller.currentStatus == NavigationStatus.guidanceStopped) {
+      return;
+    }
+    try {
+      await controller.continueToNextWaypoint();
+      if (mounted) {
+        setState(() {
+          _error = null;
+          _errorCode = null;
+        });
+      }
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error is NavigationException
+            ? error.userMessage
+            : 'Could not continue to the next group stop. Refresh navigation.';
+        _errorCode = error is NavigationException ? error.code : null;
+      });
+    }
+  }
+
   Future<void> _readInitialCarAvailability(
     GoogleMapsAutoViewController controller,
   ) async {
@@ -279,8 +336,10 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     await _subscription?.cancel();
     await _progressSubscription?.cancel();
     await _gpsHealthSubscription?.cancel();
+    await _waypointArrivalSubscription?.cancel();
     _gpsHealthSubscription = null;
     _progressSubscription = null;
+    _waypointArrivalSubscription = null;
     _latestProgressSample = null;
     await _controller?.dispose();
     _controller = null;
@@ -311,6 +370,11 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     });
     _gpsHealth = controller.currentGpsHealth;
     _gpsHealthSubscription = controller.gpsHealth.listen(_handleGpsHealth);
+    _waypointArrivalSubscription = controller.waypointArrivals.listen((
+      arrival,
+    ) {
+      widget.onWaypointArrival?.call(arrival);
+    });
     _progressSubscription = controller.progressSamples.listen((sample) {
       _latestProgressSample = sample;
       final values = _authoritativeValues;
@@ -520,6 +584,13 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                 client: widget.supabaseClient!,
                 rideId: values.rideId,
                 memberId: values.memberId,
+                publishPosition: (state) =>
+                    widget.rideApi?.publishLocation(values.rideId, state) ??
+                    Future<void>.error(
+                      StateError(
+                        'Authenticated location publisher unavailable.',
+                      ),
+                    ),
               ));
     final ownsChannel = sharedChannel == null;
     if (channel == null) {
@@ -948,15 +1019,32 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   Future<void> _showJoinCode() async {
     final code = widget.joinCode?.trim();
     if (code == null || code.isEmpty || !mounted) return;
+    final link = RideJoinLink.shareUrl(code);
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => ResponsiveDialogWidth(
         child: AlertDialog(
           title: const Text('Join code'),
-          content: SelectableText(
-            code,
-            textAlign: TextAlign.center,
-            style: Theme.of(dialogContext).textTheme.headlineMedium,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox.square(
+                dimension: 220,
+                child: QrImageView(
+                  data: link,
+                  version: QrVersions.auto,
+                  backgroundColor: Colors.white,
+                  padding: const EdgeInsets.all(32),
+                  semanticsLabel: 'QR code to join this ride',
+                ),
+              ),
+              const SizedBox(height: 8),
+              SelectableText(
+                code,
+                textAlign: TextAlign.center,
+                style: Theme.of(dialogContext).textTheme.headlineMedium,
+              ),
+            ],
           ),
           actions: [
             TextButton(
@@ -971,6 +1059,19 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
                 }
               },
               child: const Text('Copy'),
+            ),
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: link));
+                if (!dialogContext.mounted) return;
+                Navigator.pop(dialogContext);
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Ride link copied')),
+                  );
+                }
+              },
+              child: const Text('Copy link'),
             ),
             TextButton(
               onPressed: () => Navigator.pop(dialogContext),
@@ -1214,17 +1315,22 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   Future<void> _setNavigationAudioMuted(bool muted) async {
     final controller = _controller;
     if (controller == null) return;
+    final request = ++_navigationAudioRequest;
     _requestedNavigationAudioMuted = muted;
     try {
       await controller.setAudioMuted(muted);
       if (!mounted || !identical(_controller, controller)) return;
-      await _autoProjection?.updateNavigationAudioMuted(muted);
-      if (!mounted || !identical(_controller, controller)) return;
       setState(() => _navigationAudioMuted = muted);
+      await _autoProjection?.updateNavigationAudioMuted(muted);
     } catch (error) {
       _debugLog('Navigation audio update failed: $error');
-      if (mounted) {
-        _requestedNavigationAudioMuted = _navigationAudioMuted;
+      if (mounted && identical(_controller, controller)) {
+        if (request == _navigationAudioRequest) {
+          _requestedNavigationAudioMuted = _navigationAudioMuted;
+          unawaited(
+            _autoProjection?.updateNavigationAudioMuted(_navigationAudioMuted),
+          );
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not update navigation audio.')),
         );
@@ -1431,6 +1537,18 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
   @override
   void didUpdateWidget(covariant LiveNavigationScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.route.version != widget.route.version) {
+      unawaited(_replaceNavigationRoute(widget.route));
+    } else {
+      final before = oldWidget.routeProgress;
+      final after = widget.routeProgress;
+      if (before != null &&
+          after != null &&
+          before.routeVersion == after.routeVersion &&
+          after.nextStopIndex == before.nextStopIndex + 1) {
+        unawaited(_continueAfterGroupStop());
+      }
+    }
     if (oldWidget.events != widget.events) {
       _mergeRideEvents(widget.events);
       if (_ownsAlertCoordinator) {
@@ -1488,6 +1606,7 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
     await _subscription?.cancel();
     await _progressSubscription?.cancel();
     await _gpsHealthSubscription?.cancel();
+    await _waypointArrivalSubscription?.cancel();
     try {
       await _controller?.dispose();
     } catch (error) {

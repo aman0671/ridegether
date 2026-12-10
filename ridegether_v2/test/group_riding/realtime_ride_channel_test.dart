@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:ridegether_v2/features/group_riding/data/realtime_ride_channel.dart';
 import 'package:ridegether_v2/features/group_riding/domain/live_rider_state.dart';
 import 'package:ridegether_v2/features/ride_events/domain/ride_event.dart';
@@ -47,7 +48,7 @@ void main() {
 
       expect(adapters.requests, [
         const AdapterRequest(
-          topic: 'ride:ride-1:live',
+          topic: 'ride:ride-1:member:member-1:live',
           isPrivate: true,
           ack: true,
           self: false,
@@ -59,6 +60,29 @@ void main() {
 
       await subscription.cancel();
       await channel.dispose();
+    },
+  );
+
+  test(
+    'actual adapter publishes positions through the authenticated delegate',
+    () async {
+      final client = SupabaseClient(
+        'https://example.supabase.co',
+        'public-fixture',
+      );
+      final published = <Map<String, dynamic>>[];
+      final adapter = SupabaseRealtimeChannelAdapter(
+        client: client,
+        topic: 'ride:ride-1:member:member-1:live',
+        isPrivate: true,
+        ack: true,
+        self: false,
+        publishPosition: (payload) async => published.add(payload),
+      );
+      await adapter.send(remoteState.toJson());
+      expect(published, [remoteState.toJson()]);
+      await adapter.dispose();
+      await client.dispose();
     },
   );
 
@@ -92,7 +116,7 @@ void main() {
     expect(
       adapters.requests.last,
       const AdapterRequest(
-        topic: 'ride:ride-1:live',
+        topic: 'ride:ride-1:member:member-1:live',
         isPrivate: true,
         ack: true,
         self: false,

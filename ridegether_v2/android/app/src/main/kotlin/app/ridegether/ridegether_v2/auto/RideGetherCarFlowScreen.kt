@@ -19,6 +19,7 @@ internal enum class CarFlowAction {
     CANCEL,
     RETRY,
     START,
+    SHOW_WAITING_ACTIONS,
 }
 
 internal data class CarFlowView(
@@ -95,7 +96,7 @@ internal object CarFlowPresenter {
         }
         return CarFlowView(
             title = "RideGether",
-            lines = listOf("Prepare a ride on your phone"),
+            lines = listOf("Create or join a ride"),
             actions = listOf(CarFlowAction.SHOW_CREATE_PHONE, CarFlowAction.SHOW_JOIN_PHONE),
         )
     }
@@ -162,15 +163,26 @@ internal object CarFlowPresenter {
         val ride = snapshot.ride
             ?: return CarFlowView("Waiting room", listOf("Restoring ride details"), emptyList(), true)
         val leaderCanStart = ride.role == "leader" && "startRide" in snapshot.availableActions
+        val stopNames = ride.waypointNames.take(3).joinToString(" -> ")
+        val remainingStops = ride.waypointNames.size - 3
+        val stopsLine = if (stopNames.isEmpty()) {
+            null
+        } else {
+            "Stops: $stopNames" + if (remainingStops > 0) " +$remainingStops more" else ""
+        }
         return CarFlowView(
             title = "Waiting room",
             lines =
-                listOf(
+                listOfNotNull(
                     "Ride code ${ride.joinCode}",
                     "${ride.originName} to ${ride.destinationName}",
+                    stopsLine,
                     if (leaderCanStart) "Ready to start" else "Waiting for the leader to start",
                 ),
-            actions = if (leaderCanStart) listOf(CarFlowAction.START) else emptyList(),
+            actions = listOfNotNull(
+                CarFlowAction.START.takeIf { leaderCanStart },
+                CarFlowAction.SHOW_WAITING_ACTIONS.takeIf { ride.role == "leader" },
+            ),
         )
     }
 
@@ -239,6 +251,7 @@ internal object RideGetherCarTemplateFactory {
                 CarFlowAction.CANCEL -> "Cancel"
                 CarFlowAction.RETRY -> "Retry"
                 CarFlowAction.START -> "Start Ride"
+                CarFlowAction.SHOW_WAITING_ACTIONS -> "Ride Options"
             }
 }
 
@@ -255,6 +268,7 @@ internal class CarFlowCommandFactory(
         return when (action) {
             CarFlowAction.SHOW_CREATE_PHONE,
             CarFlowAction.SHOW_JOIN_PHONE,
+            CarFlowAction.SHOW_WAITING_ACTIONS,
             -> null
             CarFlowAction.CONFIRM -> {
                 val handoffId = prepared?.handoffId ?: return null
@@ -330,13 +344,28 @@ class RideGetherCarFlowScreen(
     private fun act(action: CarFlowAction) {
         when (action) {
             CarFlowAction.SHOW_CREATE_PHONE -> {
-                localMessage = "Prepare Create Ride on your phone, then choose Continue on Android Auto"
-                invalidate()
+                screenManager.push(
+                    RideGetherCarDestinationSearchScreen(
+                        carContext,
+                        runtimeBridge,
+                        isOriginSearch = true,
+                    ),
+                )
             }
             CarFlowAction.SHOW_JOIN_PHONE -> {
-                localMessage = "Enter the ride code on your phone, then choose Continue on Android Auto"
-                invalidate()
+                if (snapshot.hasProfileDisplayName) {
+                    screenManager.push(RideGetherCarJoinCodeScreen(carContext, runtimeBridge, null))
+                } else {
+                    screenManager.push(
+                        RideGetherCarDisplayNameScreen(carContext) { displayName ->
+                            screenManager.push(
+                                RideGetherCarJoinCodeScreen(carContext, runtimeBridge, displayName),
+                            )
+                        },
+                    )
+                }
             }
+            CarFlowAction.SHOW_WAITING_ACTIONS -> screenManager.push(RideGetherCarWaitingOptionsScreen(carContext, runtimeBridge))
             else -> dispatch(action)
         }
     }

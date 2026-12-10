@@ -12,6 +12,9 @@
     <application
         android:label="RideGether"
         android:name=".RideGetherApplication"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="false"
         android:icon="@mipmap/ic_launcher">
         <!-- Value is injected from secrets.properties (git-ignored) via the Secrets Gradle Plugin. -->
@@ -44,6 +47,10 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+                        <meta-data
+                            android:name="flutter_deeplinking_enabled"
+                            android:value="false"
+                            />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -53,6 +60,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="app.ridegether.mobile" android:host="login-callback" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="ridegether.netlify.app"
+                    android:path="/" />
+                <data android:pathPrefix="/ride/" />
             </intent-filter>
         </activity>
         <service

@@ -2,9 +2,12 @@ package app.ridegether.ridegether_v2.auto
 
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
+import com.google.android.gms.maps.model.LatLng
 import java.util.UUID
 
-private const val CAR_RUNTIME_PROTOCOL_VERSION = 2
+private const val CAR_RUNTIME_PROTOCOL_VERSION = 3
+
+data class NativeStopPlan(val category: String = "other", val dwellS: Int = 0, val notes: String = "", val etaS: Int? = null)
 
 data class NativeRideState(
     val rideId: String,
@@ -15,6 +18,18 @@ data class NativeRideState(
     val originName: String,
     val destinationName: String,
     val activeRouteAvailable: Boolean,
+    val routePoints: List<LatLng> = emptyList(),
+    val waypointNames: List<String> = emptyList(),
+    val routeVersion: Int? = null,
+    val nextStopIndex: Int? = null,
+    val routeProgressStatus: String? = null,
+    val currentMemberArrived: Boolean = false,
+    val arrivedMemberCount: Int = 0,
+    val memberCount: Int = 0,
+    val waypointPlans: List<String> = emptyList(),
+    val currentDwellS: Int = 0,
+    val minimumDepartureAt: String? = null,
+    val waypointMetadata: List<NativeStopPlan> = emptyList(),
 )
 
 data class NativePhoneSetup(
@@ -53,6 +68,7 @@ data class NativeCarRuntimeSnapshot(
     val ride: NativeRideState? = null,
     val preparedOperation: NativePreparedOperation? = null,
     val phoneSetup: NativePhoneSetup = NativePhoneSetup.READY,
+    val hasProfileDisplayName: Boolean = false,
     val availableActions: List<String> = emptyList(),
 ) {
     companion object {
@@ -92,6 +108,8 @@ data class NativeCarRuntimeSnapshot(
             val runtimeStatus = raw["runtimeStatus"] as? String ?: return null
             val authStatus = raw["authStatus"] as? String ?: "restoring"
             val rideStatus = raw["rideStatus"] as? String ?: "none"
+            val profileNameAvailable = raw["hasProfileDisplayName"]
+            if (profileNameAvailable != null && profileNameAvailable !is Boolean) return null
             val normalized = raw.stringMap() ?: return null
             val ride = raw["ride"]?.let(::parseRide) ?: run {
                 if (raw["ride"] != null) return null
@@ -123,12 +141,78 @@ data class NativeCarRuntimeSnapshot(
                 ride = ride,
                 preparedOperation = prepared,
                 phoneSetup = phoneSetup,
+                hasProfileDisplayName = profileNameAvailable ?: false,
                 availableActions = actions,
             )
         }
 
         private fun parseRide(value: Any?): NativeRideState? {
             val raw = value as? Map<*, *> ?: return null
+            val waypointNames =
+                when (val candidate = raw["waypointNames"]) {
+                    null -> emptyList()
+                    is List<*> -> candidate.map { it as? String ?: return null }
+                    else -> return null
+                }
+            val plans = when (val candidate = raw["waypointPlans"]) {
+                null -> emptyList()
+                is List<*> -> {
+                    if (candidate.size > 8 || candidate.size != waypointNames.size) return null
+                    candidate.map { (it as? String)?.takeIf { text -> text.length <= 220 } ?: return null }
+                }
+                else -> return null
+            }
+            val metadata = when (val candidate = raw["waypointMetadata"]) {
+                null -> emptyList()
+                is List<*> -> {
+                    if (candidate.size > 8 || candidate.size != waypointNames.size) return null
+                    candidate.map { value ->
+                        val plan = value as? Map<*, *> ?: return null
+                        if (!plan.keys.containsAll(setOf("category", "dwellS", "notes")) || plan.keys.any { it !in setOf("category", "dwellS", "notes", "etaS") }) return null
+                        val category = plan["category"] as? String ?: return null
+                        val seconds = plan["dwellS"] as? Int ?: return null
+                        val notes = plan["notes"] as? String ?: return null
+                        val eta = plan["etaS"]
+                        if (plan.containsKey("etaS") && eta !is Int) return null
+                        if (category !in setOf("fuel", "food", "rest", "meetup", "sightseeing", "other") || seconds !in 0..7200 || notes.length > 160 || (eta as? Int)?.let { it !in 0..604800 } == true) return null
+                        NativeStopPlan(category, seconds, notes, eta as? Int)
+                    }
+                }
+                else -> return null
+            }
+            val dwell = raw["currentDwellS"] ?: 0
+            if (dwell !is Int || dwell !in 0..7200) return null
+            val departure = raw["minimumDepartureAt"]
+            if (departure != null && (departure !is String || runCatching { java.time.Instant.parse(departure) }.isFailure)) return null
+            val routePoints =
+                when (val candidate = raw["routePoints"]) {
+                    null -> emptyList()
+                    is List<*> -> {
+                        if (candidate.size > 513) return null
+                        candidate.map { rawPoint ->
+                            val point = rawPoint as? List<*> ?: return null
+                            if (point.size != 2) return null
+                            val latitude = (point[0] as? Number)?.toDouble() ?: return null
+                            val longitude = (point[1] as? Number)?.toDouble() ?: return null
+                            if (!latitude.isFinite() || latitude !in -90.0..90.0 ||
+                                !longitude.isFinite() || longitude !in -180.0..180.0
+                            ) return null
+                            LatLng(latitude, longitude)
+                        }
+                    }
+                    else -> return null
+                }
+            val routeVersion = (raw["routeVersion"] as? Number)?.toInt()
+            val nextStopIndex = (raw["nextStopIndex"] as? Number)?.toInt()
+            val routeProgressStatus = raw["routeProgressStatus"] as? String
+            val currentMemberArrived = raw["currentMemberArrived"] as? Boolean ?: false
+            val arrivedMemberCount = (raw["arrivedMemberCount"] as? Number)?.toInt() ?: 0
+            val memberCount = (raw["memberCount"] as? Number)?.toInt() ?: 0
+            if ((routeVersion != null && routeVersion < 1) ||
+                (nextStopIndex != null && nextStopIndex < 0) ||
+                (routeProgressStatus != null && routeProgressStatus !in setOf("enRoute", "waiting")) ||
+                arrivedMemberCount < 0 || memberCount < 0 || arrivedMemberCount > memberCount
+            ) return null
             return NativeRideState(
                 rideId = raw.string("rideId") ?: return null,
                 joinCode = raw.string("joinCode") ?: return null,
@@ -138,6 +222,18 @@ data class NativeCarRuntimeSnapshot(
                 originName = raw.string("originName") ?: return null,
                 destinationName = raw.string("destinationName") ?: return null,
                 activeRouteAvailable = raw["activeRouteAvailable"] as? Boolean ?: return null,
+                routePoints = routePoints,
+                waypointNames = waypointNames,
+                routeVersion = routeVersion,
+                nextStopIndex = nextStopIndex,
+                routeProgressStatus = routeProgressStatus,
+                currentMemberArrived = currentMemberArrived,
+                arrivedMemberCount = arrivedMemberCount,
+                memberCount = memberCount,
+                waypointPlans = plans,
+                currentDwellS = dwell,
+                minimumDepartureAt = departure,
+                waypointMetadata = metadata,
             )
         }
 
@@ -399,17 +495,98 @@ private fun isApprovedAction(action: CarRuntimeAction): Boolean {
             "confirmPreparedOperation", "cancelPreparedOperation", "resolveOperation" ->
                 setOf("handoffId", "draftRevision")
             "startRide" -> setOf("rideId")
+            "searchPlaces" -> setOf("query")
+            "recentDestinations" -> emptySet()
+            "getJoinQr" -> emptySet()
+            "selectOrigin" -> setOf("selectionId")
+            "selectDestination" -> setOf("selectionId")
+            "selectRoute" -> setOf("selectionId", "displayName")
+            "previewJoin" -> setOf("code", "displayName")
+            "searchActiveRoutePlaces", "searchAlongRoutePlaces" -> setOf("query")
+            "searchWaitingStopPlaces" -> setOf("query")
+            "searchProposalPlaces" -> setOf("query", "kind")
+            "proposeRoute", "approveRouteProposal" -> setOf("selectionId")
+            "listRouteProposals" -> setOf("page")
+            "previewRouteProposal" -> setOf("proposalId")
+            "resolveRouteProposal" -> setOf("proposalId", "resolution")
+            "previewWaitingStop", "selectWaitingRoute" -> setOf("selectionId")
+            "previewWaitingRouteEdit" -> if (action.payload["action"] == "plan") setOf("action", "stopIndex", "routeVersion", "category", "dwellS", "notes") else setOf("action", "stopIndex", "routeVersion")
+            "previewActiveRoute" -> emptySet()
+            "previewActiveRouteForDestination", "previewActiveRouteForStop" -> setOf("selectionId")
+            "previewActiveStopPlanEdit" -> if (action.payload["action"] == "plan") setOf("action", "stopIndex", "routeVersion", "category", "dwellS", "notes") else setOf("action", "stopIndex", "routeVersion")
+            "replaceActiveRoute" -> setOf("selectionId")
+            "updateRouteProgress" -> setOf("action", "routeVersion", "stopIndex")
             else -> return false
         }
     if (action.payload.keys != expectedKeys) return false
     return when (action.type) {
-        "retryBootstrap" -> true
+        "retryBootstrap", "recentDestinations", "getJoinQr" -> true
+        "previewActiveRoute" -> true
         "startRide" -> (action.payload["rideId"] as? String)?.isNotBlank() == true
+        "searchPlaces" ->
+            (action.payload["query"] as? String)?.trim()?.let {
+                it.isNotEmpty() && it.length <= 100
+            } == true
+        "searchActiveRoutePlaces", "searchAlongRoutePlaces", "searchWaitingStopPlaces" ->
+            (action.payload["query"] as? String)?.trim()?.let {
+                it.isNotEmpty() && it.length <= 100
+            } == true
+        "replaceActiveRoute" -> isValidSelectionId(action.payload["selectionId"])
+        "proposeRoute", "approveRouteProposal" -> isValidSelectionId(action.payload["selectionId"])
+        "searchProposalPlaces" -> (action.payload["query"] as? String)?.trim()?.let { it.isNotEmpty() && it.length <= 100 } == true && action.payload["kind"] in setOf("destination", "along_route_stop")
+        "listRouteProposals" -> (action.payload["page"] as? Int)?.let { it in 0..4 } == true
+        "previewRouteProposal", "resolveRouteProposal" ->
+            (action.payload["proposalId"] as? String)?.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")) == true &&
+                (action.type != "resolveRouteProposal" || action.payload["resolution"] in setOf("reject", "cancel"))
+        "previewWaitingStop", "selectWaitingRoute" -> isValidSelectionId(action.payload["selectionId"])
+        "previewWaitingRouteEdit" -> {
+            val index = action.payload["stopIndex"] as? Int
+            val version = action.payload["routeVersion"] as? Int
+            val planValid = action.payload["action"] != "plan" ||
+                (action.payload["category"] in setOf("fuel", "food", "rest", "meetup", "sightseeing", "other") &&
+                (action.payload["dwellS"] as? Int)?.let { it in 0..7200 } == true &&
+                (action.payload["notes"] as? String)?.let { it.length <= 160 } == true)
+            action.payload["action"] in setOf("moveUp", "moveDown", "remove", "plan") && index != null && index in 0..7 && version != null && version > 0 && planValid
+        }
+        "previewActiveStopPlanEdit" -> {
+            val index = action.payload["stopIndex"] as? Int
+            val version = action.payload["routeVersion"] as? Int
+            val planValid = action.payload["action"] != "plan" ||
+                (action.payload["category"] in setOf("fuel", "food", "rest", "meetup", "sightseeing", "other") &&
+                (action.payload["dwellS"] as? Int)?.let { it in 0..7200 } == true &&
+                (action.payload["notes"] as? String)?.let { it.length <= 160 } == true)
+            action.payload["action"] in setOf("remove", "plan") && index != null && index in 0..7 && version != null && version > 0 && planValid
+        }
+        "updateRouteProgress" -> {
+            val progressAction = action.payload["action"] as? String
+            val routeVersion = action.payload["routeVersion"] as? Number
+            val stopIndex = action.payload["stopIndex"] as? Number
+            progressAction in setOf("resume", "skip") &&
+                routeVersion != null && routeVersion.toInt() >= 1 &&
+                stopIndex != null && stopIndex.toInt() >= 0
+        }
+        "previewActiveRouteForDestination", "previewActiveRouteForStop" ->
+            isValidSelectionId(action.payload["selectionId"])
+        "selectOrigin", "selectDestination" -> isValidSelectionId(action.payload["selectionId"])
+        "selectRoute" ->
+            isValidSelectionId(action.payload["selectionId"]) &&
+                isValidDisplayName(action.payload["displayName"])
+        "previewJoin" ->
+            (action.payload["code"] as? String)?.matches(Regex("^[A-Z0-9]{8}$")) == true &&
+                isValidDisplayName(action.payload["displayName"])
         else ->
             (action.payload["handoffId"] as? String)?.isNotBlank() == true &&
                 action.payload["draftRevision"] is Int
     }
 }
+
+private fun isValidSelectionId(value: Any?): Boolean =
+    (value as? String)?.let { it.isNotEmpty() && it.length <= 64 } == true
+
+private fun isValidDisplayName(value: Any?): Boolean =
+    value == null || (value as? String)?.let {
+        it.isNotBlank() && it.trim().length <= 32 && it.none(Char::isISOControl)
+    } == true
 
 private fun Map<*, *>.stringMap(): Map<String, Any?>? {
     val result = mutableMapOf<String, Any?>()
@@ -421,15 +598,17 @@ private fun Map<*, *>.string(key: String): String? = this[key] as? String
 
 private val forbiddenFragments =
     listOf("token", "authorization", "session", "password", "secret", "credential", "bearer ")
+private val userInputFields = setOf("query", "displayname", "code")
 
-private fun containsSensitiveMaterial(value: Any?): Boolean =
+private fun containsSensitiveMaterial(value: Any?, allowUserText: Boolean = false): Boolean =
     when (value) {
         is Map<*, *> ->
             value.entries.any { (key, item) ->
                 val normalizedKey = key?.toString()?.lowercase().orEmpty()
-                forbiddenFragments.any(normalizedKey::contains) || containsSensitiveMaterial(item)
+                forbiddenFragments.any(normalizedKey::contains) ||
+                    containsSensitiveMaterial(item, normalizedKey in userInputFields)
             }
-        is Iterable<*> -> value.any(::containsSensitiveMaterial)
-        is String -> forbiddenFragments.any(value.lowercase()::contains)
+        is Iterable<*> -> value.any { containsSensitiveMaterial(it, allowUserText) }
+        is String -> !allowUserText && forbiddenFragments.any(value.lowercase()::contains)
         else -> false
     }

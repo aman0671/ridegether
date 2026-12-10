@@ -14,6 +14,8 @@ import '../../../core/widgets/brand_gradient_button.dart';
 import '../../../core/theme/ride_gether_spacing.dart';
 import '../application/ride_session_controller.dart';
 import '../data/ride_api.dart';
+import '../domain/ride_join_link.dart';
+import 'ride_qr_scanner_screen.dart';
 
 String _newJoinDraftId() {
   final random = Random.secure();
@@ -30,12 +32,14 @@ class JoinRideScreen extends StatefulWidget {
     this.avatarRepository,
     this.rideApi,
     this.preparedOperationController,
+    this.initialCode,
   });
 
   final RideSessionController sessionController;
   final RiderAvatarRepository? avatarRepository;
   final RideApi? rideApi;
   final CarPreparedOperationController? preparedOperationController;
+  final String? initialCode;
 
   @override
   State<JoinRideScreen> createState() => _JoinRideScreenState();
@@ -45,6 +49,7 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
   final _codeController = TextEditingController();
   final _displayNameController = TextEditingController();
   String? _avatarError;
+  String? _codeError;
   late final String _carDraftId = _newJoinDraftId();
   int _carDraftRevision = 0;
   bool _preparingForCar = false;
@@ -52,17 +57,45 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
   bool _carReady = false;
   String? _carRideLabel;
   String? _carError;
+  bool _linkPreviewRequired = false;
+  bool _linkPreviewLoading = false;
+  int _linkPreviewRevision = 0;
+  String? _linkPreview;
+  String? _linkPreviewError;
 
-  String get _normalizedCode {
-    final compact = _codeController.text.toUpperCase().replaceAll(
-      RegExp(r'[^A-Z0-9]'),
-      '',
-    );
-    if (compact.length == 8) {
-      return '${compact.substring(0, 4)}-${compact.substring(4)}';
+  @override
+  void initState() {
+    super.initState();
+    final initialCode = widget.initialCode;
+    if (initialCode == null) return;
+    _linkPreviewRequired = true;
+    final normalized = RideJoinLink.normalizeRideCode(initialCode);
+    if (normalized == null) {
+      _linkPreviewError = 'This ride link is invalid.';
+      return;
     }
-    return _codeController.text.trim().toUpperCase();
+    _codeController.text = normalized;
+    unawaited(_previewLinkedRide());
   }
+
+  @override
+  void didUpdateWidget(covariant JoinRideScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final initialCode = widget.initialCode;
+    if (initialCode == null || initialCode == oldWidget.initialCode) return;
+    _linkPreviewRequired = true;
+    final normalized = RideJoinLink.normalizeRideCode(initialCode);
+    _codeController.text = normalized ?? '';
+    _markCarDraftEdited(codeChanged: true);
+    if (normalized == null) {
+      _linkPreviewError = 'This ride link is invalid.';
+      return;
+    }
+    unawaited(_previewLinkedRide());
+  }
+
+  String get _normalizedCode =>
+      RideJoinLink.normalizeRideCode(_codeController.text) ?? '';
 
   bool get _canPrepareForCar =>
       widget.rideApi != null &&
@@ -70,15 +103,22 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
       _normalizedCode.isNotEmpty &&
       _displayNameController.text.trim().isNotEmpty;
 
-  void _markCarDraftEdited() {
+  void _markCarDraftEdited({bool codeChanged = false}) {
     final revision = ++_carDraftRevision;
     final controller = widget.preparedOperationController;
+    if (codeChanged) _linkPreviewRevision++;
     if (mounted) {
       setState(() {
+        _codeError = null;
         _carDraftValidated = false;
         _carReady = false;
         _carRideLabel = null;
         _carError = null;
+        if (_linkPreviewRequired && codeChanged) {
+          _linkPreview = null;
+          _linkPreviewError = null;
+          _linkPreviewLoading = false;
+        }
       });
     }
     if (controller != null) {
@@ -86,9 +126,63 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
     }
   }
 
+  Future<void> _scanRideQr() async {
+    final code = await Navigator.of(context).push<String>(
+      MaterialPageRoute<String>(builder: (_) => const RideQrScannerScreen()),
+    );
+    if (!mounted || code == null) return;
+    _linkPreviewRequired = true;
+    _codeController.text = code;
+    _markCarDraftEdited(codeChanged: true);
+    unawaited(_previewLinkedRide());
+  }
+
+  Future<void> _previewLinkedRide() async {
+    final revision = ++_linkPreviewRevision;
+    final api = widget.rideApi;
+    final code = RideJoinLink.normalizeRideCode(_normalizedCode);
+    if (api == null || code == null) {
+      setState(() => _linkPreviewError = 'Enter a valid ride code.');
+      return;
+    }
+    setState(() {
+      _linkPreviewLoading = true;
+      _linkPreviewError = null;
+      _linkPreview = null;
+    });
+    try {
+      final ride = await api.previewRide(code);
+      if (!mounted || revision != _linkPreviewRevision) return;
+      if (ride.isEnded) {
+        setState(() => _linkPreviewError = 'This ride has ended.');
+      } else {
+        setState(
+          () => _linkPreview =
+              '${ride.originName} to ${ride.destinationName} - '
+              '${ride.isActive ? 'Ride in progress' : 'Waiting to start'}',
+        );
+      }
+    } on ApiFailure catch (failure) {
+      if (mounted && revision == _linkPreviewRevision) {
+        setState(() => _linkPreviewError = failure.message);
+      }
+    } on Object {
+      if (mounted && revision == _linkPreviewRevision) {
+        setState(
+          () => _linkPreviewError = 'Could not preview this ride. Try again.',
+        );
+      }
+    } finally {
+      if (mounted && revision == _linkPreviewRevision) {
+        setState(() => _linkPreviewLoading = false);
+      }
+    }
+  }
+
   Future<void> _prepareForAndroidAuto() async {
     final controller = widget.preparedOperationController;
     if (!_canPrepareForCar || controller == null || _preparingForCar) return;
+    final revision = _carDraftRevision;
     setState(() {
       _preparingForCar = true;
       _carError = null;
@@ -96,13 +190,13 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
     try {
       final ride = await controller.validateJoinDraft(
         draftId: _carDraftId,
-        revision: _carDraftRevision,
+        revision: revision,
         payload: {
           'code': _normalizedCode,
           'displayName': _displayNameController.text.trim(),
         },
       );
-      if (!mounted) return;
+      if (!mounted || revision != _carDraftRevision) return;
       setState(() {
         _carDraftValidated = true;
         _carRideLabel = ride.isActive
@@ -110,9 +204,11 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
             : 'Ride waiting to start';
       });
     } on ApiFailure catch (failure) {
-      if (mounted) setState(() => _carError = failure.message);
+      if (mounted && revision == _carDraftRevision) {
+        setState(() => _carError = failure.message);
+      }
     } on Object {
-      if (mounted) {
+      if (mounted && revision == _carDraftRevision) {
         setState(() => _carError = 'Could not validate the ride. Try again.');
       }
     } finally {
@@ -123,15 +219,21 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
   Future<void> _continueOnAndroidAuto() async {
     final controller = widget.preparedOperationController;
     if (!_carDraftValidated || controller == null || _preparingForCar) return;
+    final revision = _carDraftRevision;
     setState(() {
       _preparingForCar = true;
       _carError = null;
     });
     try {
-      await controller.handoffToCar();
-      if (mounted) setState(() => _carReady = true);
+      await controller.handoffToCar(
+        expectedDraftId: _carDraftId,
+        expectedRevision: revision,
+      );
+      if (mounted && revision == _carDraftRevision) {
+        setState(() => _carReady = true);
+      }
     } on Object {
-      if (mounted) {
+      if (mounted && revision == _carDraftRevision) {
         setState(() => _carError = 'Could not send the ride to Android Auto.');
       }
     } finally {
@@ -148,8 +250,13 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
   }
 
   Future<void> _join() async {
+    if (_linkPreviewRequired && _linkPreview == null) return;
+    if (_normalizedCode.isEmpty) {
+      setState(() => _codeError = 'Enter a valid ride code.');
+      return;
+    }
     await widget.sessionController.join(
-      _codeController.text.trim(),
+      _normalizedCode,
       _displayNameController.text.trim(),
     );
     if (!mounted) return;
@@ -221,8 +328,38 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
                   key: const Key('joinCodeField'),
                   controller: _codeController,
                   decoration: const InputDecoration(labelText: 'Ride code'),
-                  onChanged: (_) => _markCarDraftEdited(),
+                  onChanged: (_) => _markCarDraftEdited(codeChanged: true),
                 ),
+                if (_codeError != null)
+                  Text(
+                    _codeError!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                OutlinedButton.icon(
+                  key: const Key('scanRideQrButton'),
+                  onPressed: _scanRideQr,
+                  icon: const Icon(Icons.qr_code_scanner_rounded),
+                  label: const Text('Scan QR code'),
+                ),
+                if (_linkPreviewRequired) ...[
+                  if (_linkPreview != null) Text(_linkPreview!),
+                  if (_linkPreviewError != null)
+                    Text(
+                      _linkPreviewError!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  OutlinedButton(
+                    key: const Key('previewLinkedRideButton'),
+                    onPressed: _linkPreviewLoading ? null : _previewLinkedRide,
+                    child: Text(
+                      _linkPreviewLoading ? 'Checking ride…' : 'Preview ride',
+                    ),
+                  ),
+                ],
                 TextField(
                   key: const Key('joinDisplayNameField'),
                   controller: _displayNameController,
@@ -236,7 +373,11 @@ class _JoinRideScreenState extends State<JoinRideScreen> {
                 const SizedBox(height: RideGetherSpacing.lg),
                 BrandGradientButton(
                   label: 'Join',
-                  onPressed: isLoading ? null : _join,
+                  onPressed:
+                      isLoading ||
+                          (_linkPreviewRequired && _linkPreview == null)
+                      ? null
+                      : _join,
                 ),
                 if (widget.preparedOperationController != null) ...[
                   const SizedBox(height: RideGetherSpacing.md),

@@ -47,10 +47,15 @@ dependencies:
   crypto: ^3.0.6
   shared_preferences: ^2.5.5
   url_launcher: ^6.3.2
+  app_links: ^7.2.2
+  mobile_scanner: ^7.5.0
+  qr: ^3.0.3
+  qr_flutter: ^4.1.0
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  zxing2: ^0.2.4
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is

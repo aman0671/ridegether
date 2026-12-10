@@ -1,2 +1,3 @@
 /privacy /privacy/index.html 200
 /delete-account /delete-account/index.html 200
+/ride/:code /index.html 200

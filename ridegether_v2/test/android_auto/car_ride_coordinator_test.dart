@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ridegether_v2/features/android_auto/application/car_phone_setup_gate.dart';
+import 'package:ridegether_v2/features/android_auto/application/car_direct_operation_controller.dart';
 import 'package:ridegether_v2/features/android_auto/application/car_prepared_operation_controller.dart';
 import 'package:ridegether_v2/features/android_auto/application/car_ride_coordinator.dart';
 import 'package:ridegether_v2/features/android_auto/data/car_pending_operation_store.dart';
@@ -18,6 +20,24 @@ const _operationId = '123e4567-e89b-42d3-a456-426614174000';
 const _secondOperationId = '123e4567-e89b-42d3-a456-426614174001';
 
 void main() {
+  test(
+    'profile availability changes without exposing the profile name',
+    () async {
+      String? name = 'Profile Rider';
+      final fixture = _Fixture(currentProfileDisplayName: () => name);
+      await fixture.coordinator.initialize();
+
+      expect(fixture.coordinator.snapshot.hasProfileDisplayName, isTrue);
+      expect(
+        jsonEncode(fixture.coordinator.snapshot.toChannel()),
+        isNot(contains('Profile Rider')),
+      );
+      name = null;
+      fixture.coordinator.handleAuthStateChanged();
+      expect(fixture.coordinator.snapshot.hasProfileDisplayName, isFalse);
+    },
+  );
+
   test(
     'initialize publishes restoring then ready with monotonic revisions',
     () async {
@@ -79,6 +99,184 @@ void main() {
     expect(conflict.errorCode, 'operation_id_conflict');
     expect(fixture.client.bodies, hasLength(1));
   });
+
+  test(
+    'direct car place inputs use their endpoint before ride-action gating',
+    () async {
+      final directOperations = _FakeDirectOperationEndpoint();
+      final fixture = _Fixture(directOperationController: directOperations);
+      await fixture.coordinator.initialize();
+
+      final response = await fixture.coordinator.execute(
+        CarRuntimeCommand.fromChannel({
+          'protocolVersion': 3,
+          'operationId': _operationId,
+          'type': 'searchPlaces',
+          'payload': {'query': 'Destination'},
+        }),
+      );
+
+      expect(response.success, isTrue);
+      expect(
+        directOperations.commands.single.type,
+        CarRuntimeCommandType.searchPlaces,
+      );
+
+      final originResponse = await fixture.coordinator.execute(
+        CarRuntimeCommand.fromChannel({
+          'protocolVersion': 3,
+          'operationId': '123e4567-e89b-42d3-a456-426614174001',
+          'type': 'selectOrigin',
+          'payload': {'selectionId': 'origin-selection'},
+        }),
+      );
+
+      expect(originResponse.success, isTrue);
+      for (final (type, payload, id) in [
+        (
+          'searchAlongRoutePlaces',
+          {'query': 'fuel'},
+          '123e4567-e89b-42d3-a456-426614174002',
+        ),
+        (
+          'previewActiveRouteForStop',
+          {'selectionId': 'stop-selection'},
+          '123e4567-e89b-42d3-a456-426614174003',
+        ),
+        (
+          'searchWaitingStopPlaces',
+          {'query': 'fuel'},
+          '123e4567-e89b-42d3-a456-426614174004',
+        ),
+        (
+          'previewWaitingStop',
+          {'selectionId': 'stop-selection'},
+          '123e4567-e89b-42d3-a456-426614174005',
+        ),
+        (
+          'previewWaitingRouteEdit',
+          {'action': 'remove', 'stopIndex': 0, 'routeVersion': 1},
+          '123e4567-e89b-42d3-a456-426614174006',
+        ),
+        (
+          'selectWaitingRoute',
+          {'selectionId': 'route-selection'},
+          '123e4567-e89b-42d3-a456-426614174007',
+        ),
+      ]) {
+        final response = await fixture.coordinator.execute(
+          CarRuntimeCommand.fromChannel({
+            'protocolVersion': 3,
+            'operationId': id,
+            'type': type,
+            'payload': payload,
+          }),
+        );
+        expect(response.success, isTrue);
+      }
+      expect(directOperations.commands.map((command) => command.type), [
+        CarRuntimeCommandType.searchPlaces,
+        CarRuntimeCommandType.selectOrigin,
+        CarRuntimeCommandType.searchAlongRoutePlaces,
+        CarRuntimeCommandType.previewActiveRouteForStop,
+        CarRuntimeCommandType.searchWaitingStopPlaces,
+        CarRuntimeCommandType.previewWaitingStop,
+        CarRuntimeCommandType.previewWaitingRouteEdit,
+        CarRuntimeCommandType.selectWaitingRoute,
+      ]);
+      expect(fixture.client.bodies, isEmpty);
+    },
+  );
+
+  test('waiting leader QR request reaches the direct operation endpoint', () async {
+    final directOperations = _FakeDirectOperationEndpoint();
+    final fixture = _Fixture(
+      client: _QueuedRideApiClient([Future.value(_waitingWithRouteState)]),
+      directOperationController: directOperations,
+    );
+    await fixture.coordinator.initialize();
+    await fixture.sessionController.join('ABCD-1234', 'Leader');
+
+    final command = CarRuntimeCommand.fromChannel({
+      'protocolVersion': 3,
+      'operationId': _operationId,
+      'type': 'getJoinQr',
+      'payload': <String, Object?>{},
+    });
+    final response = await fixture.coordinator.execute(command);
+
+    expect(response.success, isTrue);
+    expect(directOperations.commands.single.type, CarRuntimeCommandType.getJoinQr);
+    directOperations.rejectQr = true;
+    final retry = await fixture.coordinator.execute(command);
+    expect(retry.errorCode, 'action_not_available');
+    expect(directOperations.commands, hasLength(2));
+  });
+
+  test(
+    'active ride leader can update the current waypoint from the car',
+    () async {
+      final initial = {
+        'ride': {..._ride, 'status': 'active', 'activeRouteVersion': 1},
+        'activeRoute': {
+          ..._waitingWithRouteState['activeRoute'] as Map<String, dynamic>,
+          'version': 1,
+          'waypoints': [
+            {'placeId': 'fuel', 'name': 'Fuel', 'lat': 2.0, 'lng': 3.0},
+          ],
+        },
+        'members': [_member],
+        'locations': <Object?>[],
+        'events': <Object?>[],
+        'myMemberId': 'member-1',
+        'routeProgress': {
+          'routeVersion': 1,
+          'nextStopIndex': 0,
+          'status': 'waiting',
+          'arrivedMemberIds': ['member-1'],
+        },
+      };
+      final fixture = _Fixture(
+        client: _QueuedRideApiClient([
+          Future.value(initial),
+          Future.value({
+            'progress': {
+              'routeVersion': 1,
+              'nextStopIndex': 1,
+              'status': 'en_route',
+              'arrivedMemberIds': [],
+            },
+          }),
+        ]),
+      );
+      await fixture.coordinator.initialize();
+      await fixture.sessionController.restoreActiveRide('ride-1', 'member-1');
+
+      expect(
+        fixture.coordinator.snapshot.availableActions,
+        contains('updateRouteProgress'),
+      );
+      expect(fixture.coordinator.snapshot.ride?.currentMemberArrived, isTrue);
+      final response = await fixture.coordinator.execute(
+        CarRuntimeCommand.fromChannel({
+          'protocolVersion': 3,
+          'operationId': '123e4567-e89b-42d3-a456-426614174341',
+          'type': 'updateRouteProgress',
+          'payload': {'action': 'resume', 'routeVersion': 1, 'stopIndex': 0},
+        }),
+      );
+
+      expect(response.success, isTrue);
+      expect(
+        fixture.sessionController.state.status,
+        RideSessionStatus.activeRide,
+      );
+      expect(fixture.sessionController.state.routeProgress?.nextStopIndex, 1);
+      expect(fixture.coordinator.snapshot.ride?.currentMemberArrived, isFalse);
+      expect(fixture.client.bodies.last['action'], 'route_progress');
+      expect(fixture.client.bodies.last['progressAction'], 'resume');
+    },
+  );
 
   test(
     'queued mutation waits then revalidates authoritative ride state',
@@ -565,6 +763,8 @@ final class _Fixture {
     _FakeAuthClient? authClient,
     CarPendingOperationStore? store,
     CarPhoneSetupReadinessGate? phoneSetupGate,
+    CarDirectOperationEndpoint? directOperationController,
+    String? Function()? currentProfileDisplayName,
     bool withPreparedController = false,
   }) : client = client ?? _QueuedRideApiClient(const []),
        authClient = authClient ?? _FakeAuthClient(userId: 'user-1'),
@@ -586,6 +786,8 @@ final class _Fixture {
       pendingOperationStore: this.store,
       phoneSetupGate: phoneSetupGate,
       preparedOperationController: preparedController,
+      directOperationController: directOperationController,
+      currentProfileDisplayName: currentProfileDisplayName,
     );
   }
 
@@ -596,6 +798,27 @@ final class _Fixture {
   late final RideSessionController sessionController;
   late final CarPreparedOperationController? preparedController;
   late final CarRideCoordinator coordinator;
+}
+
+final class _FakeDirectOperationEndpoint implements CarDirectOperationEndpoint {
+  final commands = <CarRuntimeCommand>[];
+  bool rejectQr = false;
+
+  @override
+  Future<CarRuntimeResponse> execute(CarRuntimeCommand command) async {
+    commands.add(command);
+    if (rejectQr && command.type == CarRuntimeCommandType.getJoinQr) {
+      return CarRuntimeResponse.failure(
+        operationId: command.operationId,
+        errorCode: 'action_not_available',
+        retryable: false,
+      );
+    }
+    return CarRuntimeResponse.success(operationId: command.operationId);
+  }
+
+  @override
+  void handleAuthStateChanged() {}
 }
 
 final class _DelayedSetupGate implements CarPhoneSetupReadinessGate {

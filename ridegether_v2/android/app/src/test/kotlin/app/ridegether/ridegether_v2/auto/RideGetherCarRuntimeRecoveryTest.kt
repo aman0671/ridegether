@@ -81,7 +81,7 @@ class RideGetherCarRuntimeRecoveryTest {
 
     private fun snapshot(revision: Long, status: String): Map<String, Any?> =
         mapOf(
-            "protocolVersion" to 2,
+            "protocolVersion" to 3,
             "revision" to revision,
             "runtimeStatus" to status,
             "authStatus" to "authenticated",

@@ -29,8 +29,8 @@ class NavigationSessionController {
   final LocationPermissionService _permissionService;
   final RequestBackgroundLocationDisclosure?
   requestBackgroundLocationDisclosure;
-  final CanonicalRoute _route;
-  late final List<RoutePoint> _canonicalPolyline;
+  CanonicalRoute _route;
+  late List<RoutePoint> _canonicalPolyline;
   final double deviationThresholdM;
   final int requiredDeviationSamples;
   final int requiredRejoinSamples;
@@ -67,12 +67,70 @@ class NavigationSessionController {
   Stream<NavigationStatus> get statuses => _statusController.stream;
   Stream<NavigationProgressSample> get progressSamples =>
       _progressSamplesController.stream;
+  Stream<NavigationWaypointArrival> get waypointArrivals =>
+      _navigationService is NavigationWaypointProgressSource
+      ? (_navigationService as NavigationWaypointProgressSource)
+            .waypointArrivals
+      : const Stream<NavigationWaypointArrival>.empty();
   bool get desiredAudioMuted => _desiredAudioMuted;
   NavigationGpsHealth get currentGpsHealth => _currentGpsHealth;
   Stream<NavigationGpsHealth> get gpsHealth => _gpsHealthController.stream;
   String? get gpsHealthDiagnostic => _gpsHealthDiagnostic;
 
   Future<void> start() => _startOperation ??= _start();
+
+  Future<void> continueToNextWaypoint() async {
+    if (_disposed || !_guidanceStarted || _guidanceStopped) return;
+    if (_navigationService is! NavigationWaypointProgressSource) {
+      throw UnsupportedError('Waypoint navigation is unavailable.');
+    }
+    await (_navigationService as NavigationWaypointProgressSource)
+        .continueToNextWaypoint();
+  }
+
+  Future<void> replaceCanonicalRoute(CanonicalRoute route) async {
+    if (_disposed || route.version <= _route.version) return;
+    late final List<RoutePoint> nextPolyline;
+    try {
+      nextPolyline = decodeEncodedPolyline(route.encodedPolyline);
+    } on FormatException {
+      throw const NavigationException(
+        NavigationErrorCode.routeRejected,
+        'The updated group route is invalid. Refresh the ride and try again.',
+      );
+    }
+    if (!_guidanceStarted || _guidanceStopped) {
+      _route = route;
+      _canonicalPolyline = nextPolyline;
+      return;
+    }
+    if (_transitionInProgress) {
+      throw StateError('A navigation transition is already in progress.');
+    }
+
+    _transitionInProgress = true;
+    _setStatus(NavigationStatus.routeLoading);
+    try {
+      await _navigationService.loadCanonicalRoute(route);
+      if (_disposed || _guidanceStopped) return;
+      _route = route;
+      _canonicalPolyline = nextPolyline;
+      _deviationSamples = 0;
+      _rejoinSamples = 0;
+      _lastGoodProjection = null;
+      await _applyDesiredAudio();
+      if (_disposed || _guidanceStopped) return;
+      await _navigationService.startGuidance();
+      if (_disposed || _guidanceStopped) return;
+      await _applyDesiredAudio();
+      _setStatus(NavigationStatus.onRoute);
+    } catch (error) {
+      if (!_disposed) _setStatus(NavigationStatus.error);
+      rethrow;
+    } finally {
+      _transitionInProgress = false;
+    }
+  }
 
   Future<void> _start() async {
     _setStatus(NavigationStatus.requestingPermission);
@@ -131,6 +189,8 @@ class NavigationSessionController {
       debugPrint('LOCATION_TRACKING_STARTED');
       _gpsHealthDiagnostic ??= gpsSource?.gpsHealthDiagnostic;
       if (_disposed) return;
+      await _applyDesiredAudio();
+      if (_disposed || _guidanceStopped) return;
 
       if (!(_firstLocation?.isCompleted ?? false)) {
         _setStatus(NavigationStatus.waitingForLocation);
@@ -327,36 +387,30 @@ class NavigationSessionController {
     await _navigationService.stopGuidance();
   }
 
-  Future<void> _applyDesiredAudio() async {
+  Future<void> _applyDesiredAudio() => _queueAudioUpdate(() async {
+    if (_disposed) return;
     final audio = _navigationService is NavigationAudioController
         ? _navigationService as NavigationAudioController
         : null;
     if (audio != null) await audio.setAudioMuted(_desiredAudioMuted);
-  }
+  });
 
-  Future<void> setAudioMuted(bool muted) {
-    final completer = Completer<void>();
-    _audioUpdateTail = _audioUpdateTail
-        .then((_) async {
-          if (_disposed) throw StateError('Navigation has already stopped.');
-          final audio = _navigationService is NavigationAudioController
-              ? _navigationService as NavigationAudioController
-              : null;
-          if (audio == null) {
-            throw UnsupportedError(
-              'Navigation audio controls are unavailable.',
-            );
-          }
-          await audio.setAudioMuted(muted);
-          _desiredAudioMuted = muted;
-          completer.complete();
-        })
-        .catchError((Object error, StackTrace stackTrace) {
-          if (!completer.isCompleted) {
-            completer.completeError(error, stackTrace);
-          }
-        });
-    return completer.future;
+  Future<void> setAudioMuted(bool muted) => _queueAudioUpdate(() async {
+    if (_disposed) throw StateError('Navigation has already stopped.');
+    final audio = _navigationService is NavigationAudioController
+        ? _navigationService as NavigationAudioController
+        : null;
+    if (audio == null) {
+      throw UnsupportedError('Navigation audio controls are unavailable.');
+    }
+    await audio.setAudioMuted(muted);
+    _desiredAudioMuted = muted;
+  });
+
+  Future<void> _queueAudioUpdate(Future<void> Function() update) {
+    final operation = _audioUpdateTail.then((_) => update());
+    _audioUpdateTail = operation.catchError((Object _, StackTrace _) {});
+    return operation;
   }
 
   void _setStatus(NavigationStatus status) {

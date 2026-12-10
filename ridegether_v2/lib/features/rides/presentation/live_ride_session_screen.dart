@@ -12,8 +12,12 @@ import '../../ride_alerts/application/ride_alert_runtime_controller.dart';
 import '../../ride_alerts/infrastructure/android_ride_alert_platform.dart';
 import '../../../core/widgets/brand_danger_button.dart';
 import '../../../core/widgets/responsive_dialog_width.dart';
+import '../../navigation/application/navigation_service.dart';
 import '../application/ride_session_controller.dart';
 import '../data/ride_api.dart';
+import '../domain/ride_route_progress.dart';
+import 'active_route_change_sheet.dart';
+import 'route_proposal_sheet.dart';
 
 /// Owns authoritative ride lifecycle; disposing the child ends local SDK guidance.
 class LiveRideSessionScreen extends StatefulWidget {
@@ -38,13 +42,25 @@ class LiveRideSessionScreen extends StatefulWidget {
 
 class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
   Timer? _poll;
+  Timer? _dwellTick;
+  bool _waitingForDwell = false;
   bool _confirming = false;
   bool _terminalExitRequested = false;
+  bool _routeProgressPending = false;
   RideAlertPlatform? _alertPlatform;
   @override
   void initState() {
     super.initState();
     if (Platform.isAndroid) _alertPlatform = AndroidRideAlertPlatform();
+    _dwellTick = Timer.periodic(const Duration(seconds: 1), (_) {
+      final progress = widget.sessionController.state.routeProgress;
+      final waiting =
+          progress?.minimumDepartureAt != null &&
+          progress?.status == RideRouteProgressStatus.waiting &&
+          !progress!.dwellCompleteAt(DateTime.now());
+      if (mounted && (waiting || _waitingForDwell)) setState(() {});
+      _waitingForDwell = waiting;
+    });
     _poll = Timer.periodic(
       const Duration(seconds: 20),
       (_) => widget.sessionController.refresh(),
@@ -54,6 +70,7 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
   @override
   void dispose() {
     _poll?.cancel();
+    _dwellTick?.cancel();
     super.dispose();
   }
 
@@ -99,6 +116,72 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
     if (mounted &&
         widget.sessionController.state.status != RideSessionStatus.ended) {
       setState(() => _terminalExitRequested = false);
+    }
+  }
+
+  Future<void> _openRouteRequests() async {
+    final api = widget.rideApi;
+    if (api == null) return;
+    await widget.sessionController.refresh();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => RouteProposalSheet(
+        rideApi: api,
+        sessionController: widget.sessionController,
+      ),
+    );
+  }
+
+  Future<void> _openRouteChange() async {
+    final rideApi = widget.rideApi;
+    if (rideApi == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => ActiveRouteChangeSheet(
+        rideApi: rideApi,
+        sessionController: widget.sessionController,
+      ),
+    );
+  }
+
+  Future<void> _updateRouteProgress(
+    RideRouteProgressAction action,
+    int stopIndex,
+  ) async {
+    if (_routeProgressPending) return;
+    setState(() => _routeProgressPending = true);
+    try {
+      await widget.sessionController.updateRouteProgress(
+        action: action,
+        stopIndex: stopIndex,
+      );
+    } on Object {
+      // The session controller retains the active ride and exposes safe errors.
+    } finally {
+      if (mounted) setState(() => _routeProgressPending = false);
+    }
+  }
+
+  Future<void> _reportWaypointArrival(NavigationWaypointArrival arrival) async {
+    final current = widget.sessionController.state.routeProgress;
+    if (current == null ||
+        current.routeVersion != arrival.routeVersion ||
+        current.nextStopIndex != arrival.stopIndex ||
+        current.status != RideRouteProgressStatus.enRoute) {
+      return;
+    }
+    try {
+      await widget.sessionController.updateRouteProgress(
+        action: RideRouteProgressAction.arrive,
+        stopIndex: arrival.stopIndex,
+      );
+    } on Object {
+      // Background SDK callbacks must not leak transient API failures.
     }
   }
 
@@ -149,6 +232,16 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
       final leader = state.members.any(
         (m) => m.id == state.myMemberId && m.isLeader,
       );
+      final progress = state.routeProgress;
+      final dwellComplete = progress?.dwellCompleteAt(DateTime.now()) ?? true;
+      final stopIndex = progress?.nextStopIndex;
+      final currentStop =
+          stopIndex != null && stopIndex < route.waypoints.length
+          ? route.waypoints[stopIndex]
+          : null;
+      final allRidersArrived =
+          progress != null &&
+          progress.arrivedMemberIds.length >= state.members.length;
       return PopScope(
         canPop: false,
         onPopInvokedWithResult: (didPop, _) {
@@ -169,8 +262,10 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
               ),
             Expanded(
               child: LiveNavigationScreen(
-                key: ValueKey(route.version),
                 route: route,
+                routeProgress: progress,
+                onWaypointArrival: (arrival) =>
+                    unawaited(_reportWaypointArrival(arrival)),
                 mapId: widget.mapId,
                 joinCode: state.ride?.code,
                 riderCount: state.members.length,
@@ -186,11 +281,93 @@ class _LiveRideSessionScreenState extends State<LiveRideSessionScreen> {
                 snapshots: state.locations,
                 events: state.events,
                 terminalRideExitRequested: _terminalExitRequested,
-                rideActions: BrandDangerButton(
-                  label: leader ? 'End ride' : 'Leave ride',
-                  onPressed: state.status == RideSessionStatus.loading
-                      ? null
-                      : _exit,
+                rideActions: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (currentStop != null &&
+                        (currentStop.dwellS > 0 ||
+                            currentStop.category.name != 'other'))
+                      Text(
+                        '${currentStop.categoryLabel} - planned wait ${(currentStop.dwellS / 60).ceil()} min',
+                      ),
+                    if (currentStop != null && currentStop.notes.isNotEmpty)
+                      Text(currentStop.notes),
+                    if (currentStop?.etaS != null)
+                      Text(
+                        'ETA +${(currentStop!.etaS! / 60).ceil()} min after departure',
+                      ),
+                    if (progress?.minimumDepartureAt != null && !dwellComplete)
+                      Text(
+                        'Planned wait: ${(progress!.minimumDepartureAt!.difference(DateTime.now()).inSeconds / 60).ceil().clamp(0, 120)} min remaining',
+                      ),
+                    if (widget.rideApi != null)
+                      OutlinedButton.icon(
+                        key: const Key('routeRequestsButton'),
+                        onPressed: _openRouteRequests,
+                        icon: const Icon(Icons.playlist_add_check_rounded),
+                        label: Text(
+                          'Requests (${state.ride?.routeProposals.where((proposal) => proposal.isPendingAt(DateTime.now())).length ?? 0})',
+                        ),
+                      ),
+                    if (currentStop != null)
+                      Text(
+                        progress?.arrivedMemberIds.contains(state.myMemberId) ==
+                                true
+                            ? 'Waiting at ${currentStop.name} '
+                                  '(${progress!.arrivedMemberIds.length}/${state.members.length} arrived)'
+                            : 'Next stop: ${currentStop.name}'
+                                  '${progress?.status == RideRouteProgressStatus.waiting ? ' (${progress!.arrivedMemberIds.length}/${state.members.length} arrived)' : ''}',
+                      ),
+                    if (leader && currentStop != null)
+                      OutlinedButton.icon(
+                        key: const Key('skipGroupStopButton'),
+                        onPressed: _routeProgressPending
+                            ? null
+                            : () => _updateRouteProgress(
+                                RideRouteProgressAction.skip,
+                                stopIndex!,
+                              ),
+                        icon: const Icon(Icons.skip_next_rounded),
+                        label: const Text('Skip stop'),
+                      ),
+                    if (leader &&
+                        currentStop != null &&
+                        progress?.status == RideRouteProgressStatus.waiting)
+                      OutlinedButton.icon(
+                        key: const Key('resumeGroupRouteButton'),
+                        onPressed:
+                            _routeProgressPending ||
+                                !allRidersArrived ||
+                                (currentStop.dwellS > 0 &&
+                                    (progress.minimumDepartureAt == null ||
+                                        !dwellComplete))
+                            ? null
+                            : () => _updateRouteProgress(
+                                RideRouteProgressAction.resume,
+                                stopIndex!,
+                              ),
+                        icon: const Icon(Icons.play_arrow_rounded),
+                        label: const Text('Continue group'),
+                      ),
+                    if (leader)
+                      OutlinedButton.icon(
+                        key: const Key('changeGroupRouteButton'),
+                        onPressed:
+                            state.status == RideSessionStatus.loading ||
+                                widget.rideApi == null
+                            ? null
+                            : _openRouteChange,
+                        icon: const Icon(Icons.alt_route_rounded),
+                        label: const Text('Change route'),
+                      ),
+                    BrandDangerButton(
+                      label: leader ? 'End ride' : 'Leave ride',
+                      onPressed: state.status == RideSessionStatus.loading
+                          ? null
+                          : _exit,
+                    ),
+                  ],
                 ),
               ),
             ),

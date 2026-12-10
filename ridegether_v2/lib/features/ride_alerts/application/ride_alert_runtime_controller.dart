@@ -198,8 +198,13 @@ final class RideAlertRuntimeController {
       }),
     ]);
 
-    await coordinator.start();
-    await channel.connect();
+    try {
+      await coordinator.start();
+      await channel.connect();
+    } on Object {
+      await _teardown(terminal: false);
+      rethrow;
+    }
   }
 
   Future<void> _mergeAuthoritativeState() async {

@@ -54,6 +54,7 @@ final class CarPreparedOperationController extends ChangeNotifier {
     required RouteCandidate selectedRoute,
     required CarPreparedSummary summary,
   }) => _serialize(() async {
+    _requireNoUnresolvedExecution();
     final userId = _requireUser();
     final candidates = await rideApi.previewRouteOptions(
       originPlaceId: _optionalString(payload, 'originPlaceId') ?? '',
@@ -66,18 +67,13 @@ final class CarPreparedOperationController extends ChangeNotifier {
       destinationLng: _double(payload, 'destinationLng'),
       travelMode: _string(payload, 'travelMode'),
     );
-    if (!candidates.any((candidate) => _sameRoute(candidate, selectedRoute))) {
-      throw const ApiFailure(
-        'The selected route is no longer available.',
-        code: 'route_invalid',
-      );
-    }
+    final validatedRoute = _matchingRoute(candidates, selectedRoute);
     final draft = ValidatedRideDraft(
       draftId: draftId,
       revision: revision,
       kind: PreparedOperationKind.create,
       userId: userId,
-      payload: {...payload, 'selectedRoute': selectedRoute.toJson()},
+      payload: {...payload, 'selectedRoute': validatedRoute.toJson()},
       summary: summary,
       validatedAt: _now().toUtc(),
     );
@@ -90,6 +86,7 @@ final class CarPreparedOperationController extends ChangeNotifier {
     required Map<String, Object?> payload,
     CarPreparedSummary? summary,
   }) => _serialize(() async {
+    _requireNoUnresolvedExecution();
     final userId = _requireUser();
     final code = _string(payload, 'code');
     final ride = await rideApi.previewRide(code);
@@ -118,17 +115,45 @@ final class CarPreparedOperationController extends ChangeNotifier {
     return ride;
   });
 
+  bool get _hasUnresolvedExecution {
+    final status = _record?.execution?.status;
+    return status == CarExecutionStatus.executing ||
+        status == CarExecutionStatus.retryableFailure;
+  }
+
+  void _requireNoUnresolvedExecution() {
+    if (_hasUnresolvedExecution) {
+      throw const ApiFailure(
+        'Finish recovering the previous ride operation first.',
+        code: 'operation_in_progress',
+      );
+    }
+  }
+
   Future<void> markDraftEdited(String draftId, int revision) =>
       _serialize(() async {
+        if (_hasUnresolvedExecution) return;
         final draft = _record?.draft;
         if (draft == null || draft.draftId != draftId) return;
         if (revision <= draft.revision) return;
         await _clear();
       });
 
-  Future<CarHandoff> handoffToCar() => _serialize(() async {
+  Future<CarHandoff> handoffToCar({
+    String? expectedDraftId,
+    int? expectedRevision,
+  }) => _serialize(() async {
+    _requireNoUnresolvedExecution();
     final draft = _record?.draft;
     if (draft == null) throw StateError('A validated draft is required');
+    if (expectedDraftId != null &&
+        (draft.draftId != expectedDraftId ||
+            draft.revision != expectedRevision)) {
+      throw const ApiFailure(
+        'The ride setup changed. Please start again.',
+        code: 'draft_changed',
+      );
+    }
     if (draft.userId != _requireUser()) {
       await _clear();
       throw StateError('The authenticated user changed');
@@ -168,6 +193,9 @@ final class CarPreparedOperationController extends ChangeNotifier {
     required int draftRevision,
     required String operationId,
   }) => _serialize(() async {
+    if (_hasUnresolvedExecution) {
+      return CarPreparedExecutionResult.retryableFailure;
+    }
     final value = _record;
     final draft = value?.draft;
     final handoff = value?.handoff;
@@ -179,6 +207,10 @@ final class CarPreparedOperationController extends ChangeNotifier {
         draft.revision != draftRevision) {
       return CarPreparedExecutionResult.invalidated;
     }
+    if (!_canPrepareNewRide) {
+      await _setRecord(CarPreparedOperationRecord(draft: draft));
+      return CarPreparedExecutionResult.invalidated;
+    }
     if (_isExpired(handoff)) {
       await _setRecord(CarPreparedOperationRecord(draft: draft));
       return CarPreparedExecutionResult.expired;
@@ -188,8 +220,9 @@ final class CarPreparedOperationController extends ChangeNotifier {
       return CarPreparedExecutionResult.invalidated;
     }
 
+    var dispatchDraft = draft;
     try {
-      await _revalidate(draft);
+      dispatchDraft = await _revalidate(draft);
     } on ApiFailure catch (failure) {
       if (_isTerminal(failure.code)) {
         await _clear();
@@ -203,6 +236,10 @@ final class CarPreparedOperationController extends ChangeNotifier {
       );
     }
 
+    if (!_canPrepareNewRide) {
+      await _setRecord(CarPreparedOperationRecord(draft: draft));
+      return CarPreparedExecutionResult.invalidated;
+    }
     if (_isExpired(handoff)) {
       await _setRecord(CarPreparedOperationRecord(draft: draft));
       return CarPreparedExecutionResult.expired;
@@ -216,23 +253,26 @@ final class CarPreparedOperationController extends ChangeNotifier {
     final execution = CarExecutionState(
       operationId: operationId,
       operationType: _executionType(draft.kind),
-      requestHash: _requestHash(draft.kind.name, draft.payload),
+      requestHash: _requestHash(dispatchDraft.kind.name, dispatchDraft.payload),
       status: CarExecutionStatus.executing,
       errorCode: null,
       retryable: false,
     );
     await _setRecord(
       CarPreparedOperationRecord(
-        draft: draft,
+        draft: dispatchDraft,
         handoff: _handoffWithState(handoff, CarHandoffState.executing),
         execution: execution,
       ),
     );
-    return _dispatchPrepared(draft, execution);
+    return _dispatchPrepared(dispatchDraft, execution);
   });
 
   Future<CarPreparedExecutionResult> startRide({required String operationId}) =>
       _serialize(() async {
+        if (_hasUnresolvedExecution) {
+          return CarPreparedExecutionResult.retryableFailure;
+        }
         final ride = sessionController.state.ride;
         if (ride == null || !ride.isWaiting) {
           return CarPreparedExecutionResult.invalidated;
@@ -478,10 +518,10 @@ final class CarPreparedOperationController extends ChangeNotifier {
     return CarPreparedExecutionResult.retryableFailure;
   }
 
-  Future<void> _revalidate(ValidatedRideDraft draft) async {
+  Future<ValidatedRideDraft> _revalidate(ValidatedRideDraft draft) async {
     if (draft.kind == PreparedOperationKind.join) {
       await rideApi.previewRide(_string(draft.payload, 'code'));
-      return;
+      return draft;
     }
     final selected = RouteCandidate.fromJson(
       Map<String, dynamic>.from(draft.payload['selectedRoute']! as Map),
@@ -498,12 +538,16 @@ final class CarPreparedOperationController extends ChangeNotifier {
       destinationLng: _double(draft.payload, 'destinationLng'),
       travelMode: _string(draft.payload, 'travelMode'),
     );
-    if (!candidates.any((candidate) => _sameRoute(candidate, selected))) {
-      throw const ApiFailure(
-        'The selected route is no longer available.',
-        code: 'route_invalid',
-      );
-    }
+    final validatedRoute = _matchingRoute(candidates, selected);
+    return ValidatedRideDraft(
+      draftId: draft.draftId,
+      revision: draft.revision,
+      kind: draft.kind,
+      userId: draft.userId,
+      payload: {...draft.payload, 'selectedRoute': validatedRoute.toJson()},
+      summary: draft.summary,
+      validatedAt: draft.validatedAt,
+    );
   }
 
   Future<void> _expireIfNeededUnlocked() async {
@@ -517,6 +561,10 @@ final class CarPreparedOperationController extends ChangeNotifier {
 
   bool _isExpired(CarHandoff handoff) =>
       !_now().toUtc().isBefore(handoff.expiresAt);
+
+  bool get _canPrepareNewRide =>
+      sessionController.state.status == RideSessionStatus.idle ||
+      sessionController.state.status == RideSessionStatus.ended;
 
   String _requireUser() {
     final userId = currentUserId();
@@ -593,11 +641,18 @@ CarHandoff _handoffWithState(CarHandoff value, CarHandoffState state) =>
       expiresAt: value.expiresAt,
     );
 
-bool _sameRoute(RouteCandidate left, RouteCandidate right) =>
-    left.routeToken == right.routeToken &&
-    left.encodedPolyline == right.encodedPolyline &&
-    left.distanceM == right.distanceM &&
-    left.durationS == right.durationS;
+RouteCandidate _matchingRoute(
+  List<RouteCandidate> candidates,
+  RouteCandidate selected,
+) => candidates.firstWhere(
+  (candidate) =>
+      candidate.encodedPolyline == selected.encodedPolyline &&
+      candidate.distanceM == selected.distanceM,
+  orElse: () => throw const ApiFailure(
+    'The selected route is no longer available.',
+    code: 'route_invalid',
+  ),
+);
 
 String _requestHash(String type, Map<String, Object?> payload) {
   final normalized = <String, Object?>{

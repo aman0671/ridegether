@@ -8,7 +8,9 @@ import '../domain/canonical_route.dart';
 import '../domain/ride.dart';
 import '../domain/ride_member.dart';
 import '../domain/ride_location_snapshot.dart';
+import '../domain/ride_route_progress.dart';
 import '../domain/route_candidate.dart';
+import '../domain/route_proposal.dart';
 import '../../ride_events/domain/ride_event.dart';
 
 enum RideSessionStatus { idle, loading, waitingRoom, activeRide, ended, error }
@@ -22,6 +24,7 @@ class RideSessionState {
     this.locations = const [],
     this.events = const [],
     this.myMemberId,
+    this.routeProgress,
     this.errorMessage,
   });
 
@@ -37,6 +40,7 @@ class RideSessionState {
   final List<RideLocationSnapshot> locations;
   final List<RideEvent> events;
   final String? myMemberId;
+  final RideRouteProgress? routeProgress;
   final String? errorMessage;
 
   /// Late joiners land directly on activeRide; only a `waiting` ride shows the waiting room.
@@ -52,6 +56,7 @@ class RideSessionState {
     locations: state.locations,
     events: state.events,
     myMemberId: state.myMemberId,
+    routeProgress: state.routeProgress,
   );
 
   factory RideSessionState.fromCreatedRide(CreatedRide created) =>
@@ -61,6 +66,9 @@ class RideSessionState {
         activeRoute: created.activeRoute,
         members: [created.member],
         myMemberId: created.member.id,
+        routeProgress: created.activeRoute == null
+            ? null
+            : RideRouteProgress.initial(created.activeRoute!.version),
       );
 
   RideSessionState withStatus(
@@ -74,8 +82,21 @@ class RideSessionState {
     locations: locations,
     events: events,
     myMemberId: myMemberId,
+    routeProgress: routeProgress,
     errorMessage: errorMessage,
   );
+
+  RideSessionState withRouteProgress(RideRouteProgress progress) =>
+      RideSessionState._(
+        status: status,
+        ride: ride,
+        activeRoute: activeRoute,
+        members: members,
+        locations: locations,
+        events: events,
+        myMemberId: myMemberId,
+        routeProgress: progress,
+      );
 
   RideSessionState withRide(Ride nextRide) => RideSessionState._(
     status: nextRide.isEnded
@@ -89,6 +110,11 @@ class RideSessionState {
     locations: locations,
     events: events,
     myMemberId: myMemberId,
+    routeProgress: activeRoute == null
+        ? null
+        : routeProgress?.routeVersion == activeRoute!.version
+        ? routeProgress
+        : RideRouteProgress.initial(activeRoute!.version),
   );
 
   RideSessionState withRouteDetails(Ride nextRide) => RideSessionState._(
@@ -119,6 +145,7 @@ class RideSessionState {
     locations: locations,
     events: events,
     myMemberId: myMemberId,
+    routeProgress: RideRouteProgress.initial(route.version),
   );
 }
 
@@ -129,7 +156,12 @@ class RideSessionController extends ChangeNotifier {
   final RideApi _api;
   int _operation = 0;
   Future<void>? _refreshFuture;
+  int? _activeRideMutationOperation;
+  String? _pendingRouteProgressKey;
+  String? _pendingRouteProgressOperationId;
   bool _disposed = false;
+  String? _proposalKey;
+  String? _proposalOperationId;
 
   RideSessionState _state = const RideSessionState.idle();
   RideSessionState get state => _state;
@@ -138,6 +170,11 @@ class RideSessionController extends ChangeNotifier {
     if (_disposed) return;
     _operation++;
     _refreshFuture = null;
+    _activeRideMutationOperation = null;
+    _pendingRouteProgressKey = null;
+    _pendingRouteProgressOperationId = null;
+    _proposalKey = null;
+    _proposalOperationId = null;
     _setState(const RideSessionState.idle());
   }
 
@@ -220,13 +257,283 @@ class RideSessionController extends ChangeNotifier {
     });
   }
 
-  Future<void> selectRoute(RouteCandidate candidate) {
+  Future<void> selectRoute(
+    RouteCandidate candidate, {
+    List<RouteWaypoint> waypoints = const [],
+    int? expectedRouteVersion,
+  }) {
     return _run((previous) async {
       final ride = previous.ride;
       if (ride == null) return previous;
-      final route = await _api.selectRoute(ride.id, candidate);
+      final route = await _api.selectRoute(
+        ride.id,
+        candidate,
+        waypoints: waypoints,
+        expectedRouteVersion: expectedRouteVersion,
+      );
       return previous.withActiveRoute(route);
-    });
+    }, preserveWaitingRoom: expectedRouteVersion != null);
+  }
+
+  Future<RouteProposal> proposeRoute({
+    required RouteProposalKind kind,
+    required String placeId,
+    String? proposalId,
+    String? sessionToken,
+    RouteWaypoint? stopPlan,
+  }) async {
+    final ride = _state.ride;
+    final version = _state.activeRoute?.version;
+    if (ride == null ||
+        version == null ||
+        _state.status != RideSessionStatus.activeRide) {
+      throw const ApiFailure(
+        'An active route is required.',
+        code: 'route_required',
+      );
+    }
+    final key =
+        '${ride.id}:$version:${kind.name}:$placeId:${stopPlan?.category.name}:${stopPlan?.dwellS}:${stopPlan?.notes}';
+    if (key != _proposalKey) {
+      _proposalKey = key;
+      _proposalOperationId = _newOperationId();
+    }
+    final id = proposalId ?? _proposalOperationId!;
+    final proposal = await _api.proposeRoute(
+      rideId: ride.id,
+      proposalId: id,
+      expectedRouteVersion: version,
+      kind: kind,
+      placeId: placeId,
+      sessionToken: sessionToken ?? id,
+      stopPlan: stopPlan,
+    );
+    if (_state.ride?.id != ride.id) {
+      throw const ApiFailure('Ride changed.', code: 'selection_expired');
+    }
+    await refresh();
+    _proposalKey = null;
+    _proposalOperationId = null;
+    return proposal;
+  }
+
+  Future<void> resolveRouteProposal(
+    String proposalId,
+    String resolution,
+  ) async {
+    final ride = _state.ride;
+    if (ride == null) {
+      throw const ApiFailure('Ride unavailable.', code: 'ride_not_found');
+    }
+    await _api.resolveRouteProposal(
+      rideId: ride.id,
+      proposalId: proposalId,
+      resolution: resolution,
+    );
+    await refresh();
+  }
+
+  Future<void> approveRouteProposal(
+    String proposalId, {
+    required double originLat,
+    required double originLng,
+    required RouteCandidate candidate,
+  }) async {
+    ApiFailure? failure;
+    int? version;
+    await _run((previous) async {
+      final ride = previous.ride;
+      if (ride == null) {
+        throw const ApiFailure('Ride unavailable.', code: 'ride_not_found');
+      }
+      try {
+        final applied = await _api.approveRouteProposal(
+          rideId: ride.id,
+          proposalId: proposalId,
+          originLat: originLat,
+          originLng: originLng,
+          candidate: candidate,
+        );
+        version = applied.version;
+        final current = await _api.getState(ride.id);
+        if (current.activeRoute == null ||
+            current.activeRoute!.version < applied.version) {
+          throw const ApiFailure(
+            'Refresh the group route.',
+            code: 'route_refresh_pending',
+          );
+        }
+        return RideSessionState.fromRideState(current);
+      } on ApiFailure catch (error) {
+        failure = error;
+        rethrow;
+      }
+    }, preserveActiveRide: true);
+    if (failure != null) throw failure!;
+    if (version == null) {
+      throw const ApiFailure('Approval interrupted.', code: 'operation_failed');
+    }
+  }
+
+  Future<void> selectWaitingRoute(
+    RouteCandidate candidate, {
+    required int expectedRouteVersion,
+    required List<RouteWaypoint> waypoints,
+  }) async {
+    ApiFailure? failure;
+    int? appliedVersion;
+    final rideId = _state.ride?.id;
+    await _run((previous) async {
+      if (previous.status != RideSessionStatus.waitingRoom ||
+          previous.ride == null) {
+        throw const ApiFailure(
+          'The ride is no longer waiting.',
+          code: 'action_not_available',
+        );
+      }
+      try {
+        final route = await _api.selectRoute(
+          previous.ride!.id,
+          candidate,
+          waypoints: waypoints,
+          expectedRouteVersion: expectedRouteVersion,
+        );
+        appliedVersion = route.version;
+        final refreshed = await _api.getState(previous.ride!.id);
+        if (refreshed.ride.id != rideId ||
+            refreshed.activeRoute == null ||
+            refreshed.activeRoute!.version < route.version) {
+          throw const ApiFailure(
+            'Refresh the group route and try again.',
+            code: 'route_refresh_pending',
+          );
+        }
+        return RideSessionState.fromRideState(refreshed);
+      } on ApiFailure catch (error) {
+        failure = error;
+        rethrow;
+      }
+    }, preserveWaitingRoom: true);
+    if (failure != null) throw failure!;
+    if (appliedVersion == null ||
+        _state.ride?.id != rideId ||
+        (_state.activeRoute?.version ?? 0) < appliedVersion!) {
+      throw const ApiFailure(
+        'The route selection expired.',
+        code: 'selection_expired',
+      );
+    }
+  }
+
+  Future<void> replaceActiveRoute({
+    required int expectedRouteVersion,
+    required String operationId,
+    required double originLat,
+    required double originLng,
+    PlaceDetails? destination,
+    List<RouteWaypoint> waypoints = const [],
+    required RouteCandidate candidate,
+  }) async {
+    int? appliedVersion;
+    ApiFailure? replacementFailure;
+    await _run((previous) async {
+      final ride = previous.ride;
+      if (ride == null) return previous;
+      try {
+        final applied = await _api.replaceActiveRoute(
+          rideId: ride.id,
+          expectedRouteVersion: expectedRouteVersion,
+          operationId: operationId,
+          originLat: originLat,
+          originLng: originLng,
+          destination: destination,
+          waypoints: waypoints,
+          candidate: candidate,
+        );
+        appliedVersion = applied.version;
+        final refreshed = await _api.getState(ride.id);
+        final refreshedVersion = refreshed.activeRoute?.version;
+        if (refreshed.ride.id != ride.id ||
+            refreshedVersion == null ||
+            refreshedVersion < applied.version ||
+            refreshed.ride.activeRouteVersion != refreshedVersion) {
+          throw const ApiFailure(
+            'The updated route is not available yet. Refresh and try again.',
+            code: 'route_refresh_pending',
+          );
+        }
+        return RideSessionState.fromRideState(refreshed);
+      } on ApiFailure catch (failure) {
+        replacementFailure = failure;
+        rethrow;
+      }
+    }, preserveActiveRide: true);
+    if (replacementFailure != null) throw replacementFailure!;
+    final completedVersion = appliedVersion;
+    if (_state.status != RideSessionStatus.activeRide ||
+        completedVersion == null ||
+        _state.activeRoute == null ||
+        _state.activeRoute!.version < completedVersion) {
+      throw ApiFailure(
+        _state.errorMessage ?? 'The updated route is not available yet.',
+        code: _state.status == RideSessionStatus.error
+            ? 'route_replace_failed'
+            : 'route_refresh_pending',
+      );
+    }
+  }
+
+  Future<void> updateRouteProgress({
+    required RideRouteProgressAction action,
+    required int stopIndex,
+    String? operationId,
+  }) async {
+    ApiFailure? updateFailure;
+    await _run((previous) async {
+      final ride = previous.ride;
+      final route = previous.activeRoute;
+      if (ride == null || route == null) {
+        throw const ApiFailure(
+          'No active route is available for this stop.',
+          code: 'route_required',
+        );
+      }
+      final requestKey =
+          '${ride.id}:${route.version}:$stopIndex:${action.name}';
+      try {
+        final progress = await _api.updateRouteProgress(
+          rideId: ride.id,
+          routeVersion: route.version,
+          stopIndex: stopIndex,
+          progressAction: action,
+          operationId: operationId ?? _routeProgressOperationIdFor(requestKey),
+        );
+        if (_pendingRouteProgressKey == requestKey) {
+          _pendingRouteProgressKey = null;
+          _pendingRouteProgressOperationId = null;
+        }
+        if (progress.routeVersion != route.version) {
+          throw const ApiFailure(
+            'The group route changed. Refresh the ride before continuing.',
+            code: 'route_version_mismatch',
+          );
+        }
+        return previous.withRouteProgress(progress);
+      } on ApiFailure catch (failure) {
+        updateFailure = failure;
+        rethrow;
+      }
+    }, preserveActiveRide: true);
+    if (updateFailure != null) throw updateFailure!;
+  }
+
+  String _routeProgressOperationIdFor(String requestKey) {
+    if (_pendingRouteProgressKey != requestKey ||
+        _pendingRouteProgressOperationId == null) {
+      _pendingRouteProgressKey = requestKey;
+      _pendingRouteProgressOperationId = _newOperationId();
+    }
+    return _pendingRouteProgressOperationId!;
   }
 
   Future<void> updateRideDetails({
@@ -269,6 +576,14 @@ class RideSessionController extends ChangeNotifier {
   }
 
   Future<void> startRide({String? operationId}) {
+    if (_activeRideMutationOperation != null) {
+      return Future<void>.error(
+        const ApiFailure(
+          'Wait for the route update to finish.',
+          code: 'operation_in_progress',
+        ),
+      );
+    }
     return _run((previous) async {
       final ride = previous.ride;
       if (ride == null) return previous;
@@ -296,6 +611,7 @@ class RideSessionController extends ChangeNotifier {
     if (ride == null ||
         _state.status == RideSessionStatus.loading ||
         _state.status == RideSessionStatus.ended ||
+        _activeRideMutationOperation != null ||
         _disposed) {
       return Future<void>.value();
     }
@@ -338,22 +654,45 @@ class RideSessionController extends ChangeNotifier {
   }
 
   Future<void> _run(
-    Future<RideSessionState> Function(RideSessionState previous) action,
-  ) async {
+    Future<RideSessionState> Function(RideSessionState previous) action, {
+    bool preserveActiveRide = false,
+    bool preserveWaitingRoom = false,
+  }) async {
     final previous = _state;
     final operation = ++_operation;
-    _setState(previous.withStatus(RideSessionStatus.loading));
+    final preserve =
+        (preserveActiveRide &&
+            previous.status == RideSessionStatus.activeRide) ||
+        (preserveWaitingRoom &&
+            previous.status == RideSessionStatus.waitingRoom);
+    if (preserve) {
+      _activeRideMutationOperation = operation;
+    } else {
+      _setState(previous.withStatus(RideSessionStatus.loading));
+    }
     try {
       final next = await action(previous);
       if (!_disposed && operation == _operation) _setState(next);
     } on ApiFailure catch (failure) {
       if (!_disposed && operation == _operation) {
+        final terminal =
+            preserve &&
+            (failure.code == 'ride_not_found' ||
+                failure.code == 'not_a_member');
         _setState(
           previous.withStatus(
-            RideSessionStatus.error,
+            terminal
+                ? RideSessionStatus.ended
+                : preserve
+                ? previous.status
+                : RideSessionStatus.error,
             errorMessage: failure.message,
           ),
         );
+      }
+    } finally {
+      if (_activeRideMutationOperation == operation) {
+        _activeRideMutationOperation = null;
       }
     }
   }

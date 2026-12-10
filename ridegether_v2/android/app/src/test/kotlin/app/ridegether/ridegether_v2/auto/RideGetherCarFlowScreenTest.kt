@@ -35,11 +35,11 @@ class RideGetherCarFlowScreenTest {
     }
 
     @Test
-    fun `no ride offers phone preparation without a native execution payload`() {
+    fun `no ride offers direct Create and Join without a native mutation payload`() {
         val view = CarFlowPresenter.present(snapshot())
 
         assertEquals("RideGether", view.title)
-        assertTrue(view.lines.contains("Prepare a ride on your phone"))
+        assertTrue(view.lines.contains("Create or join a ride"))
         assertEquals(
             listOf(CarFlowAction.SHOW_CREATE_PHONE, CarFlowAction.SHOW_JOIN_PHONE),
             view.actions,
@@ -182,9 +182,22 @@ class RideGetherCarFlowScreenTest {
 
         assertTrue(blocked.lines.contains("Complete setup on phone"))
         assertTrue(blocked.actions.isEmpty())
-        assertEquals(listOf(CarFlowAction.START), leader.actions)
+        assertEquals(listOf(CarFlowAction.START, CarFlowAction.SHOW_WAITING_ACTIONS), leader.actions)
         assertTrue(rider.lines.contains("Waiting for the leader to start"))
         assertTrue(rider.actions.isEmpty())
+    }
+
+    @Test
+    fun `waiting room summarizes the ordered waypoint itinerary`() {
+        val view =
+            CarFlowPresenter.present(
+                waitingSnapshot(
+                    role = "leader",
+                    waypointNames = listOf("Fuel stop", "Rest stop", "Lunch"),
+                ),
+            )
+
+        assertTrue(view.lines.contains("Stops: Fuel stop -> Rest stop -> Lunch"))
     }
 
     @Test
@@ -230,7 +243,7 @@ class RideGetherCarFlowScreenTest {
                 },
         )
 
-    private fun waitingSnapshot(role: String) =
+    private fun waitingSnapshot(role: String, waypointNames: List<String> = emptyList()) =
         NativeCarRuntimeSnapshot(
             revision = 3,
             runtimeStatus = "ready",
@@ -246,6 +259,7 @@ class RideGetherCarFlowScreenTest {
                     originName = "Origin",
                     destinationName = "Destination",
                     activeRouteAvailable = true,
+                    waypointNames = waypointNames,
                 ),
             availableActions = if (role == "leader") listOf("startRide") else emptyList(),
         )
@@ -279,7 +293,7 @@ class RideGetherCarFlowScreenTest {
 
     private fun snapshotMap(): Map<String, Any?> =
         mapOf(
-            "protocolVersion" to 2,
+                "protocolVersion" to 3,
             "revision" to 2L,
             "runtimeStatus" to "ready",
             "authStatus" to "anonymous",

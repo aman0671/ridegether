@@ -1,6 +1,6 @@
 begin;
 
-select plan(19);
+select plan(20);
 
 -- Three authenticated users: an avatar owner, a rider on the same active ride,
 -- and a rider on an unrelated active ride.
@@ -37,6 +37,8 @@ insert into storage.objects (id, bucket_id, name, owner_id)
 values
   ('00000000-0000-0000-0000-000000000301', 'ride-avatars', '00000000-0000-0000-0000-000000000001/avatar.jpg', '00000000-0000-0000-0000-000000000001'),
   ('00000000-0000-0000-0000-000000000302', 'ride-avatars', '00000000-0000-0000-0000-000000000001/sibling.jpg', '00000000-0000-0000-0000-000000000001');
+
+select private.send_to_active_ride_members('{}'::jsonb, 'ridegether-rls-location', '00000000-0000-0000-0000-000000000101');
 
 -- The owner may only read and mutate the canonical avatar object.
 set local role authenticated;
@@ -89,20 +91,26 @@ select is(
   0::bigint,
   'a same-ride rider cannot select a sibling object'
 );
-select set_config('realtime.topic', 'ride:00000000-0000-0000-0000-000000000101:live', true);
-select lives_ok(
+select set_config('realtime.topic', 'ride:00000000-0000-0000-0000-000000000101:member:00000000-0000-0000-0000-000000000202:live', true);
+select throws_ok(
   $$insert into realtime.messages (topic, extension, payload, event, private)
-      values ('ride:00000000-0000-0000-0000-000000000101:live', 'broadcast', '{}'::jsonb, 'ridegether-rls-location', true)$$,
-  'a same-ride rider can insert a broadcast for the shared ride topic'
+        values ('ride:00000000-0000-0000-0000-000000000101:member:00000000-0000-0000-0000-000000000202:live', 'broadcast', '{}'::jsonb, 'ridegether-rls-location', true)$$,
+      '42501', null,
+      'a same-ride rider cannot publish raw broadcasts'
 );
 select is(
   (select count(*)
    from realtime.messages
    where extension = 'broadcast'
-     and topic = 'ride:00000000-0000-0000-0000-000000000101:live'
+    and topic = 'ride:00000000-0000-0000-0000-000000000101:member:00000000-0000-0000-0000-000000000202:live'
      and event = 'ridegether-rls-location'),
   1::bigint,
-  'a same-ride rider can select broadcasts for the shared ride topic'
+  'a same-ride rider can select broadcasts for its own inbox'
+);
+select is(
+  (select count(*) from realtime.messages where event='ridegether-rls-location'
+    and topic='ride:00000000-0000-0000-0000-000000000101:member:00000000-0000-0000-0000-000000000201:live'),
+  0::bigint, 'an authorized inbox cannot be used to read a different inbox row'
 );
 
 -- An unrelated rider has neither avatar nor Broadcast access.
@@ -114,19 +122,19 @@ select is(
   0::bigint,
   'an unrelated rider cannot select the owner avatar'
 );
-select set_config('realtime.topic', 'ride:00000000-0000-0000-0000-000000000101:live', true);
+select set_config('realtime.topic', 'ride:00000000-0000-0000-0000-000000000101:member:00000000-0000-0000-0000-000000000202:live', true);
 select is(
   (select count(*)
    from realtime.messages
    where extension = 'broadcast'
-     and topic = 'ride:00000000-0000-0000-0000-000000000101:live'
+    and topic = 'ride:00000000-0000-0000-0000-000000000101:member:00000000-0000-0000-0000-000000000202:live'
      and event = 'ridegether-rls-location'),
   0::bigint,
   'an unrelated rider cannot select broadcasts for another ride topic'
 );
 select throws_ok(
   $$insert into realtime.messages (topic, extension, payload, event, private)
-      values ('ride:00000000-0000-0000-0000-000000000101:live', 'broadcast', '{}'::jsonb, 'ridegether-rls-location-denied', true)$$,
+      values ('ride:00000000-0000-0000-0000-000000000101:member:00000000-0000-0000-0000-000000000202:live', 'broadcast', '{}'::jsonb, 'ridegether-rls-location-denied', true)$$,
   '42501',
   null,
   'an unrelated rider cannot insert a broadcast for another ride topic'

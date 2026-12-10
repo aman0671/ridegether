@@ -6,7 +6,67 @@ import {
   parseDurationSeconds,
   type PlaceDetails,
   searchPlaces,
+  searchPlacesAlongRoute,
 } from "./route_helpers.ts";
+
+Deno.test("along-route search uses the canonical polyline and current origin", async () => {
+  let request: Record<string, unknown> = {};
+  const fetchImpl = ((_input, init) => {
+    request = JSON.parse(String(init?.body));
+    return Promise.resolve(
+      new Response(JSON.stringify({
+        places: [
+          {
+            id: "fuel",
+            displayName: { text: "Fuel stop" },
+            location: { latitude: 1, longitude: 2 },
+          },
+          {
+            id: "bad",
+            displayName: { text: "Invalid" },
+            location: { latitude: 91, longitude: 2 },
+          },
+          {
+            id: "fuel",
+            displayName: { text: "Duplicate" },
+            location: { latitude: 1, longitude: 2 },
+          },
+        ],
+      })),
+    );
+  }) as typeof fetch;
+  assertEquals(
+    await searchPlacesAlongRoute(
+      "fuel",
+      "canonical-route",
+      { lat: 1, lng: 2 },
+      "key",
+      fetchImpl,
+    ),
+    [
+      { placeId: "fuel", name: "Fuel stop", lat: 1, lng: 2 },
+    ],
+  );
+  assertEquals(request.searchAlongRouteParameters, {
+    polyline: { encodedPolyline: "canonical-route" },
+  });
+  assertEquals(request.routingParameters, {
+    origin: { latitude: 1, longitude: 2 },
+  });
+  assertEquals(request.pageSize, 5);
+});
+
+Deno.test("along-route search fails without substituting global autocomplete", async () => {
+  await assertRejects(() =>
+    searchPlacesAlongRoute(
+      "fuel",
+      "route",
+      { lat: 1, lng: 2 },
+      "key",
+      fakeFetchJson({}, false),
+    )
+  );
+});
 
 Deno.test("computeFastestRouteSummary requests one traffic-aware route", async () => {
   let request: Record<string, unknown> = {};
@@ -173,6 +233,79 @@ Deno.test("computeRouteCandidates maps valid routes and converts duration", asyn
       durationS: 1234,
     },
   ]);
+});
+
+Deno.test("computeRouteCandidates returns per-leg durations only when all stop legs are valid", async () => {
+  const fetchImpl = fakeFetchJson({
+    routes: [{
+      routeToken: "token-legs",
+      distanceMeters: 9000,
+      duration: "900s",
+      legs: [{ duration: "120s" }, { duration: "300.5s" }, {
+        duration: "480s",
+      }],
+      polyline: { encodedPolyline: "encoded-legs" },
+    }],
+  });
+  const candidates = await computeRouteCandidates(
+    origin,
+    destination,
+    "DRIVE",
+    "test-key",
+    fetchImpl,
+    [
+      { placeId: "fuel", name: "Fuel", lat: 1.5, lng: 2.5 },
+      { placeId: "rest", name: "Rest", lat: 2.5, lng: 3.5 },
+    ],
+  );
+  assertEquals(candidates[0].legDurationsS, [120, 301, 480]);
+
+  const incomplete = await computeRouteCandidates(
+    origin,
+    destination,
+    "DRIVE",
+    "test-key",
+    fakeFetchJson({
+      routes: [{
+        routeToken: "token-incomplete",
+        distanceMeters: 9000,
+        duration: "900s",
+        legs: [{ duration: "120s" }],
+        polyline: { encodedPolyline: "encoded-incomplete" },
+      }],
+    }),
+    [{ placeId: "fuel", name: "Fuel", lat: 1.5, lng: 2.5 }],
+  );
+  assertEquals(incomplete[0].legDurationsS, undefined);
+});
+
+Deno.test("computeRouteCandidates sends ordered intermediate places", async () => {
+  let requestBody: Record<string, unknown> = {};
+  let routeFieldMask = "";
+  const fetchImpl = ((_input, init) => {
+    requestBody = JSON.parse(String(init?.body));
+    routeFieldMask = new Headers(init?.headers).get("X-Goog-FieldMask") ?? "";
+    return Promise.resolve(new Response(JSON.stringify({ routes: [] })));
+  }) as typeof fetch;
+  const waypoints: PlaceDetails[] = [
+    { placeId: "fuel-place", name: "Fuel", lat: 1.5, lng: 2.5 },
+    { placeId: "rest-place", name: "Rest", lat: 2.5, lng: 3.5 },
+  ];
+
+  await computeRouteCandidates(
+    origin,
+    destination,
+    "DRIVE",
+    "test-key",
+    fetchImpl,
+    waypoints,
+  );
+
+  assertEquals(requestBody.intermediates, [
+    { placeId: "fuel-place" },
+    { placeId: "rest-place" },
+  ]);
+  assertEquals(routeFieldMask.includes("routes.legs.duration"), true);
 });
 
 Deno.test("computeRouteCandidates rejects routes missing routeToken or polyline", async () => {

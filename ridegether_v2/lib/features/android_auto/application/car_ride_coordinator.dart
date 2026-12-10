@@ -7,12 +7,15 @@ import 'package:flutter/foundation.dart';
 
 import '../../../core/api/api_failure.dart';
 import '../../auth/auth_bootstrap.dart';
+import '../../navigation/application/route_geometry.dart';
 import '../../rides/application/ride_session_controller.dart';
 import '../../rides/data/ride_api.dart';
 import '../../rides/domain/route_candidate.dart';
+import '../../rides/domain/ride_route_progress.dart';
 import '../data/car_pending_operation_store.dart';
 import '../domain/car_prepared_operation.dart';
 import '../domain/car_runtime_contract.dart';
+import 'car_direct_operation_controller.dart';
 import 'car_phone_setup_gate.dart';
 import 'car_prepared_operation_controller.dart';
 
@@ -30,6 +33,8 @@ final class CarRideCoordinator implements CarRuntimeEndpoint {
     required this.pendingOperationStore,
     this.phoneSetupGate,
     this.preparedOperationController,
+    this.directOperationController,
+    this.currentProfileDisplayName,
   }) {
     sessionController.addListener(_handleSessionStateChanged);
     preparedOperationController?.addListener(_handleSessionStateChanged);
@@ -42,6 +47,8 @@ final class CarRideCoordinator implements CarRuntimeEndpoint {
   final CarPendingOperationStore pendingOperationStore;
   final CarPhoneSetupReadinessGate? phoneSetupGate;
   final CarPreparedOperationController? preparedOperationController;
+  final CarDirectOperationEndpoint? directOperationController;
+  final String? Function()? currentProfileDisplayName;
   final StreamController<CarRuntimeSnapshot> _snapshotController =
       StreamController<CarRuntimeSnapshot>.broadcast(sync: true);
   final Map<String, _KnownOperation> _knownOperations = {};
@@ -140,7 +147,8 @@ final class CarRideCoordinator implements CarRuntimeEndpoint {
         isRetry,
       );
       if (!completer.isCompleted) completer.complete(response);
-      if (response.retryable && identical(operation.result, completer.future)) {
+      if ((response.retryable || command.type == CarRuntimeCommandType.getJoinQr) &&
+          identical(operation.result, completer.future)) {
         operation.result = null;
       }
     });
@@ -173,6 +181,17 @@ final class CarRideCoordinator implements CarRuntimeEndpoint {
   ) async {
     if (!_authMatches(generation, userId)) {
       return _failure(command, 'auth_changed', retryable: true);
+    }
+    if (_isCarInputCommand(command.type)) {
+      final controller = directOperationController;
+      if (controller == null) {
+        return _failure(command, 'runtime_unavailable', retryable: true);
+      }
+      final response = await controller.execute(command);
+      if (!_authMatches(generation, userId)) {
+        return _failure(command, 'auth_changed', retryable: true);
+      }
+      return response;
     }
     if (_isPreparedCommand(command.type) &&
         (command.type != CarRuntimeCommandType.startRide ||
@@ -323,6 +342,8 @@ final class CarRideCoordinator implements CarRuntimeEndpoint {
           CarRuntimeCommandType.joinRide ||
           CarRuntimeCommandType.selectRoute:
         return _failure(command, 'unsupported_command', retryable: false);
+      default:
+        return _failure(command, 'unsupported_command', retryable: false);
     }
     if (result == null ||
         result == CarPreparedExecutionResult.waitingRoom ||
@@ -373,10 +394,47 @@ final class CarRideCoordinator implements CarRuntimeEndpoint {
       case CarRuntimeCommandType.startRide:
         await sessionController.startRide(operationId: command.operationId);
         return;
+      case CarRuntimeCommandType.updateRouteProgress:
+        final state = sessionController.state;
+        final route = state.activeRoute;
+        final progress = state.routeProgress;
+        final routeVersion = _int(payload, 'routeVersion');
+        final stopIndex = _int(payload, 'stopIndex');
+        final action = _string(payload, 'action');
+        if (route == null ||
+            progress == null ||
+            route.version != routeVersion ||
+            progress.routeVersion != routeVersion ||
+            progress.nextStopIndex != stopIndex ||
+            stopIndex >= route.waypoints.length) {
+          throw const ApiFailure(
+            'The group stop changed. Refresh the ride before continuing.',
+            code: 'route_version_mismatch',
+          );
+        }
+        if (action == 'resume' &&
+            progress.status != RideRouteProgressStatus.waiting) {
+          throw const ApiFailure(
+            'The group is not waiting at this stop.',
+            code: 'stop_not_waiting',
+          );
+        }
+        await sessionController.updateRouteProgress(
+          action: switch (action) {
+            'resume' => RideRouteProgressAction.resume,
+            'skip' => RideRouteProgressAction.skip,
+            _ => throw const FormatException('Invalid route progress action'),
+          },
+          stopIndex: _int(payload, 'stopIndex'),
+          operationId: command.operationId,
+        );
+        return;
       case CarRuntimeCommandType.confirmPreparedOperation ||
           CarRuntimeCommandType.cancelPreparedOperation ||
           CarRuntimeCommandType.resolveOperation:
         throw StateError('Prepared commands use the prepared controller');
+      default:
+        throw StateError('Car input commands use the direct controller');
     }
   }
 
@@ -387,6 +445,7 @@ final class CarRideCoordinator implements CarRuntimeEndpoint {
     if (gate == null ||
         command.type == CarRuntimeCommandType.retryBootstrap ||
         command.type == CarRuntimeCommandType.selectRoute ||
+        command.type == CarRuntimeCommandType.updateRouteProgress ||
         command.type == CarRuntimeCommandType.confirmPreparedOperation ||
         command.type == CarRuntimeCommandType.cancelPreparedOperation ||
         command.type == CarRuntimeCommandType.resolveOperation) {
@@ -494,10 +553,14 @@ final class CarRideCoordinator implements CarRuntimeEndpoint {
 
   void handleAuthStateChanged() {
     final nextUserId = authBootstrap.currentUserId;
-    if (nextUserId == _authUserId) return;
+    if (nextUserId == _authUserId) {
+      _publish();
+      return;
+    }
     _authUserId = nextUserId;
     _authGeneration++;
     _knownOperations.clear();
+    directOperationController?.handleAuthStateChanged();
     sessionController.resetForAuthChange();
     _mutationTail = _mutationTail.then((_) => _clearPendingOperations());
     _lastOperation = null;
@@ -554,9 +617,73 @@ final class CarRideCoordinator implements CarRuntimeEndpoint {
               originName: ride.originName,
               destinationName: ride.destinationName,
               activeRouteAvailable: state.activeRoute != null,
+              routePoints: state.status == RideSessionStatus.activeRide
+                  ? _nativeRoutePoints(state.activeRoute?.encodedPolyline)
+                  : const [],
+              waypointNames:
+                  state.activeRoute?.waypoints
+                      .map((waypoint) => waypoint.name)
+                      .toList(growable: false) ??
+                  const [],
+              routeVersion: state.routeProgress?.routeVersion,
+              nextStopIndex: state.routeProgress?.nextStopIndex,
+              routeProgressStatus: state.routeProgress?.status.name,
+              currentMemberArrived:
+                  state.routeProgress?.arrivedMemberIds.contains(
+                    state.myMemberId,
+                  ) ??
+                  false,
+              arrivedMemberCount:
+                  state.routeProgress?.arrivedMemberIds.length ?? 0,
+              memberCount: state.members.length,
+              waypointPlans:
+                  state.activeRoute?.waypoints.map((stop) {
+                    final summary = <String>[];
+                    if (stop.category.name != 'other') {
+                      summary.add(stop.categoryLabel);
+                    }
+                    if (stop.dwellS > 0) {
+                      summary.add('Wait ${(stop.dwellS / 60).ceil()} min');
+                    }
+                    if (stop.etaS != null) {
+                      summary.add(
+                        'ETA +${(stop.etaS! / 60).ceil()} min after departure',
+                      );
+                    }
+                    if (stop.notes.isNotEmpty) summary.add(stop.notes);
+                    return summary.join(' - ');
+                  }).toList() ??
+                  const [],
+              currentDwellS:
+                  state.activeRoute != null &&
+                      state.routeProgress != null &&
+                      state.routeProgress!.nextStopIndex <
+                          state.activeRoute!.waypoints.length
+                  ? state
+                        .activeRoute!
+                        .waypoints[state.routeProgress!.nextStopIndex]
+                        .dwellS
+                  : 0,
+              minimumDepartureAt: state.routeProgress?.minimumDepartureAt
+                  ?.toUtc()
+                  .toIso8601String(),
+              waypointMetadata:
+                  state.activeRoute?.waypoints
+                      .map(
+                        (stop) => <String, Object?>{
+                          'category': stop.category.name,
+                          'dwellS': stop.dwellS,
+                          'notes': stop.notes,
+                          if (stop.etaS != null) 'etaS': stop.etaS,
+                        },
+                      )
+                      .toList() ??
+                  const [],
             ),
       operation: _lastOperation,
       preparedOperation: _preparedProjection(),
+      hasProfileDisplayName:
+          validCarProfileDisplayName(currentProfileDisplayName?.call()) != null,
       phoneSetup: _phoneSetup,
       availableActions: _availableActions(nextRuntimeStatus),
     );
@@ -588,6 +715,13 @@ final class CarRideCoordinator implements CarRuntimeEndpoint {
         'selectRoute',
         if (state.activeRoute != null) 'startRide',
       ],
+      RideSessionStatus.activeRide
+          when isLeader &&
+              state.activeRoute != null &&
+              state.routeProgress != null &&
+              state.routeProgress!.nextStopIndex <
+                  state.activeRoute!.waypoints.length =>
+        ['updateRouteProgress'],
       _ => const [],
     };
     return actions
@@ -658,11 +792,63 @@ final class CarRideCoordinator implements CarRuntimeEndpoint {
   }
 }
 
+List<List<double>> _nativeRoutePoints(String? encodedPolyline) {
+  if (encodedPolyline == null || encodedPolyline.isEmpty) return const [];
+  try {
+    final points = decodeEncodedPolyline(encodedPolyline);
+    const maximumPoints = 512;
+    final stride = (points.length / maximumPoints).ceil().clamp(
+      1,
+      points.length,
+    );
+    final result = <List<double>>[
+      for (var index = 0; index < points.length; index += stride)
+        [points[index].latitude, points[index].longitude],
+    ];
+    final last = points.last;
+    if (result.isEmpty ||
+        result.last[0] != last.latitude ||
+        result.last[1] != last.longitude) {
+      result.add([last.latitude, last.longitude]);
+    }
+    return List<List<double>>.unmodifiable(result);
+  } on FormatException {
+    return const [];
+  }
+}
+
 bool _isPreparedCommand(CarRuntimeCommandType type) => switch (type) {
   CarRuntimeCommandType.confirmPreparedOperation ||
   CarRuntimeCommandType.cancelPreparedOperation ||
   CarRuntimeCommandType.resolveOperation ||
   CarRuntimeCommandType.startRide => true,
+  _ => false,
+};
+
+bool _isCarInputCommand(CarRuntimeCommandType type) => switch (type) {
+  CarRuntimeCommandType.searchPlaces ||
+  CarRuntimeCommandType.recentDestinations ||
+  CarRuntimeCommandType.selectOrigin ||
+  CarRuntimeCommandType.selectDestination ||
+  CarRuntimeCommandType.selectRoute ||
+  CarRuntimeCommandType.previewJoin ||
+  CarRuntimeCommandType.getJoinQr ||
+  CarRuntimeCommandType.searchActiveRoutePlaces ||
+  CarRuntimeCommandType.searchAlongRoutePlaces ||
+  CarRuntimeCommandType.previewActiveRouteForStop ||
+  CarRuntimeCommandType.previewWaitingRouteEdit ||
+  CarRuntimeCommandType.selectWaitingRoute ||
+  CarRuntimeCommandType.searchWaitingStopPlaces ||
+  CarRuntimeCommandType.previewWaitingStop ||
+  CarRuntimeCommandType.searchProposalPlaces ||
+  CarRuntimeCommandType.proposeRoute ||
+  CarRuntimeCommandType.listRouteProposals ||
+  CarRuntimeCommandType.previewRouteProposal ||
+  CarRuntimeCommandType.resolveRouteProposal ||
+  CarRuntimeCommandType.approveRouteProposal ||
+  CarRuntimeCommandType.previewActiveRoute ||
+  CarRuntimeCommandType.previewActiveRouteForDestination ||
+  CarRuntimeCommandType.replaceActiveRoute => true,
   _ => false,
 };
 

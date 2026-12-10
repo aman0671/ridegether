@@ -1,4 +1,4 @@
-import { createClient } from "npm:@supabase/supabase-js@2.45.4";
+import { createClient } from "npm:@supabase/supabase-js@2.50.0";
 import { createSupabaseRideApiDeps, handleRideApiAction } from "./handler.ts";
 import { logSecurityEvent } from "./security_log.ts";
 
@@ -61,7 +61,13 @@ Deno.serve(async (req) => {
     }
     const googleKey = Deno.env.get("GOOGLE_WEB_SERVICES_API_KEY") ?? "";
     if (
-      ["place_search", "place_details", "route_options", "sos_route_summary"]
+      [
+        "place_search",
+        "place_details",
+        "along_route_search",
+        "route_options",
+        "sos_route_summary",
+      ]
         .includes(String(body.action)) && !googleKey
     ) {
       return json({ error: "google_not_configured" }, 503);

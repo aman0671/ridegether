@@ -70,3 +70,36 @@ class GeolocatorCurrentLocationProvider implements CurrentLocationProvider {
     }
   }
 }
+
+/// Reads a fresh location for Android Auto without ever requesting permission.
+class CarCurrentLocationProvider implements CurrentLocationProvider {
+  const CarCurrentLocationProvider();
+
+  @override
+  Future<DeviceLocation> getCurrentLocation() async {
+    if (!await Geolocator.isLocationServiceEnabled()) {
+      throw const CurrentLocationException('location_unavailable');
+    }
+    final permission = await Geolocator.checkPermission();
+    if (permission != LocationPermission.whileInUse &&
+        permission != LocationPermission.always) {
+      throw const CurrentLocationException('phone_setup_required');
+    }
+    try {
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 15),
+        ),
+      );
+      return DeviceLocation(
+        latitude: position.latitude,
+        longitude: position.longitude,
+      );
+    } on TimeoutException {
+      throw const CurrentLocationException('location_unavailable');
+    } on Object {
+      throw const CurrentLocationException('location_unavailable');
+    }
+  }
+}

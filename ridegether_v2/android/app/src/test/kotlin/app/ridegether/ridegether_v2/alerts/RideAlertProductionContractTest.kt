@@ -8,6 +8,23 @@ import org.junit.Test
 /** Framework glue checks; behavioral state-machine tests run without Android stubs. */
 class RideAlertProductionContractTest {
     private fun source(path: String) = File("src/main/$path").readText()
+    @Test fun `foreground gate waits until the phone is visible and supports cancellation`() {
+        val gate = RideAlertForegroundGate()
+        var calls = 0
+        val cancelled: () -> Unit = { calls += 100 }
+        assertTrue(gate.whenVisible { calls += 1 })
+        assertTrue(gate.whenVisible(cancelled))
+        assertTrue(gate.cancel(cancelled))
+        assertEquals(0, calls)
+        gate.markVisible()
+        assertEquals(1, calls)
+        assertFalse(gate.whenVisible { calls += 1 })
+        assertEquals(2, calls)
+        gate.markHidden()
+        assertTrue(gate.whenVisible { calls += 1 })
+        gate.markVisible()
+        assertEquals(3, calls)
+    }
     @Test fun `car minimum is application metadata and supports alerts`() {
         val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
         val nodes = doc.getElementsByTagName("meta-data")

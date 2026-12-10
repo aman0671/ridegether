@@ -42,7 +42,18 @@ function esc(value = '') {
 }
 
 function rideCodeFromUrl() {
-  return new URL(location.href).searchParams.get('ride')?.toUpperCase() || '';
+  const url = new URL(location.href);
+  const searchParams = url.searchParams;
+  if (searchParams.getAll('ride').length > 1) return '';
+  const path = url.pathname.split('/');
+  let value = searchParams.get('ride');
+  if (value === null && path.length === 3 && path[1] === 'ride') {
+    try { value = decodeURIComponent(path[2]); } catch { return ''; }
+  }
+  const code = (value || '').trim().toUpperCase();
+  if (!/^[A-Z0-9]{4}-?[A-Z0-9]{4}$/.test(code)) return '';
+  const normalized = code.replace('-', '');
+  return `${normalized.slice(0, 4)}-${normalized.slice(4)}`;
 }
 
 function shareUrl(code) {

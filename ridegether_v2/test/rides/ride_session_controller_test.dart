@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ridegether_v2/core/api/api_failure.dart';
 import 'package:ridegether_v2/features/rides/application/ride_session_controller.dart';
 import 'package:ridegether_v2/features/rides/data/ride_api.dart';
 import 'package:ridegether_v2/features/rides/domain/route_candidate.dart';
+import 'package:ridegether_v2/features/rides/domain/ride_route_progress.dart';
 
 class FakeRideApiClient implements RideApiClient {
   FakeRideApiClient(this.responses);
@@ -24,6 +26,25 @@ class DeferredRideApiClient implements RideApiClient {
   @override
   Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) =>
       response.future;
+}
+
+class DeferredRouteReplacementClient implements RideApiClient {
+  final replacement = Completer<Map<String, dynamic>>();
+  final actions = <String>[];
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
+    actions.add(body['action'] as String);
+    if (body['action'] == 'replace_active_route') return replacement.future;
+    return {
+      'ride': {...rideJson, 'status': 'active'},
+      'activeRoute': canonicalRouteJson,
+      'members': [memberJson],
+      'locations': [locationJson],
+      'events': const [],
+      'myMemberId': 'member-1',
+    };
+  }
 }
 
 const rideJson = {
@@ -95,6 +116,71 @@ void main() {
       expect(client.bodies.single, {'action': 'state', 'rideId': 'ride-1'});
     },
   );
+
+  test('active ride recovery restores the current stop plan and server dwell history', () async {
+    final client = FakeRideApiClient([
+      {
+        'ride': {...rideJson, 'status': 'active'},
+        'activeRoute': {
+          ...canonicalRouteJson,
+          'waypoints': [
+            {
+              'placeId': 'fuel',
+              'name': 'Fuel',
+              'lat': 1.5,
+              'lng': 2.5,
+              'category': 'fuel',
+              'dwellS': 300,
+              'notes': 'Pump 2',
+              'etaS': 720,
+            },
+          ],
+        },
+        'members': [memberJson],
+        'locations': [locationJson],
+        'events': const [],
+        'myMemberId': 'member-1',
+        'routeProgress': {
+          'routeVersion': 1,
+          'nextStopIndex': 0,
+          'status': 'waiting',
+          'arrivedMemberIds': ['member-1', 'member-2'],
+          'minimumDepartureAt': '2026-12-06T00:05:00Z',
+          'waitingSince': '2026-12-06T00:00:00Z',
+          'stopStates': [
+            {
+              'stopIndex': 0,
+              'status': 'waiting',
+              'waitingStartedAt': '2026-12-06T00:00:00Z',
+              'endedAt': null,
+            },
+          ],
+        },
+      },
+    ]);
+    final controller = RideSessionController(RideApi(client));
+
+    expect(await controller.restoreActiveRide('ride-1', 'member-1'), isTrue);
+    expect(controller.state.activeRoute!.waypoints.single.dwellS, 300);
+    expect(controller.state.activeRoute!.waypoints.single.notes, 'Pump 2');
+    expect(controller.state.activeRoute!.waypoints.single.etaS, 720);
+    expect(
+      controller.state.routeProgress!.status,
+      RideRouteProgressStatus.waiting,
+    );
+    expect(controller.state.routeProgress!.arrivedMemberIds, [
+      'member-1',
+      'member-2',
+    ]);
+    expect(
+      controller.state.routeProgress!.minimumDepartureAt,
+      DateTime.utc(2026, 12, 6, 0, 5),
+    );
+    expect(
+      controller.state.routeProgress!.stopStates.single.status,
+      RideStopStatus.waiting,
+    );
+  });
 
   test('starts idle', () {
     final controller = RideSessionController(RideApi(FakeRideApiClient([])));
@@ -184,6 +270,374 @@ void main() {
       expect(client.bodies.single['selectedRoute'], selectedRoute.toJson());
     },
   );
+
+  test(
+    'active route replacement refreshes destination and version from server',
+    () async {
+      final client = FakeRideApiClient([
+        {
+          'ride': {...rideJson, 'status': 'active'},
+          'activeRoute': canonicalRouteJson,
+          'members': [memberJson],
+          'locations': [locationJson],
+          'events': const [],
+          'myMemberId': 'member-1',
+        },
+        {
+          'activeRoute': {
+            ...canonicalRouteJson,
+            'version': 2,
+            'routeToken': 'token-2',
+          },
+        },
+        {
+          'ride': {
+            ...rideJson,
+            'status': 'active',
+            'destinationName': 'New destination',
+            'activeRouteVersion': 2,
+          },
+          'activeRoute': {
+            ...canonicalRouteJson,
+            'version': 2,
+            'routeToken': 'token-2',
+          },
+          'members': [memberJson],
+          'locations': [locationJson],
+          'events': const [],
+          'myMemberId': 'member-1',
+        },
+      ]);
+      final controller = RideSessionController(RideApi(client));
+      await controller.restoreActiveRide('ride-1', 'member-1');
+
+      await controller.replaceActiveRoute(
+        expectedRouteVersion: 1,
+        operationId: '123e4567-e89b-42d3-a456-426614174031',
+        originLat: 12.0,
+        originLng: 77.0,
+        candidate: const RouteCandidate(
+          routeToken: 'token-2',
+          encodedPolyline: 'encoded-1',
+          distanceM: 1000,
+          durationS: 600,
+        ),
+      );
+
+      expect(controller.state.ride?.destinationName, 'New destination');
+      expect(controller.state.ride?.activeRouteVersion, 2);
+      expect(controller.state.activeRoute?.version, 2);
+      expect(client.bodies[1]['action'], 'replace_active_route');
+      expect(client.bodies[2], {'action': 'state', 'rideId': 'ride-1'});
+    },
+  );
+
+  test(
+    'leader resume advances shared stop while ride remains active',
+    () async {
+      final client = FakeRideApiClient([
+        {
+          'ride': {...rideJson, 'status': 'active'},
+          'activeRoute': {
+            ...canonicalRouteJson,
+            'waypoints': [
+              {'placeId': 'fuel', 'name': 'Fuel', 'lat': 2.0, 'lng': 3.0},
+            ],
+          },
+          'members': [memberJson],
+          'locations': [locationJson],
+          'events': const [],
+          'myMemberId': 'member-1',
+          'routeProgress': {
+            'routeVersion': 1,
+            'nextStopIndex': 0,
+            'status': 'waiting',
+            'arrivedMemberIds': ['member-1'],
+          },
+        },
+        {
+          'progress': {
+            'routeVersion': 1,
+            'nextStopIndex': 1,
+            'status': 'en_route',
+            'arrivedMemberIds': [],
+          },
+        },
+      ]);
+      final controller = RideSessionController(RideApi(client));
+      await controller.restoreActiveRide('ride-1', 'member-1');
+
+      await controller.updateRouteProgress(
+        action: RideRouteProgressAction.resume,
+        stopIndex: 0,
+        operationId: '123e4567-e89b-42d3-a456-426614174341',
+      );
+
+      expect(controller.state.status, RideSessionStatus.activeRide);
+      expect(controller.state.routeProgress?.nextStopIndex, 1);
+      expect(
+        controller.state.routeProgress?.status,
+        RideRouteProgressStatus.enRoute,
+      );
+      expect(client.bodies.last['action'], 'route_progress');
+      expect(client.bodies.last['progressAction'], 'resume');
+    },
+  );
+
+  test('route progress retry reuses its operation ID until success', () async {
+    final client = FakeRideApiClient([
+      {
+        'ride': {...rideJson, 'status': 'active'},
+        'activeRoute': {
+          ...canonicalRouteJson,
+          'waypoints': [
+            {'placeId': 'fuel', 'name': 'Fuel', 'lat': 2.0, 'lng': 3.0},
+          ],
+        },
+        'members': [memberJson],
+        'locations': [locationJson],
+        'events': const [],
+        'myMemberId': 'member-1',
+        'routeProgress': {
+          'routeVersion': 1,
+          'nextStopIndex': 0,
+          'status': 'waiting',
+          'arrivedMemberIds': ['member-1'],
+        },
+      },
+      {'error': 'group_not_ready'},
+      {
+        'progress': {
+          'routeVersion': 1,
+          'nextStopIndex': 1,
+          'status': 'en_route',
+          'arrivedMemberIds': [],
+        },
+      },
+    ]);
+    final controller = RideSessionController(RideApi(client));
+    await controller.restoreActiveRide('ride-1', 'member-1');
+
+    await expectLater(
+      controller.updateRouteProgress(
+        action: RideRouteProgressAction.resume,
+        stopIndex: 0,
+      ),
+      throwsA(isA<ApiFailure>()),
+    );
+    await controller.updateRouteProgress(
+      action: RideRouteProgressAction.resume,
+      stopIndex: 0,
+    );
+
+    final progressRequests = client.bodies
+        .where((body) => body['action'] == 'route_progress')
+        .toList();
+    expect(progressRequests, hasLength(2));
+    expect(
+      progressRequests[1]['operationId'],
+      progressRequests[0]['operationId'],
+    );
+    expect(controller.state.routeProgress?.nextStopIndex, 1);
+  });
+
+  test(
+    'route replacement converges on a newer authoritative version',
+    () async {
+      final client = FakeRideApiClient([
+        {
+          'ride': {...rideJson, 'status': 'active'},
+          'activeRoute': canonicalRouteJson,
+          'members': [memberJson],
+          'locations': [locationJson],
+          'events': const [],
+          'myMemberId': 'member-1',
+        },
+        {
+          'activeRoute': {...canonicalRouteJson, 'version': 2},
+        },
+        {
+          'ride': {...rideJson, 'status': 'active', 'activeRouteVersion': 3},
+          'activeRoute': {...canonicalRouteJson, 'version': 3},
+          'members': [memberJson],
+          'locations': [locationJson],
+          'events': const [],
+          'myMemberId': 'member-1',
+        },
+      ]);
+      final controller = RideSessionController(RideApi(client));
+      await controller.restoreActiveRide('ride-1', 'member-1');
+
+      await controller.replaceActiveRoute(
+        expectedRouteVersion: 1,
+        operationId: '123e4567-e89b-42d3-a456-426614174031',
+        originLat: 12,
+        originLng: 77,
+        candidate: const RouteCandidate(
+          routeToken: 'token-2',
+          encodedPolyline: 'encoded-1',
+          distanceM: 1000,
+          durationS: 600,
+        ),
+      );
+
+      expect(controller.state.status, RideSessionStatus.activeRide);
+      expect(controller.state.activeRoute?.version, 3);
+      expect(controller.state.ride?.activeRouteVersion, 3);
+    },
+  );
+
+  test(
+    'route replacement rejects stale or inconsistent refreshed state',
+    () async {
+      final refreshedStates = [
+        {
+          'ride': {...rideJson, 'status': 'active', 'activeRouteVersion': 1},
+          'activeRoute': canonicalRouteJson,
+        },
+        {
+          'ride': {...rideJson, 'status': 'active', 'activeRouteVersion': 3},
+          'activeRoute': {...canonicalRouteJson, 'version': 2},
+        },
+        {
+          'ride': {...rideJson, 'status': 'active', 'activeRouteVersion': 2},
+          'activeRoute': null,
+        },
+        {
+          'ride': {
+            ...rideJson,
+            'id': 'another-ride',
+            'status': 'active',
+            'activeRouteVersion': 2,
+          },
+          'activeRoute': {...canonicalRouteJson, 'version': 2},
+        },
+      ];
+      for (final refreshed in refreshedStates) {
+        final client = FakeRideApiClient([
+          {
+            'ride': {...rideJson, 'status': 'active'},
+            'activeRoute': canonicalRouteJson,
+            'members': [memberJson],
+            'locations': [locationJson],
+            'events': const [],
+            'myMemberId': 'member-1',
+          },
+          {
+            'activeRoute': {...canonicalRouteJson, 'version': 2},
+          },
+          {
+            ...refreshed,
+            'members': [memberJson],
+            'locations': [locationJson],
+            'events': const [],
+            'myMemberId': 'member-1',
+          },
+        ]);
+        final controller = RideSessionController(RideApi(client));
+        await controller.restoreActiveRide('ride-1', 'member-1');
+
+        await expectLater(
+          controller.replaceActiveRoute(
+            expectedRouteVersion: 1,
+            operationId: '123e4567-e89b-42d3-a456-426614174031',
+            originLat: 12,
+            originLng: 77,
+            candidate: const RouteCandidate(
+              routeToken: 'token-2',
+              encodedPolyline: 'encoded-1',
+              distanceM: 1000,
+              durationS: 600,
+            ),
+          ),
+          throwsA(
+            isA<ApiFailure>().having(
+              (error) => error.code,
+              'code',
+              'route_refresh_pending',
+            ),
+          ),
+        );
+        expect(controller.state.status, RideSessionStatus.activeRide);
+        expect(controller.state.activeRoute?.version, 1);
+        controller.dispose();
+      }
+    },
+  );
+
+  test(
+    'failed route replacement preserves the active ride throughout',
+    () async {
+      final client = DeferredRouteReplacementClient();
+      final controller = RideSessionController(RideApi(client));
+      await controller.restoreActiveRide('ride-1', 'member-1');
+
+      final pending = controller.replaceActiveRoute(
+        expectedRouteVersion: 1,
+        operationId: '123e4567-e89b-42d3-a456-426614174031',
+        originLat: 12,
+        originLng: 77,
+        candidate: const RouteCandidate(
+          routeToken: 'token-2',
+          encodedPolyline: 'encoded-1',
+          distanceM: 1000,
+          durationS: 600,
+        ),
+      );
+      final failure = expectLater(
+        pending,
+        throwsA(
+          isA<ApiFailure>().having(
+            (error) => error.code,
+            'code',
+            'route_version_mismatch',
+          ),
+        ),
+      );
+
+      final pendingStatus = controller.state.status;
+      final pendingRouteVersion = controller.state.activeRoute?.version;
+      await controller.refresh();
+      expect(client.actions, ['state', 'replace_active_route']);
+      client.replacement.complete({'error': 'route_version_mismatch'});
+      await failure;
+
+      expect(pendingStatus, RideSessionStatus.activeRide);
+      expect(pendingRouteVersion, 1);
+      expect(controller.state.status, RideSessionStatus.activeRide);
+      expect(controller.state.activeRoute?.version, 1);
+      expect(controller.state.members.single.id, 'member-1');
+      expect(controller.state.locations.single.memberId, 'member-2');
+      await controller.refresh();
+      expect(client.actions, ['state', 'replace_active_route', 'state']);
+    },
+  );
+
+  test('terminal route replacement failures end the local ride', () async {
+    for (final code in ['ride_not_found', 'not_a_member']) {
+      final client = DeferredRouteReplacementClient();
+      final controller = RideSessionController(RideApi(client));
+      await controller.restoreActiveRide('ride-1', 'member-1');
+      final pending = controller.replaceActiveRoute(
+        expectedRouteVersion: 1,
+        operationId: '123e4567-e89b-42d3-a456-426614174031',
+        originLat: 12,
+        originLng: 77,
+        candidate: const RouteCandidate(
+          routeToken: 'token-2',
+          encodedPolyline: 'encoded-1',
+          distanceM: 1000,
+          durationS: 600,
+        ),
+      );
+      final failure = expectLater(pending, throwsA(isA<ApiFailure>()));
+      client.replacement.complete({'error': code});
+      await failure;
+
+      expect(controller.state.status, RideSessionStatus.ended, reason: code);
+      controller.dispose();
+    }
+  });
 
   test('a backend failure moves to error with a friendly message', () async {
     final client = FakeRideApiClient([

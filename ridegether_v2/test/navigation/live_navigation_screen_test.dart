@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:google_navigation_flutter/google_navigation_flutter.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:ridegether_v2/features/navigation/application/location_permission_service.dart';
@@ -586,6 +587,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Join code'), findsOneWidget);
     expect(find.text('ABCD-1234'), findsOneWidget);
+    final qr = tester.widget<QrImageView>(find.byType(QrImageView));
+    expect(qr.backgroundColor, Colors.white);
+    expect(qr.padding, const EdgeInsets.all(32));
+    expect(qr.eyeStyle.color, Colors.black);
+    expect(qr.dataModuleStyle.color, Colors.black);
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
 

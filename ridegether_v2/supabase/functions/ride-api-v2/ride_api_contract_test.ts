@@ -1,11 +1,15 @@
 import { assertEquals } from "jsr:@std/assert@1";
 import {
+  type ActiveRouteReplacementInput,
+  type ActiveRouteReplacementRecord,
   type ClientOperationRecord,
   type ClientOperationType,
   computeEffectivePlan,
   type CreateOperationRecord,
   type CreateRideEventInput,
   type CreateRideInput,
+  createSupabaseRideApiDeps,
+  deriveWaypointEtasS,
   type EntitlementRecord,
   handleRideApiAction,
   type InsertRideRouteInput,
@@ -18,10 +22,15 @@ import {
   type RideEventRecord,
   type RideMemberRecord,
   type RideRecord,
+  type RideRouteProgressRecord,
   type RideRouteRecord,
+  type RouteProposalApprovalInput,
+  type RouteProposalInput,
+  type RouteProposalRecord,
   type SosRouteSummary,
   type StartOperationInput,
   type UpdateRideDetailsInput,
+  type UpdateRouteProgressInput,
 } from "./handler.ts";
 import type {
   FastestRouteSummary,
@@ -56,6 +65,97 @@ Deno.test("production event query does not truncate active ride chat history", a
   const listEventsSource = source.slice(start, end);
   assertEquals(start >= 0 && end > start, true);
   assertEquals(listEventsSource.includes(".limit("), false);
+});
+
+Deno.test("production route lookup uses the explicitly requested version", async () => {
+  const calls: Array<[string, unknown]> = [];
+  const query = {
+    select() {
+      return this;
+    },
+    eq(field: string, value: unknown) {
+      calls.push([field, value]);
+      return this;
+    },
+    maybeSingle() {
+      return Promise.resolve({ data: null, error: null });
+    },
+  };
+  const deps = createSupabaseRideApiDeps({
+    from(table: string) {
+      calls.push(["table", table]);
+      return query;
+    },
+  }, "");
+
+  assertEquals(await deps.getActiveRoute("ride-1", 3), null);
+  assertEquals(calls, [
+    ["table", "ride_routes"],
+    ["ride_id", "ride-1"],
+    ["version", 3],
+  ]);
+  calls.length = 0;
+  assertEquals(await deps.getActiveRoute("ride-1", null), null);
+  assertEquals(calls, []);
+});
+
+Deno.test("production route progress adapter binds every RPC argument", async () => {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const supabase = {
+    rpc(name: string, args: Record<string, unknown>) {
+      calls.push({ name, args });
+      return Promise.resolve({
+        data: {
+          routeVersion: 3,
+          nextStopIndex: 1,
+          status: "waiting",
+          arrivedMemberIds: ["member-1"],
+        },
+        error: null,
+      });
+    },
+  };
+  const deps = createSupabaseRideApiDeps(supabase, "");
+  const input: UpdateRouteProgressInput = {
+    rideId: "ride-1",
+    userId: "user-1",
+    routeVersion: 3,
+    stopIndex: 1,
+    action: "arrive",
+    operationId: "123e4567-e89b-42d3-a456-426614174341",
+    requestHash: "a".repeat(64),
+  };
+
+  assertEquals(await deps.getRouteProgress("ride-1", 3), {
+    routeVersion: 3,
+    nextStopIndex: 1,
+    status: "waiting",
+    arrivedMemberIds: ["member-1"],
+  });
+  assertEquals(await deps.updateRouteProgress(input), {
+    routeVersion: 3,
+    nextStopIndex: 1,
+    status: "waiting",
+    arrivedMemberIds: ["member-1"],
+  });
+  assertEquals(calls, [
+    {
+      name: "ride_api_v2_get_route_progress",
+      args: { p_ride_id: "ride-1", p_route_version: 3 },
+    },
+    {
+      name: "ride_api_v2_update_route_progress",
+      args: {
+        p_ride_id: "ride-1",
+        p_user_id: "user-1",
+        p_route_version: 3,
+        p_stop_index: 1,
+        p_action: "arrive",
+        p_operation_id: input.operationId,
+        p_request_hash: input.requestHash,
+      },
+    },
+  ]);
 });
 
 Deno.test("end ride SQL deletes the complete ride after queuing identities", async () => {
@@ -136,11 +236,17 @@ class FakeRideApiDeps implements RideApiDeps {
     bias?: PlaceSearchBias;
   }> = [];
   placeDetailsCalls: Array<{ placeId: string; sessionToken: string }> = [];
+  proposals = new Map<string, RouteProposalRecord>();
+  alongRouteSearchCalls: Array<
+    { input: string; encodedPolyline: string; origin: LatLng }
+  > = [];
   routeCandidateCalls: Array<{
     origin: PlaceDetails;
     destination: PlaceDetails;
     travelMode: TravelMode;
+    waypoints: PlaceDetails[];
   }> = [];
+  routeLegDurationsS?: number[];
   rateLimitCalls: Array<
     {
       subject: string;
@@ -160,6 +266,14 @@ class FakeRideApiDeps implements RideApiDeps {
     { requestHash: string; rideId: string; memberId: string }
   >();
   clientOperations = new Map<string, ClientOperationRecord>();
+  routeReplacements = new Map<string, ActiveRouteReplacementRecord>();
+  atomicRouteReplacementCalls = 0;
+  routeProgress = new Map<string, RideRouteProgressRecord>();
+  routeProgressOperations = new Map<
+    string,
+    { userId: string; requestHash: string; result: RideRouteProgressRecord }
+  >();
+  routeProgressArrivals = new Map<string, Set<string>>();
 
   private newId(prefix: string): string {
     return `${prefix}-${this.nextId++}`;
@@ -598,13 +712,139 @@ class FakeRideApiDeps implements RideApiDeps {
     return Promise.resolve(event);
   }
 
-  getActiveRoute(rideId: string): Promise<RideRouteRecord | null> {
-    const ride = this.rides.get(rideId);
-    if (!ride || ride.activeRouteVersion == null) return Promise.resolve(null);
+  getActiveRoute(
+    rideId: string,
+    version?: number | null,
+  ): Promise<RideRouteRecord | null> {
+    const selectedVersion = version === undefined
+      ? this.rides.get(rideId)?.activeRouteVersion
+      : version;
+    if (selectedVersion == null) return Promise.resolve(null);
     const route = this.routesByRide.get(rideId)?.find((r) =>
-      r.version === ride.activeRouteVersion
+      r.version === selectedVersion
     );
     return Promise.resolve(route ?? null);
+  }
+
+  getRouteProgress(
+    rideId: string,
+    routeVersion: number,
+  ): Promise<RideRouteProgressRecord> {
+    const stored = this.routeProgress.get(rideId);
+    const progress = stored?.routeVersion === routeVersion ? stored : {
+      routeVersion,
+      nextStopIndex: 0,
+      status: "en_route",
+      arrivedMemberIds: [],
+    } satisfies RideRouteProgressRecord;
+    const arrivalKey = `${rideId}:${routeVersion}:${progress.nextStopIndex}`;
+    const activeMembers = new Set(
+      (this.membersByRide.get(rideId) ?? [])
+        .filter((member) => member.leftAt == null)
+        .map((member) => member.id),
+    );
+    const arrivedMemberIds = [
+      ...(this.routeProgressArrivals.get(arrivalKey) ?? new Set<string>()),
+    ].filter((memberId) => activeMembers.has(memberId));
+    return Promise.resolve({ ...progress, arrivedMemberIds });
+  }
+
+  async updateRouteProgress(
+    input: UpdateRouteProgressInput,
+  ): Promise<RideRouteProgressRecord> {
+    const key = `${input.rideId}:${input.operationId}`;
+    const existing = this.routeProgressOperations.get(key);
+    if (existing) {
+      if (
+        existing.userId !== input.userId ||
+        existing.requestHash !== input.requestHash
+      ) throw new RideApiError("operation_id_conflict");
+      return {
+        ...existing.result,
+        arrivedMemberIds: [...existing.result.arrivedMemberIds],
+      };
+    }
+
+    const ride = this.rides.get(input.rideId);
+    if (!ride || ride.status === "ended") {
+      throw new RideApiError("ride_not_found");
+    }
+    const member = this.membersByRide.get(input.rideId)?.find((candidate) =>
+      candidate.userId === input.userId && candidate.leftAt == null
+    );
+    if (!member) throw new RideApiError("not_a_member");
+    if (ride.status !== "active") throw new RideApiError("ride_not_active");
+    if (ride.activeRouteVersion !== input.routeVersion) {
+      throw new RideApiError("route_version_mismatch");
+    }
+    const route = this.routesByRide.get(input.rideId)?.find((candidate) =>
+      candidate.version === input.routeVersion
+    );
+    if (!route) throw new RideApiError("route_required");
+    if (input.stopIndex >= (route.waypoints?.length ?? 0)) {
+      throw new RideApiError("invalid_stop_index");
+    }
+    let progress = await this.getRouteProgress(
+      input.rideId,
+      input.routeVersion,
+    );
+    if (progress.nextStopIndex !== input.stopIndex) {
+      throw new RideApiError("stop_index_mismatch");
+    }
+    const arrivalKey =
+      `${input.rideId}:${input.routeVersion}:${input.stopIndex}`;
+    if (input.action === "arrive") {
+      const arrivals = this.routeProgressArrivals.get(arrivalKey) ??
+        new Set<string>();
+      arrivals.add(member.id);
+      this.routeProgressArrivals.set(arrivalKey, arrivals);
+      progress = {
+        ...progress,
+        status: "waiting",
+        arrivedMemberIds: [...arrivals],
+      };
+    } else {
+      if (member.role !== "leader" || ride.leaderUserId !== input.userId) {
+        throw new RideApiError("leader_only");
+      }
+      if (input.action === "resume" && progress.status !== "waiting") {
+        throw new RideApiError("stop_not_waiting");
+      }
+      if (input.action === "resume") {
+        const activeMemberIds = this.membersByRide.get(input.rideId)!
+          .filter((activeMember) => activeMember.leftAt == null)
+          .map((activeMember) => activeMember.id);
+        const arrivedMemberIds = this.routeProgressArrivals.get(arrivalKey) ??
+          new Set<string>();
+        if (
+          activeMemberIds.some((memberId) => !arrivedMemberIds.has(memberId))
+        ) {
+          throw new RideApiError("group_not_ready");
+        }
+      }
+      progress = {
+        ...progress,
+        nextStopIndex: progress.nextStopIndex + 1,
+        status: "en_route",
+        arrivedMemberIds: [],
+      };
+    }
+    this.routeProgress.set(input.rideId, progress);
+    this.routeProgressOperations.set(key, {
+      userId: input.userId,
+      requestHash: input.requestHash,
+      result: { ...progress, arrivedMemberIds: [...progress.arrivedMemberIds] },
+    });
+    return progress;
+  }
+
+  getActiveRouteReplacement(
+    rideId: string,
+    operationId: string,
+  ): Promise<ActiveRouteReplacementRecord | null> {
+    return Promise.resolve(
+      this.routeReplacements.get(`${rideId}:${operationId}`) ?? null,
+    );
   }
 
   getMaxRouteVersion(rideId: string): Promise<number> {
@@ -629,8 +869,61 @@ class FakeRideApiDeps implements RideApiDeps {
   ): Promise<RideRouteRecord> {
     this.atomicSelectCalls++;
     const version = (await this.getMaxRouteVersion(input.rideId)) + 1;
-    const route = await this.insertRideRoute({ ...input, version });
+    const route = await this.insertRideRoute({
+      ...input,
+      version,
+      waypoints: input.waypoints ?? [],
+    });
     await this.setActiveRouteVersion(input.rideId, version);
+    return route;
+  }
+
+  async replaceActiveRoute(
+    input: ActiveRouteReplacementInput,
+  ): Promise<RideRouteRecord> {
+    this.atomicRouteReplacementCalls++;
+    const ride = this.rides.get(input.rideId);
+    if (!ride || ride.status !== "active") {
+      throw new RideApiError("ride_not_active");
+    }
+    if (ride.leaderUserId !== input.userId) {
+      throw new RideApiError("leader_only");
+    }
+    if (ride.activeRouteVersion !== input.expectedRouteVersion) {
+      throw new RideApiError("route_version_mismatch");
+    }
+    const route = await this.insertRideRoute({
+      rideId: input.rideId,
+      version: input.expectedRouteVersion + 1,
+      routeToken: input.candidate.routeToken,
+      encodedPolyline: input.candidate.encodedPolyline,
+      distanceM: input.candidate.distanceM,
+      durationS: input.candidate.durationS,
+      originPlaceId: input.origin.placeId || null,
+      originName: input.origin.name,
+      originLat: input.origin.lat,
+      originLng: input.origin.lng,
+      destinationPlaceId: input.destination.placeId || null,
+      destinationName: input.destination.name,
+      destinationLat: input.destination.lat,
+      destinationLng: input.destination.lng,
+      travelMode: input.travelMode,
+      createdBy: input.userId,
+      waypoints: input.waypoints,
+    });
+    this.rides.set(input.rideId, {
+      ...ride,
+      activeRouteVersion: route.version,
+      destinationPlaceId: route.destinationPlaceId,
+      destinationName: route.destinationName,
+      destinationLat: route.destinationLat,
+      destinationLng: route.destinationLng,
+    });
+    this.routeReplacements.set(`${input.rideId}:${input.operationId}`, {
+      route,
+      createdBy: input.userId,
+      requestHash: input.requestHash,
+    });
     return route;
   }
 
@@ -741,6 +1034,97 @@ class FakeRideApiDeps implements RideApiDeps {
     return Promise.resolve([]);
   }
 
+  searchPlacesAlongRoute(
+    input: string,
+    encodedPolyline: string,
+    origin: LatLng,
+  ): Promise<PlaceDetails[]> {
+    this.alongRouteSearchCalls.push({ input, encodedPolyline, origin });
+    return Promise.resolve([{
+      placeId: "fuel-stop",
+      name: "Fuel stop",
+      lat: 12,
+      lng: 77,
+    }]);
+  }
+
+  proposeRoute(input: RouteProposalInput): Promise<RouteProposalRecord> {
+    const existing = this.proposals.get(input.proposalId);
+    if (existing) return Promise.resolve(existing);
+    const member = this.membersByRide.get(input.rideId)!.find((value) =>
+      value.userId === input.userId
+    )!;
+    const proposal: RouteProposalRecord = {
+      proposalId: input.proposalId,
+      rideId: input.rideId,
+      proposerMemberId: member.id,
+      proposerName: member.displayName,
+      baseRouteVersion: input.expectedRouteVersion,
+      kind: input.kind,
+      place: { ...input.place, ...(input.stopPlan ?? {}) },
+      status: "pending",
+      createdAt: this.currentTimeIso(),
+      expiresAt: new Date(Date.parse(this.currentTimeIso()) + 600000)
+        .toISOString(),
+      resolvedAt: null,
+      resolutionReason: null,
+      appliedRouteVersion: null,
+    };
+    this.proposals.set(input.proposalId, proposal);
+    return Promise.resolve(proposal);
+  }
+  listRouteProposals(
+    rideId: string,
+    _userId: string,
+  ): Promise<RouteProposalRecord[]> {
+    return Promise.resolve(
+      [...this.proposals.values()].filter((proposal) =>
+        proposal.rideId === rideId
+      ).slice(-20).reverse(),
+    );
+  }
+  getRouteProposal(
+    rideId: string,
+    proposalId: string,
+  ): Promise<RouteProposalRecord | null> {
+    const proposal = this.proposals.get(proposalId);
+    return Promise.resolve(proposal?.rideId === rideId ? proposal : null);
+  }
+  resolveRouteProposal(
+    rideId: string,
+    userId: string,
+    proposalId: string,
+    action: "reject" | "cancel",
+  ): Promise<RouteProposalRecord> {
+    const proposal = this.proposals.get(proposalId)!;
+    const owner = this.membersByRide.get(rideId)!.find((member) =>
+      member.id === proposal.proposerMemberId
+    );
+    if (action === "cancel" && owner?.userId !== userId) {
+      throw new RideApiError("proposal_owner_only");
+    }
+    proposal.status = action === "cancel" ? "cancelled" : "rejected";
+    return Promise.resolve(proposal);
+  }
+  async approveRouteProposal(
+    input: RouteProposalApprovalInput,
+  ): Promise<{ proposal: RouteProposalRecord; activeRoute: RideRouteRecord }> {
+    const proposal = this.proposals.get(input.proposalId)!;
+    if (proposal.status === "approved") {
+      return {
+        proposal,
+        activeRoute: (await this.getActiveRoute(
+          input.rideId,
+          proposal.appliedRouteVersion,
+        ))!,
+      };
+    }
+    const activeRoute = await this.replaceActiveRoute(input);
+    proposal.status = "approved";
+    proposal.appliedRouteVersion = activeRoute.version;
+    return { proposal, activeRoute };
+  }
+
   getPlaceDetails(
     placeId: string,
     sessionToken: string,
@@ -753,14 +1137,23 @@ class FakeRideApiDeps implements RideApiDeps {
     origin: PlaceDetails,
     destination: PlaceDetails,
     travelMode: TravelMode,
+    waypoints: PlaceDetails[] = [],
   ): Promise<RouteCandidate[]> {
-    this.routeCandidateCalls.push({ origin, destination, travelMode });
+    this.routeCandidateCalls.push({
+      origin,
+      destination,
+      travelMode,
+      waypoints,
+    });
     return Promise.resolve([
       {
         routeToken: "token-1",
         encodedPolyline: "poly-1",
         distanceM: 1000,
         durationS: 600,
+        ...(this.routeLegDurationsS
+          ? { legDurationsS: this.routeLegDurationsS }
+          : {}),
       },
       {
         routeToken: "token-2",
@@ -839,6 +1232,76 @@ class FakeRideApiDeps implements RideApiDeps {
     return Promise.resolve(entitlement);
   }
 }
+
+Deno.test("along-route search is versioned, member-only, bounded, and read-only", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active", activeRouteVersion: 3 });
+  deps.seedMember(ride.id, "rider-1");
+  deps.getActiveRoute = () =>
+    Promise.resolve({
+      id: "route-3",
+      rideId: ride.id,
+      version: 3,
+      routeToken: "private-token",
+      encodedPolyline: "canonical-polyline",
+      distanceM: 1000,
+      durationS: 600,
+      originPlaceId: null,
+      originName: "Origin",
+      originLat: 12,
+      originLng: 77,
+      destinationPlaceId: "dest",
+      destinationName: "Destination",
+      destinationLat: 13,
+      destinationLng: 78,
+      travelMode: "DRIVE",
+      createdBy: "leader-1",
+      createdAt: deps.currentTimeIso(),
+    });
+  const request = {
+    action: "along_route_search",
+    rideId: ride.id,
+    expectedRouteVersion: 3,
+    input: "fuel",
+    originLat: 12,
+    originLng: 77,
+  };
+  assertEquals(
+    await handleRideApiAction(deps, { userId: "outsider" }, request),
+    { error: "not_a_member" },
+  );
+  assertEquals(
+    await handleRideApiAction(deps, { userId: "rider-1" }, {
+      ...request,
+      expectedRouteVersion: 2,
+    }),
+    { error: "route_version_mismatch" },
+  );
+  assertEquals(deps.alongRouteSearchCalls.length, 0);
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "rider-1" },
+    request,
+  );
+  assertEquals(result, {
+    baseRouteVersion: 3,
+    places: [{ placeId: "fuel-stop", name: "Fuel stop", lat: 12, lng: 77 }],
+  });
+  assertEquals(deps.alongRouteSearchCalls, [{
+    input: "fuel",
+    encodedPolyline: "canonical-polyline",
+    origin: { lat: 12, lng: 77 },
+  }]);
+  assertEquals(deps.atomicRouteReplacementCalls, 0);
+  deps.forceRateLimited.add("along_route_search");
+  const limited = await handleRideApiAction(
+    deps,
+    { userId: "rider-1" },
+    request,
+  );
+  assertEquals(limited.error, "rate_limited");
+  assertEquals(deps.alongRouteSearchCalls.length, 1);
+});
 
 Deno.test("place search forwards a valid soft bias and session token", async () => {
   const deps = new FakeRideApiDeps();
@@ -1235,6 +1698,252 @@ for (
   });
 }
 
+Deno.test("waiting route confirmation rejects stale revisions and persists refreshed provider tokens", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ activeRouteVersion: 1 });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  const request = {
+    action: "select_route",
+    rideId: ride.id,
+    expectedRouteVersion: 1,
+    candidate: {
+      routeToken: "expired-client-token",
+      encodedPolyline: "poly-1",
+      distanceM: 1000,
+      durationS: 999,
+    },
+  };
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    request,
+  );
+  assertEquals((result.activeRoute as RideRouteRecord).routeToken, "token-1");
+  assertEquals((result.activeRoute as RideRouteRecord).durationS, 600);
+  assertEquals(ride.status, "waiting");
+  ride.activeRouteVersion = 2;
+  const calls = deps.routeCandidateCalls.length;
+  assertEquals(
+    await handleRideApiAction(deps, { userId: "leader-1" }, request),
+    { error: "route_version_mismatch" },
+  );
+  assertEquals(deps.routeCandidateCalls.length, calls);
+});
+
+Deno.test("proposal approval uses the stored target and replays without a second provider call", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active", activeRouteVersion: 1 });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  const rider = deps.seedMember(ride.id, "rider-1");
+  deps.routesByRide.get(ride.id)!.push({
+    id: "base",
+    rideId: ride.id,
+    version: 1,
+    routeToken: "base",
+    encodedPolyline: "base",
+    distanceM: 1000,
+    durationS: 600,
+    originPlaceId: null,
+    originName: "Origin",
+    originLat: 0,
+    originLng: 0,
+    destinationPlaceId: "original",
+    destinationName: "Original",
+    destinationLat: 1,
+    destinationLng: 1,
+    travelMode: "DRIVE",
+    createdBy: "leader-1",
+    createdAt: deps.currentTimeIso(),
+    waypoints: [],
+  });
+  const submitted = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "propose_route",
+    rideId: ride.id,
+    proposalId: "80000000-0000-4000-8000-000000000005",
+    expectedRouteVersion: 1,
+    kind: "destination",
+    placeId: "new-place",
+    sessionToken: "session-1",
+    proposerUserId: "leader-1",
+  });
+  const proposal = submitted.proposal as RouteProposalRecord;
+  assertEquals(proposal.proposerMemberId, rider.id);
+  assertEquals(ride.activeRouteVersion, 1);
+  const previewBody = {
+    action: "preview_route_proposal",
+    rideId: ride.id,
+    proposalId: proposal.proposalId,
+    originLat: 0,
+    originLng: 0,
+  };
+  assertEquals(
+    await handleRideApiAction(deps, { userId: "rider-1" }, previewBody),
+    { error: "leader_only" },
+  );
+  const preview = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    ...previewBody,
+    destinationPlaceId: "forged-target",
+  });
+  assertEquals((preview.destination as PlaceDetails).placeId, "new-place");
+  const approval = {
+    ...previewBody,
+    action: "approve_route_proposal",
+    candidate: {
+      routeToken: "stale",
+      encodedPolyline: "poly-1",
+      distanceM: 1000,
+      durationS: 999,
+    },
+  };
+  const applied = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    approval,
+  );
+  assertEquals((applied.proposal as RouteProposalRecord).status, "approved");
+  assertEquals((applied.activeRoute as RideRouteRecord).routeToken, "token-1");
+  const calls = deps.routeCandidateCalls.length;
+  await handleRideApiAction(deps, { userId: "leader-1" }, approval);
+  assertEquals(deps.routeCandidateCalls.length, calls);
+  assertEquals(deps.atomicRouteReplacementCalls, 1);
+  const detailsCalls = deps.placeDetailsCalls.length;
+  const replayedSubmission = await handleRideApiAction(deps, {
+    userId: "rider-1",
+  }, {
+    action: "propose_route",
+    rideId: ride.id,
+    proposalId: proposal.proposalId,
+    expectedRouteVersion: 1,
+    kind: "destination",
+    placeId: "new-place",
+    sessionToken: "session-1",
+  });
+  assertEquals(
+    (replayedSubmission.proposal as RouteProposalRecord)?.status,
+    "approved",
+  );
+  assertEquals(deps.placeDetailsCalls.length, detailsCalls);
+});
+
+Deno.test("route proposals reject outsiders before resolving a place", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active", activeRouteVersion: 1 });
+  const result = await handleRideApiAction(deps, { userId: "outsider" }, {
+    action: "propose_route",
+    rideId: ride.id,
+    proposalId: "80000000-0000-4000-8000-000000000005",
+    expectedRouteVersion: 1,
+    kind: "destination",
+    placeId: "new-place",
+    sessionToken: "session-1",
+  });
+  assertEquals(result, { error: "not_a_member" });
+  assertEquals(deps.placeDetailsCalls.length, 0);
+});
+
+Deno.test("along-route proposals preserve bounded plans and bind exact retries", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active", activeRouteVersion: 1 });
+  deps.seedMember(ride.id, "rider-1", "rider");
+  const request = {
+    action: "propose_route",
+    rideId: ride.id,
+    proposalId: "80000000-0000-4000-8000-000000000075",
+    expectedRouteVersion: 1,
+    kind: "along_route_stop",
+    placeId: "fuel-stop",
+    sessionToken: "places-session",
+    stopPlan: { category: "fuel", dwellS: 300, notes: "Pump 2" },
+  };
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "rider-1" },
+    request,
+  );
+  assertEquals((result.proposal as RouteProposalRecord).place, {
+    placeId: "fuel-stop",
+    name: "Fake place",
+    lat: 0,
+    lng: 0,
+    category: "fuel",
+    dwellS: 300,
+    notes: "Pump 2",
+  });
+  const retry = await handleRideApiAction(deps, { userId: "rider-1" }, request);
+  assertEquals(
+    (retry.proposal as RouteProposalRecord).proposalId,
+    request.proposalId,
+  );
+  const changedPlan = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    ...request,
+    stopPlan: { category: "rest", dwellS: 0, notes: "" },
+  });
+  assertEquals(changedPlan.error, "operation_id_conflict");
+  for (
+    const [index, stopPlan] of [
+      { category: "sos", dwellS: 0, notes: "" },
+      { category: "fuel", dwellS: -1, notes: "" },
+      { category: "fuel", dwellS: 7201, notes: "" },
+      { category: "fuel", dwellS: 0, notes: "x".repeat(161) },
+      { category: "fuel", dwellS: 0, notes: "", latitude: 1 },
+    ].entries()
+  ) {
+    const invalid = await handleRideApiAction(deps, { userId: "rider-1" }, {
+      ...request,
+      proposalId: `80000000-0000-4000-8000-${
+        String(index + 77).padStart(12, "0")
+      }`,
+      stopPlan,
+    });
+    assertEquals(invalid.error, "invalid_proposal");
+  }
+});
+
+Deno.test("destination proposal cannot carry planned-stop metadata", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active", activeRouteVersion: 1 });
+  deps.seedMember(ride.id, "rider-1", "rider");
+  const result = await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "propose_route",
+    rideId: ride.id,
+    proposalId: "80000000-0000-4000-8000-000000000076",
+    expectedRouteVersion: 1,
+    kind: "destination",
+    placeId: "new-place",
+    sessionToken: "places-session",
+    stopPlan: { category: "fuel", dwellS: 300, notes: "Pump 2" },
+  });
+  assertEquals(result.error, "invalid_proposal");
+  assertEquals(deps.placeDetailsCalls.length, 0);
+});
+
+Deno.test("stop ETAs accumulate verified route legs and prior planned dwell", () => {
+  const candidate: RouteCandidate = {
+    routeToken: "verified",
+    encodedPolyline: "encoded",
+    distanceM: 10000,
+    durationS: 900,
+    legDurationsS: [120, 300, 480],
+  };
+  assertEquals(
+    deriveWaypointEtasS([
+      { placeId: "fuel", name: "Fuel", lat: 1, lng: 2, dwellS: 300 },
+      { placeId: "rest", name: "Rest", lat: 2, lng: 3, dwellS: 0 },
+    ], candidate),
+    [120, 720],
+  );
+  assertEquals(
+    deriveWaypointEtasS([
+      { placeId: "fuel", name: "Fuel", lat: 1, lng: 2, dwellS: 0 },
+      { placeId: "rest", name: "Rest", lat: 2, lng: 3, dwellS: 0 },
+    ], {
+      ...candidate,
+      legDurationsS: [120],
+    }),
+    [null, null],
+  );
+});
+
 Deno.test("only the leader may request route_options", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
@@ -1320,6 +2029,30 @@ Deno.test("active_route_options previews the current or replacement destination 
   assertEquals(deps.atomicSelectCalls, 0);
 });
 
+Deno.test("active_route_options preserves ordered waypoints during route preview", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active", activeRouteVersion: 3 });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  const waypoints = [
+    { placeId: "fuel-stop", name: "Fuel stop", lat: 12.5, lng: 77.5 },
+    { placeId: "rest-stop", name: "Rest stop", lat: 12.8, lng: 77.8 },
+  ];
+
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    {
+      ...activeRoutePreviewInput,
+      rideId: ride.id,
+      waypoints,
+    },
+  );
+
+  assertEquals(result.waypoints, waypoints);
+  assertEquals(deps.routeCandidateCalls.length, 1);
+  assertEquals(deps.routeCandidateCalls[0].waypoints, waypoints);
+});
+
 Deno.test("active_route_options rejects unauthorized, stale, invalid, and throttled requests before provider calls", async () => {
   const deps = new FakeRideApiDeps();
   const activeRide = deps.seedRide({ status: "active", activeRouteVersion: 3 });
@@ -1353,6 +2086,203 @@ Deno.test("active_route_options rejects unauthorized, stale, invalid, and thrott
   assertEquals((await preview("leader-1")).error, "rate_limited");
   assertEquals(deps.placeDetailsCalls.length, 0);
   assertEquals(deps.routeCandidateCalls.length, 0);
+});
+
+const activeRouteReplacementInput = {
+  action: "replace_active_route",
+  rideId: "active-replace-ride",
+  expectedRouteVersion: 3,
+  operationId: "123e4567-e89b-42d3-a456-426614174321",
+  originLat: 12,
+  originLng: 77,
+  candidate: {
+    routeToken: "token-1",
+    encodedPolyline: "poly-1",
+    distanceM: 1000,
+    durationS: 600,
+  },
+};
+
+async function activeRouteReplacementFixture() {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({
+    id: "active-replace-ride",
+    status: "active",
+    activeRouteVersion: 3,
+  });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  await deps.insertRideRoute({
+    rideId: ride.id,
+    version: 3,
+    routeToken: "old-token",
+    encodedPolyline: "old-polyline",
+    distanceM: 2000,
+    durationS: 700,
+    originPlaceId: null,
+    originName: "Original start",
+    originLat: 10,
+    originLng: 75,
+    destinationPlaceId: ride.destinationPlaceId,
+    destinationName: ride.destinationName,
+    destinationLat: ride.destinationLat,
+    destinationLng: ride.destinationLng,
+    travelMode: ride.travelMode,
+    createdBy: "leader-1",
+  });
+  return { deps, ride };
+}
+
+Deno.test("replace_active_route verifies the candidate and replays without provider calls", async () => {
+  const { deps, ride } = await activeRouteReplacementFixture();
+  const execute = (extra: Record<string, unknown> = {}) =>
+    handleRideApiAction(
+      deps,
+      { userId: "leader-1" },
+      { ...activeRouteReplacementInput, ...extra },
+    );
+
+  const first = await execute();
+  assertEquals(first.replayed, false);
+  assertEquals((first.activeRoute as RideRouteRecord).version, 4);
+  assertEquals(deps.atomicRouteReplacementCalls, 1);
+  assertEquals(deps.routeCandidateCalls.length, 1);
+  assertEquals(deps.rides.get(ride.id)?.activeRouteVersion, 4);
+  assertEquals(deps.rides.get(ride.id)?.destinationName, "Destination");
+
+  const replay = await execute();
+  assertEquals(replay.replayed, true);
+  assertEquals((replay.activeRoute as RideRouteRecord).version, 4);
+  assertEquals(deps.atomicRouteReplacementCalls, 1);
+  assertEquals(deps.routeCandidateCalls.length, 1);
+
+  const conflict = await execute({
+    candidate: {
+      routeToken: "token-2",
+      encodedPolyline: "poly-2",
+      distanceM: 1200,
+      durationS: 500,
+    },
+  });
+  assertEquals(conflict, { error: "operation_id_conflict" });
+  assertEquals(deps.routeCandidateCalls.length, 1);
+});
+
+Deno.test("replace_active_route refreshes stop ETAs from verified traffic legs", async () => {
+  const { deps } = await activeRouteReplacementFixture();
+  deps.routeLegDurationsS = [120, 300, 480];
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    {
+      ...activeRouteReplacementInput,
+      waypoints: [
+        { placeId: "fuel", name: "Fuel", lat: 1, lng: 2, dwellS: 300 },
+        { placeId: "rest", name: "Rest", lat: 2, lng: 3, dwellS: 0 },
+      ],
+    },
+  );
+  const route = result.activeRoute as RideRouteRecord;
+  assertEquals(route.waypoints?.map((stop) => stop.etaS), [120, 720]);
+});
+
+Deno.test("route replacement replay retains its original base after another route change", async () => {
+  const { deps, ride } = await activeRouteReplacementFixture();
+  const routes = deps.routesByRide.get(ride.id)!;
+  routes[0] = { ...routes[0], destinationPlaceId: null };
+  deps.rides.set(ride.id, {
+    ...deps.rides.get(ride.id)!,
+    destinationPlaceId: null,
+  });
+  const execute = () =>
+    handleRideApiAction(
+      deps,
+      { userId: "leader-1" },
+      activeRouteReplacementInput,
+    );
+
+  const first = await execute();
+  const current = deps.rides.get(ride.id)!;
+  const changedRoute = {
+    ...(first.activeRoute as RideRouteRecord),
+    version: 5,
+    destinationName: "Another destination",
+    destinationLat: 8,
+    destinationLng: 9,
+    waypoints: [{ placeId: "new-stop", name: "New stop", lat: 6, lng: 7 }],
+  };
+  deps.routesByRide.get(ride.id)!.push(changedRoute);
+  deps.rides.set(ride.id, {
+    ...current,
+    activeRouteVersion: 5,
+    destinationPlaceId: "another-place",
+    destinationName: changedRoute.destinationName,
+    destinationLat: changedRoute.destinationLat,
+    destinationLng: changedRoute.destinationLng,
+  });
+
+  const replay = await execute();
+  assertEquals(replay.replayed, true);
+  assertEquals((replay.activeRoute as RideRouteRecord).version, 4);
+  assertEquals(deps.atomicRouteReplacementCalls, 1);
+  assertEquals(deps.routeCandidateCalls.length, 1);
+});
+
+Deno.test("active route preview uses waypoints from its stated base version", async () => {
+  const { deps, ride } = await activeRouteReplacementFixture();
+  const routes = deps.routesByRide.get(ride.id)!;
+  const oldStops = [{ placeId: "old-stop", name: "Old stop", lat: 6, lng: 7 }];
+  const newStops = [{ placeId: "new-stop", name: "New stop", lat: 8, lng: 9 }];
+  routes[0] = { ...routes[0], waypoints: oldStops };
+  routes.push({ ...routes[0], version: 4, waypoints: newStops });
+  deps.getActiveRoute = (rideId: string, version?: number | null) => {
+    deps.rides.set(rideId, {
+      ...deps.rides.get(rideId)!,
+      activeRouteVersion: 4,
+    });
+    const selectedVersion = version === undefined ? 4 : version;
+    return Promise.resolve(
+      deps.routesByRide.get(rideId)?.find((route) =>
+        route.version === selectedVersion
+      ) ?? null,
+    );
+  };
+
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    ...activeRoutePreviewInput,
+    rideId: ride.id,
+  });
+
+  assertEquals(result.baseRouteVersion, 3);
+  assertEquals(result.waypoints, oldStops);
+  assertEquals(deps.routeCandidateCalls[0].waypoints, oldStops);
+});
+
+Deno.test("replace_active_route rejects stale, unauthorized, and forged requests before write", async () => {
+  const { deps, ride } = await activeRouteReplacementFixture();
+  deps.seedMember(ride.id, "rider-1", "rider");
+  const execute = (userId: string, extra: Record<string, unknown> = {}) =>
+    handleRideApiAction(
+      deps,
+      { userId },
+      { ...activeRouteReplacementInput, ...extra },
+    );
+
+  assertEquals(await execute("rider-1"), { error: "leader_only" });
+  assertEquals(
+    await execute("leader-1", { expectedRouteVersion: 2 }),
+    { error: "route_version_mismatch" },
+  );
+  assertEquals(
+    await execute("leader-1", {
+      candidate: {
+        ...activeRouteReplacementInput.candidate,
+        routeToken: "forged",
+      },
+    }),
+    { error: "route_candidate_required" },
+  );
+  assertEquals(deps.atomicRouteReplacementCalls, 0);
+  assertEquals(deps.rides.get(ride.id)?.activeRouteVersion, 3);
 });
 
 Deno.test("create rejects a missing or invalid operation id", async () => {
@@ -1664,6 +2594,25 @@ Deno.test("select_route inserts version 1 when none exists", async () => {
   assertEquals(deps.atomicSelectCalls, 1);
 });
 
+Deno.test("select_route stores ETAs derived from revalidated provider legs", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide();
+  deps.seedMember(ride.id, "leader-1", "leader");
+  deps.routeLegDurationsS = [120, 300, 480];
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "select_route",
+    rideId: ride.id,
+    candidate,
+    waypoints: [
+      { placeId: "fuel", name: "Fuel", lat: 1, lng: 2, dwellS: 300 },
+      { placeId: "rest", name: "Rest", lat: 2, lng: 3, dwellS: 0 },
+    ],
+  });
+  const route = result.activeRoute as RideRouteRecord;
+  assertEquals(route.waypoints?.map((stop) => stop.etaS), [120, 720]);
+  assertEquals(deps.routeCandidateCalls[0].waypoints[1].placeId, "rest");
+});
+
 Deno.test("a later select_route creates max(version)+1", async () => {
   const deps = new FakeRideApiDeps();
   const ride = deps.seedRide();
@@ -1677,7 +2626,12 @@ Deno.test("a later select_route creates max(version)+1", async () => {
   const second = await handleRideApiAction(deps, { userId: "leader-1" }, {
     action: "select_route",
     rideId: ride.id,
-    candidate: { ...candidate, routeToken: "token-2" },
+    candidate: {
+      routeToken: "token-2",
+      encodedPolyline: "poly-2",
+      distanceM: 1200,
+      durationS: 500,
+    },
   });
 
   assertEquals((second.activeRoute as RideRouteRecord).version, 2);
@@ -1717,6 +2671,78 @@ Deno.test("state returns activeRoute matching rides.active_route_version", async
     (state.activeRoute as RideRouteRecord).version,
     deps.rides.get(ride.id)!.activeRouteVersion,
   );
+});
+
+Deno.test("state keeps ride and route versions consistent during replacement", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide();
+  deps.seedMember(ride.id, "leader-1", "leader");
+  for (let index = 0; index < 2; index++) {
+    await handleRideApiAction(deps, { userId: "leader-1" }, {
+      action: "select_route",
+      rideId: ride.id,
+      candidate,
+    });
+  }
+  deps.rides.set(ride.id, {
+    ...deps.rides.get(ride.id)!,
+    activeRouteVersion: 1,
+  });
+  deps.getActiveRoute = (rideId: string, version?: number | null) => {
+    const currentRide = deps.rides.get(rideId)!;
+    deps.rides.set(rideId, { ...currentRide, activeRouteVersion: 2 });
+    const selectedVersion = version === undefined ? 2 : version;
+    return Promise.resolve(
+      deps.routesByRide.get(rideId)?.find((route) =>
+        route.version === selectedVersion
+      ) ?? null,
+    );
+  };
+
+  const state = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "state",
+    rideId: ride.id,
+  });
+
+  assertEquals((state.ride as RideRecord).activeRouteVersion, 1);
+  assertEquals((state.activeRoute as RideRouteRecord).version, 1);
+  assertEquals(deps.rides.get(ride.id)!.activeRouteVersion, 2);
+});
+
+Deno.test("state does not attach a newly selected route to an older unselected ride", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide();
+  deps.seedMember(ride.id, "leader-1", "leader");
+  await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "select_route",
+    rideId: ride.id,
+    candidate,
+  });
+  deps.rides.set(ride.id, {
+    ...deps.rides.get(ride.id)!,
+    activeRouteVersion: null,
+  });
+  deps.getActiveRoute = (rideId: string, version?: number | null) => {
+    deps.rides.set(rideId, {
+      ...deps.rides.get(rideId)!,
+      activeRouteVersion: 1,
+    });
+    const selectedVersion = version === undefined ? 1 : version;
+    return Promise.resolve(
+      deps.routesByRide.get(rideId)?.find((route) =>
+        route.version === selectedVersion
+      ) ?? null,
+    );
+  };
+
+  const state = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "state",
+    rideId: ride.id,
+  });
+
+  assertEquals((state.ride as RideRecord).activeRouteVersion, null);
+  assertEquals(state.activeRoute, null);
+  assertEquals(deps.rides.get(ride.id)!.activeRouteVersion, 1);
 });
 
 Deno.test("start requires a selected route", async () => {
@@ -2802,6 +3828,52 @@ Deno.test("computeEffectivePlan: invalid expiry timestamp fails closed to free",
   assertEquals(effective, "free");
 });
 
+Deno.test("route previews preserve typed stop plans and reject non-stop kinds before provider calls", async () => {
+  const deps = new FakeRideApiDeps();
+  const stop = {
+    placeId: "fuel",
+    name: "Fuel stop",
+    lat: 1.5,
+    lng: 2.5,
+    stopType: "planned_stop",
+    category: "fuel",
+    dwellS: 300,
+    notes: "Meet at the entrance",
+  };
+  const body = {
+    action: "route_preview",
+    originPlaceId: "origin",
+    originName: "Origin",
+    originLat: 1,
+    originLng: 2,
+    destinationPlaceId: "destination",
+    destinationName: "Destination",
+    destinationLat: 3,
+    destinationLng: 4,
+    travelMode: "DRIVE",
+    waypoints: [stop],
+  };
+  const preview = await handleRideApiAction(deps, { userId: "leader-1" }, body);
+  assertEquals(preview.waypoints, [stop]);
+  assertEquals(deps.routeCandidateCalls[0].waypoints, [stop]);
+  for (
+    const changed of [
+      { stopType: "regroup_point" },
+      { stopType: "sos" },
+      { dwellS: -1 },
+      { dwellS: 7201 },
+      { notes: "x".repeat(161) },
+    ]
+  ) {
+    const invalid = await handleRideApiAction(deps, { userId: "leader-1" }, {
+      ...body,
+      waypoints: [{ ...stop, ...changed }],
+    });
+    assertEquals(invalid.error, "invalid_waypoints");
+  }
+  assertEquals(deps.routeCandidateCalls.length, 1);
+});
+
 Deno.test("route preview validates a Create route without creating a ride", async () => {
   const deps = new FakeRideApiDeps();
   const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
@@ -2819,6 +3891,180 @@ Deno.test("route preview validates a Create route without creating a ride", asyn
   assertEquals((result.candidates as unknown[]).length, 2);
   assertEquals(deps.createRideCalls, 0);
   assertEquals(deps.rides.size, 0);
+});
+
+Deno.test("route preview rejects oversized waypoint IDs before provider calls", async () => {
+  const deps = new FakeRideApiDeps();
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "route_preview",
+    originName: "Origin",
+    originLat: 12.9,
+    originLng: 77.6,
+    destinationName: "Destination",
+    destinationLat: 13,
+    destinationLng: 77.7,
+    travelMode: "TWO_WHEELER",
+    waypoints: [{ placeId: "x".repeat(257), name: "Stop", lat: 13, lng: 77 }],
+  });
+
+  assertEquals(result, { error: "invalid_waypoints" });
+  assertEquals(deps.routeCandidateCalls.length, 0);
+});
+
+Deno.test("route preview accepts a 256-character waypoint ID", async () => {
+  const deps = new FakeRideApiDeps();
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "route_preview",
+    originName: "Origin",
+    originLat: 12.9,
+    originLng: 77.6,
+    destinationName: "Destination",
+    destinationLat: 13,
+    destinationLng: 77.7,
+    travelMode: "TWO_WHEELER",
+    waypoints: [{ placeId: "x".repeat(256), name: "Stop", lat: 13, lng: 77 }],
+  });
+
+  assertEquals((result.candidates as unknown[]).length, 2);
+  assertEquals(deps.routeCandidateCalls.length, 1);
+});
+
+Deno.test("route progress records rider arrival and requires leader resume or skip", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active", activeRouteVersion: 1 });
+  const leader = deps.seedMember(ride.id, "leader-1", "leader");
+  const rider = deps.seedMember(ride.id, "rider-1", "rider");
+  await deps.insertRideRoute({
+    rideId: ride.id,
+    version: 1,
+    routeToken: candidate.routeToken,
+    encodedPolyline: candidate.encodedPolyline,
+    distanceM: candidate.distanceM,
+    durationS: candidate.durationS,
+    originPlaceId: null,
+    originName: "Origin",
+    originLat: 1,
+    originLng: 2,
+    destinationPlaceId: "destination",
+    destinationName: "Destination",
+    destinationLat: 3,
+    destinationLng: 4,
+    travelMode: "DRIVE",
+    createdBy: "leader-1",
+    waypoints: [
+      { placeId: "fuel", name: "Fuel", lat: 2, lng: 3 },
+      { placeId: "rest", name: "Rest", lat: 2.5, lng: 3.5 },
+    ],
+  });
+  const send = (
+    userId: string,
+    progressAction: string,
+    stopIndex: number,
+    operationId: string,
+  ) =>
+    handleRideApiAction(deps, { userId }, {
+      action: "route_progress",
+      rideId: ride.id,
+      routeVersion: 1,
+      stopIndex,
+      progressAction,
+      operationId,
+    });
+
+  const arrived = await send(
+    "rider-1",
+    "arrive",
+    0,
+    "123e4567-e89b-42d3-a456-426614174341",
+  );
+  assertEquals(arrived.progress, {
+    routeVersion: 1,
+    nextStopIndex: 0,
+    status: "waiting",
+    arrivedMemberIds: [rider.id],
+  });
+  assertEquals(
+    await send(
+      "rider-1",
+      "arrive",
+      0,
+      "123e4567-e89b-42d3-a456-426614174341",
+    ),
+    arrived,
+  );
+
+  assertEquals(
+    await send(
+      "rider-1",
+      "resume",
+      0,
+      "123e4567-e89b-42d3-a456-426614174342",
+    ),
+    { error: "leader_only" },
+  );
+  assertEquals(
+    await send(
+      "leader-1",
+      "resume",
+      0,
+      "123e4567-e89b-42d3-a456-426614174345",
+    ),
+    { error: "group_not_ready" },
+  );
+  await send(
+    "leader-1",
+    "arrive",
+    0,
+    "123e4567-e89b-42d3-a456-426614174346",
+  );
+  assertEquals(
+    (await send(
+      "leader-1",
+      "resume",
+      0,
+      "123e4567-e89b-42d3-a456-426614174343",
+    )).progress,
+    {
+      routeVersion: 1,
+      nextStopIndex: 1,
+      status: "en_route",
+      arrivedMemberIds: [],
+    },
+  );
+  assertEquals(
+    (await send(
+      "leader-1",
+      "skip",
+      1,
+      "123e4567-e89b-42d3-a456-426614174344",
+    )).progress,
+    {
+      routeVersion: 1,
+      nextStopIndex: 2,
+      status: "en_route",
+      arrivedMemberIds: [],
+    },
+  );
+  assertEquals(leader.role, "leader");
+});
+
+Deno.test("route progress exposes raw SQL readiness errors to the client", async () => {
+  const deps = new FakeRideApiDeps();
+  const ride = deps.seedRide({ status: "active", activeRouteVersion: 1 });
+  deps.seedMember(ride.id, "leader-1", "leader");
+  deps.updateRouteProgress = () =>
+    Promise.reject({ message: "group_not_ready" });
+
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    action: "route_progress",
+    rideId: ride.id,
+    routeVersion: 1,
+    stopIndex: 0,
+    progressAction: "resume",
+    operationId: "123e4567-e89b-42d3-a456-426614174349",
+  });
+
+  assertEquals(result, { error: "group_not_ready" });
 });
 
 Deno.test("Create with selected route returns one waiting ride with that route", async () => {

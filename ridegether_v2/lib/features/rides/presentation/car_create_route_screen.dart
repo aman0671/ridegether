@@ -113,7 +113,10 @@ class _CarCreateRouteScreenState extends State<CarCreateRouteScreen> {
               '${(selected.distanceM / 1000).toStringAsFixed(1)} km',
         ),
       );
-      await widget.preparedOperationController.handoffToCar();
+      await widget.preparedOperationController.handoffToCar(
+        expectedDraftId: widget.draft.draftId,
+        expectedRevision: widget.draft.revision,
+      );
       if (mounted) setState(() => _ready = true);
     } on ApiFailure catch (failure) {
       if (mounted) setState(() => _error = failure.message);

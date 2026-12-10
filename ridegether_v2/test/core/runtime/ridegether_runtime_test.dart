@@ -171,7 +171,7 @@ void main() {
       fixture.apiClient.response = _activeState;
       final result = await host.execute(
         CarRuntimeCommand.fromChannel({
-          'protocolVersion': 2,
+          'protocolVersion': carRuntimeProtocolVersion,
           'operationId': '123e4567-e89b-42d3-a456-426614174099',
           'type': 'retryBootstrap',
           'payload': <String, Object?>{},
@@ -216,7 +216,7 @@ void main() {
 
       final result = await host.execute(
         CarRuntimeCommand.fromChannel({
-          'protocolVersion': 2,
+          'protocolVersion': carRuntimeProtocolVersion,
           'operationId': '123e4567-e89b-42d3-a456-426614174097',
           'type': 'retryBootstrap',
           'payload': <String, Object?>{},
@@ -366,6 +366,68 @@ void main() {
       expect(initializeCalls, 2);
     },
   );
+
+  testWidgets('phone resume retries foreground-required alert startup', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    var initializeCalls = 0;
+    final fixture = _RuntimeFixture();
+    final host = RideGetherRuntimeBootstrap(
+      fixture.dependencies(
+        initialize: () async {
+          initializeCalls++;
+          if (initializeCalls == 1) {
+            throw PlatformException(code: 'ride_alert_foreground_required');
+          }
+          return fixture.components;
+        },
+      ),
+    );
+    addTearDown(host.dispose);
+
+    await tester.pumpWidget(
+      RideGetherBootstrapApp(
+        bootstrap: host,
+        readyBuilder: (_) =>
+            const MaterialApp(home: Scaffold(body: Text('RideGether ready'))),
+      ),
+    );
+    await tester.pump();
+    expect(
+      find.text('Open RideGether on your phone to resume ride alerts.'),
+      findsOneWidget,
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('RideGether ready'), findsOneWidget);
+    expect(initializeCalls, 2);
+  });
+
+  testWidgets('foreground timeout after resume retries once without looping', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    var initializeCalls = 0;
+    final fixture = _RuntimeFixture();
+    final host = RideGetherRuntimeBootstrap(
+      fixture.dependencies(
+        initialize: () async {
+          initializeCalls++;
+          throw PlatformException(code: 'ride_alert_foreground_required');
+        },
+      ),
+    );
+    addTearDown(host.dispose);
+
+    await tester.pumpWidget(RideGetherBootstrapApp(bootstrap: host));
+    await tester.pumpAndSettle();
+    expect(initializeCalls, 2);
+    expect(
+      find.text('Open RideGether on your phone to resume ride alerts.'),
+      findsOneWidget,
+    );
+  });
 
   testWidgets(
     'car-only runApp startup invokes no Activity UI permission disclosure or browser operation',

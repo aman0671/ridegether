@@ -1,6 +1,8 @@
 begin;
 
-select plan(14);
+select plan(19);
+
+select has_column('public', 'ride_routes', 'waypoints', 'route versions store ordered waypoints');
 
 select has_function(
   'public', 'ride_api_v2_replace_active_route',
@@ -45,6 +47,11 @@ begin
   );
 end
 $$;
+
+select is((
+  select waypoints from public.ride_routes
+  where ride_id = '63000000-0000-0000-0000-000000000003' and version = 1
+), '[]'::jsonb, 'legacy route versions default to no waypoints');
 
 update public.rides
 set status = 'active', started_at = now()
@@ -108,6 +115,36 @@ select results_eq(
     from public.rides where id = '63000000-0000-0000-0000-000000000003'$$,
   $$values (2, 'New destination'::text, 'new-place'::text, 'Original start'::text, 'active'::text)$$,
   'route pointer and destination change without changing original origin or ride status'
+);
+
+select results_eq(
+  $$select version from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003',
+    '63000000-0000-0000-0000-000000000001',
+    2,
+    '63000000-0000-0000-0000-000000000006',
+    repeat('d', 64),
+    '{"routeToken":"multi-token","encodedPolyline":"multi-polyline","distanceM":7000,"durationS":1000,"originLat":12.3,"originLng":77.3,"destinationPlaceId":"final-place","destinationName":"Final destination","destinationLat":15,"destinationLng":80,"waypoints":[{"placeId":"fuel-place","name":"Fuel stop","lat":13,"lng":78}]}'::jsonb
+  )$$,
+  array[3], 'a route replacement stores the next itinerary version'
+);
+
+select is((
+  select waypoints from public.ride_routes
+  where ride_id = '63000000-0000-0000-0000-000000000003' and version = 3
+), '[{"placeId":"fuel-place","name":"Fuel stop","lat":13,"lng":78}]'::jsonb,
+  'waypoint order and coordinates are stored on the immutable route version');
+
+select throws_ok(
+  $$select * from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003',
+    '63000000-0000-0000-0000-000000000001',
+    3,
+    '63000000-0000-0000-0000-000000000007',
+    repeat('e', 64),
+    '{"routeToken":"bad-token","encodedPolyline":"bad-polyline","distanceM":7000,"durationS":1000,"originLat":12.3,"originLng":77.3,"destinationPlaceId":"final-place","destinationName":"Final destination","destinationLat":15,"destinationLng":80,"waypoints":[{"placeId":"bad-place","name":"Bad stop","lat":91,"lng":78}]}'::jsonb
+  )$$,
+  'P0001', 'invalid_waypoints', 'out-of-range waypoints are rejected'
 );
 
 select is((

@@ -8,8 +8,10 @@ import '../../../core/api/api_failure.dart';
 import '../../../core/theme/ride_gether_colors.dart';
 import '../../../core/widgets/brand_gradient_button.dart';
 import '../data/ride_api.dart';
+import '../domain/canonical_route.dart';
 import '../domain/route_candidate.dart';
 import 'route_candidate_picker.dart';
+import 'route_waypoint_picker_sheet.dart';
 
 /// The only file in Stage 1 that imports google_navigation_flutter directly,
 /// per the RideGether-owned-abstraction rule; this is a plain map preview
@@ -44,15 +46,24 @@ class RouteChoiceScreen extends StatefulWidget {
 class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
   late Future<List<RouteCandidate>> _candidatesFuture;
   late String _selectedTravelMode;
+  late List<RouteWaypoint> _waypoints;
+  int? _previewRouteVersion;
   bool _modeChangePending = false;
   int _selectedIndex = 0;
+  String? _waypointError;
 
   @override
   void initState() {
     super.initState();
-    _selectedTravelMode = widget.sessionController.state.ride!.travelMode;
-    final rideId = widget.sessionController.state.ride!.id;
-    _candidatesFuture = widget.rideApi.getRouteOptions(rideId);
+    final state = widget.sessionController.state;
+    _selectedTravelMode = state.ride!.travelMode;
+    _waypoints = List.of(state.activeRoute?.waypoints ?? const []);
+    _previewRouteVersion = state.activeRoute?.version;
+    _candidatesFuture = widget.rideApi.getRouteOptions(
+      state.ride!.id,
+      waypoints: _waypoints,
+      expectedRouteVersion: _previewRouteVersion,
+    );
   }
 
   Future<List<RouteCandidate>> _persistModeAndLoad(String travelMode) async {
@@ -69,7 +80,12 @@ class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
           state.errorMessage ?? 'Could not change the route mode.',
         );
       }
-      return await widget.rideApi.getRouteOptions(state.ride!.id);
+      _previewRouteVersion = state.activeRoute?.version;
+      return await widget.rideApi.getRouteOptions(
+        state.ride!.id,
+        waypoints: _waypoints,
+        expectedRouteVersion: _previewRouteVersion,
+      );
     } finally {
       if (mounted) setState(() => _modeChangePending = false);
     }
@@ -85,9 +101,70 @@ class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
     });
   }
 
+  Future<void> _addWaypoint() async {
+    if (_modeChangePending || _waypoints.length >= 8) return;
+    final waypoint = await showModalBottomSheet<RouteWaypoint>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => RouteWaypointPickerSheet(rideApi: widget.rideApi),
+    );
+    if (!mounted || waypoint == null) return;
+    if (_waypoints.any((existing) => existing.placeId == waypoint.placeId)) {
+      setState(() => _waypointError = 'That stop is already in the itinerary.');
+      return;
+    }
+    _updateWaypoints([..._waypoints, waypoint]);
+  }
+
+  void _updateWaypoints(List<RouteWaypoint> waypoints) {
+    if (_modeChangePending) return;
+    final rideId = widget.sessionController.state.ride?.id;
+    if (rideId == null) return;
+    setState(() {
+      _waypoints = waypoints;
+      _selectedIndex = 0;
+      _waypointError = null;
+      _candidatesFuture = widget.rideApi.getRouteOptions(
+        rideId,
+        waypoints: _waypoints,
+        expectedRouteVersion: _previewRouteVersion,
+      );
+    });
+  }
+
+  Future<void> _editWaypoint(int index) async {
+    final stop = _waypoints[index];
+    final edited = await showModalBottomSheet<RouteWaypoint>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => RouteWaypointPickerSheet(
+        rideApi: widget.rideApi,
+        initialWaypoint: stop,
+      ),
+    );
+    if (!mounted ||
+        edited == null ||
+        _waypoints.length <= index ||
+        _waypoints[index] != stop) {
+      return;
+    }
+    _updateWaypoints(List.of(_waypoints)..[index] = edited);
+  }
+
   Future<void> _confirm(RouteCandidate candidate) async {
-    await widget.sessionController.selectRoute(candidate);
+    await widget.sessionController.selectRoute(
+      candidate,
+      waypoints: _waypoints,
+      expectedRouteVersion: _previewRouteVersion,
+    );
     if (!mounted) return;
+    final error = widget.sessionController.state.errorMessage;
+    if (error != null) {
+      setState(() => _waypointError = error);
+      return;
+    }
     final ride = widget.sessionController.state.ride;
     if (ride != null &&
         widget.sessionController.state.status != RideSessionStatus.error) {
@@ -141,10 +218,94 @@ class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
               ),
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: Text('Stops (${_waypoints.length}/8)')),
+                    IconButton(
+                      key: const Key('addRouteWaypointButton'),
+                      tooltip: 'Add stop',
+                      onPressed: _modeChangePending || _waypoints.length >= 8
+                          ? null
+                          : _addWaypoint,
+                      icon: const Icon(Icons.add_location_alt_outlined),
+                    ),
+                  ],
+                ),
+                if (_waypoints.isNotEmpty)
+                  SizedBox(
+                    height: (_waypoints.length * 44).clamp(44, 132).toDouble(),
+                    child: ListView.builder(
+                      itemCount: _waypoints.length,
+                      itemExtent: 44,
+                      itemBuilder: (context, index) {
+                        final waypoint = _waypoints[index];
+                        return Row(
+                          key: ValueKey(waypoint.placeId),
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${index + 1}. ${waypoint.name}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Edit stop plan',
+                              onPressed: _modeChangePending
+                                  ? null
+                                  : () => _editWaypoint(index),
+                              icon: const Icon(Icons.edit_outlined),
+                            ),
+                            IconButton(
+                              tooltip: 'Move stop up',
+                              onPressed: _modeChangePending || index == 0
+                                  ? null
+                                  : () => _moveWaypoint(index, index - 1),
+                              icon: const Icon(Icons.arrow_upward_rounded),
+                            ),
+                            IconButton(
+                              tooltip: 'Move stop down',
+                              onPressed:
+                                  _modeChangePending ||
+                                      index == _waypoints.length - 1
+                                  ? null
+                                  : () => _moveWaypoint(index, index + 1),
+                              icon: const Icon(Icons.arrow_downward_rounded),
+                            ),
+                            IconButton(
+                              tooltip: 'Remove stop',
+                              onPressed: _modeChangePending
+                                  ? null
+                                  : () => _removeWaypoint(index),
+                              icon: const Icon(Icons.close_rounded),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                if (_waypointError != null)
+                  Text(
+                    _waypointError!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+              ],
+            ),
+          ),
           Expanded(
             child: FutureBuilder<List<RouteCandidate>>(
               future: _candidatesFuture,
               builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const Center(child: CircularProgressIndicator());
+                }
                 if (snapshot.hasError) {
                   final error = snapshot.error;
                   return Center(
@@ -160,6 +321,7 @@ class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
                           onPressed: () => setState(() {
                             _candidatesFuture = widget.rideApi.getRouteOptions(
                               widget.sessionController.state.ride!.id,
+                              waypoints: _waypoints,
                             );
                           }),
                           child: const Text('Retry'),
@@ -258,6 +420,18 @@ class _RouteChoiceScreenState extends State<RouteChoiceScreen> {
     if (index != _selectedIndex) {
       setState(() => _selectedIndex = index);
     }
+  }
+
+  void _moveWaypoint(int oldIndex, int newIndex) {
+    final next = List<RouteWaypoint>.of(_waypoints);
+    final waypoint = next.removeAt(oldIndex);
+    next.insert(newIndex, waypoint);
+    _updateWaypoints(next);
+  }
+
+  void _removeWaypoint(int index) {
+    final next = List<RouteWaypoint>.of(_waypoints)..removeAt(index);
+    _updateWaypoints(next);
   }
 }
 

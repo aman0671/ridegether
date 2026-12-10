@@ -1,19 +1,26 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import 'package:zxing2/qrcode.dart' as zxing;
 import 'package:ridegether_v2/app.dart';
 import 'package:ridegether_v2/core/navigation/app_router.dart';
 import 'package:ridegether_v2/core/widgets/brand_gradient_button.dart';
+import 'package:ridegether_v2/features/android_auto/application/car_phone_setup_gate.dart';
 import 'package:ridegether_v2/features/group_riding/data/rider_avatar_repository.dart';
 import 'package:ridegether_v2/features/group_riding/presentation/avatar_picker_field.dart';
 import 'package:ridegether_v2/features/navigation/application/current_location_provider.dart';
 import 'package:ridegether_v2/features/rides/application/ride_session_controller.dart';
 import 'package:ridegether_v2/features/rides/data/ride_api.dart';
+import 'package:ridegether_v2/features/rides/presentation/active_route_change_sheet.dart';
 import 'package:ridegether_v2/features/rides/presentation/create_ride_screen.dart';
 import 'package:ridegether_v2/features/rides/presentation/live_ride_session_screen.dart';
+import 'package:ridegether_v2/features/rides/presentation/route_waypoint_picker_sheet.dart';
 
 import 'ride_session_controller_test.dart' as f;
 
@@ -27,6 +34,14 @@ class FakeCurrentLocationProvider implements CurrentLocationProvider {
     calls++;
     return const DeviceLocation(latitude: 28.6139, longitude: 77.2090);
   }
+}
+
+class ReadyPhoneSetupGate implements CarPhoneSetupReadinessGate {
+  @override
+  Future<CarPhoneSetupReadiness> readinessFor(
+    CarPhoneSetupOperation operation, {
+    bool usesCurrentLocation = false,
+  }) async => const CarPhoneSetupReadiness.allowed();
 }
 
 class PendingCurrentLocationProvider implements CurrentLocationProvider {
@@ -62,6 +77,105 @@ class SearchFailureClient implements RideApiClient {
   };
 }
 
+class PendingWaypointRouteClient implements RideApiClient {
+  final pendingRoute = Completer<Map<String, dynamic>>();
+  var routeRequests = 0;
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
+    if (body['action'] == 'join') {
+      return {
+        'ride': f.rideJson,
+        'activeRoute': {
+          ...f.canonicalRouteJson,
+          'waypoints': [
+            {'placeId': 'fuel', 'name': 'Fuel', 'lat': 12.0, 'lng': 77.0},
+            {'placeId': 'rest', 'name': 'Rest', 'lat': 13.0, 'lng': 78.0},
+          ],
+        },
+        'members': [f.memberJson],
+        'myMemberId': 'member-1',
+      };
+    }
+    if (body['action'] == 'route_options') {
+      if (routeRequests++ > 0) return pendingRoute.future;
+      return {
+        'candidates': [
+          {
+            'routeToken': 'initial-token',
+            'encodedPolyline': '???_pR',
+            'distanceM': 1000,
+            'durationS': 600,
+          },
+        ],
+      };
+    }
+    throw StateError('Unexpected action: ${body['action']}');
+  }
+}
+
+class PendingRouteModeClient implements RideApiClient {
+  final modeChange = Completer<Map<String, dynamic>>();
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
+    switch (body['action']) {
+      case 'join':
+        return {
+          'ride': {...f.rideJson, 'travelMode': 'TWO_WHEELER'},
+          'activeRoute': {
+            ...f.canonicalRouteJson,
+            'waypoints': [
+              {'placeId': 'fuel', 'name': 'Fuel', 'lat': 12.0, 'lng': 77.0},
+            ],
+          },
+          'members': [f.memberJson],
+          'myMemberId': 'member-1',
+        };
+      case 'route_options':
+        return {'candidates': <Map<String, dynamic>>[]};
+      case 'set_travel_mode':
+        return modeChange.future;
+    }
+    throw StateError('Unexpected action: ${body['action']}');
+  }
+}
+
+class PendingActiveRouteClient implements RideApiClient {
+  final calls = <Map<String, dynamic>>[];
+  final routePreview = Completer<Map<String, dynamic>>();
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
+    calls.add(body);
+    switch (body['action']) {
+      case 'join':
+        return {
+          'ride': {...f.rideJson, 'status': 'active'},
+          'activeRoute': f.canonicalRouteJson,
+          'members': [f.memberJson],
+          'myMemberId': 'member-1',
+        };
+      case 'active_route_options':
+        return routePreview.future;
+      case 'place_search':
+        return {'suggestions': <Map<String, dynamic>>[]};
+    }
+    throw StateError('Unexpected action: ${body['action']}');
+  }
+}
+
+class PendingPlaceSearchClient implements RideApiClient {
+  final calls = <Map<String, dynamic>>[];
+  final search = Completer<Map<String, dynamic>>();
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) {
+    calls.add(body);
+    return search.future;
+  }
+}
+
 class ChangingStateClient implements RideApiClient {
   bool started = false;
   @override
@@ -79,12 +193,14 @@ class WaitingRoomClient implements RideApiClient {
     required this.myMemberId,
     required this.members,
     this.activeRoute = f.canonicalRouteJson,
+    this.leaveFailure = false,
   });
 
   final String status;
   final String myMemberId;
   final List<Map<String, dynamic>> members;
   final Map<String, dynamic>? activeRoute;
+  final bool leaveFailure;
   final calls = <Map<String, dynamic>>[];
 
   @override
@@ -101,6 +217,8 @@ class WaitingRoomClient implements RideApiClient {
         };
       case 'route_options':
         return {'candidates': <Map<String, dynamic>>[]};
+      case 'leave':
+        return leaveFailure ? {'error': 'server_error'} : {'left': true};
     }
     throw StateError('Unexpected action: ${body['action']}');
   }
@@ -667,6 +785,311 @@ void main() {
     expect(find.text('8 min  •  1.2 km'), findsOneWidget);
   });
 
+  testWidgets('route retry retains the ordered stops', (tester) async {
+    final waypoints = [
+      {'placeId': 'fuel', 'name': 'Fuel', 'lat': 12.0, 'lng': 77.0},
+      {'placeId': 'rest', 'name': 'Rest', 'lat': 13.0, 'lng': 78.0},
+    ];
+    final client = f.FakeRideApiClient([
+      {
+        'ride': f.rideJson,
+        'activeRoute': {...f.canonicalRouteJson, 'waypoints': waypoints},
+        'members': [f.memberJson],
+        'myMemberId': 'member-1',
+      },
+      {'error': 'server_error'},
+      {'candidates': <Map<String, dynamic>>[]},
+    ]);
+    final api = RideApi(client);
+    final controller = RideSessionController(api);
+    await controller.join('ABCD-1234', 'Leader');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RouteChoiceScreen(
+          rideApi: api,
+          sessionController: controller,
+          routeMapBuilder: (_, _, _) => const SizedBox(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+
+    expect(client.bodies[1]['waypoints'], waypoints);
+    expect(client.bodies[2]['waypoints'], waypoints);
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
+  testWidgets('stop editing waits for travel mode persistence', (tester) async {
+    final client = PendingRouteModeClient();
+    final api = RideApi(client);
+    final controller = RideSessionController(api);
+    await controller.join('ABCD-1234', 'Leader');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RouteChoiceScreen(rideApi: api, sessionController: controller),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('routeModeCar')));
+    await tester.pump();
+
+    final add = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == 'Add stop',
+    );
+    final remove = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == 'Remove stop',
+    );
+    expect(tester.widget<IconButton>(add).onPressed, isNull);
+    expect(tester.widget<IconButton>(remove).onPressed, isNull);
+
+    client.modeChange.complete({
+      'ride': {...f.rideJson, 'travelMode': 'DRIVE'},
+    });
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
+  testWidgets('route cannot be confirmed while changed stops are loading', (
+    tester,
+  ) async {
+    final client = PendingWaypointRouteClient();
+    final api = RideApi(client);
+    final controller = RideSessionController(api);
+    await controller.join('ABCD-1234', 'Leader');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RouteChoiceScreen(
+          rideApi: api,
+          sessionController: controller,
+          routeMapBuilder: (_, _, _) => const SizedBox(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Use this route'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Move stop down').first);
+    await tester.pump();
+    expect(find.text('Use this route'), findsNothing);
+
+    client.pendingRoute.complete({'candidates': <Map<String, dynamic>>[]});
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
+  testWidgets('phone route editor previews only uncompleted ordered stops', (
+    tester,
+  ) async {
+    final stops = [
+      {
+        'placeId': 'completed',
+        'name': 'Completed stop',
+        'lat': 1.5,
+        'lng': 2.5,
+      },
+      {
+        'placeId': 'remaining',
+        'name': 'Remaining stop',
+        'lat': 2.0,
+        'lng': 3.0,
+      },
+    ];
+    final client = f.FakeRideApiClient([
+      {
+        'ride': {...f.rideJson, 'status': 'active'},
+        'activeRoute': {...f.canonicalRouteJson, 'waypoints': stops},
+        'members': [f.memberJson],
+        'myMemberId': 'member-1',
+        'routeProgress': {
+          'routeVersion': 1,
+          'nextStopIndex': 1,
+          'status': 'en_route',
+          'arrivedMemberIds': <String>[],
+        },
+      },
+      {
+        'baseRouteVersion': 1,
+        'origin': {'placeId': '', 'name': 'Current', 'lat': 1.0, 'lng': 2.0},
+        'destination': {
+          'placeId': 'dest',
+          'name': 'Destination',
+          'lat': 3.0,
+          'lng': 4.0,
+        },
+        'waypoints': [stops.last],
+        'candidates': <Map<String, dynamic>>[],
+      },
+    ]);
+    final api = RideApi(client);
+    final controller = RideSessionController(api);
+    await controller.join('ABCD-1234', 'Leader');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ActiveRouteChangeSheet(
+            rideApi: api,
+            sessionController: controller,
+            phoneSetupGate: ReadyPhoneSetupGate(),
+            currentLocationProvider: FakeCurrentLocationProvider(),
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('Completed stop'), findsNothing);
+    await tester.tap(find.text('Find alternatives to current destination'));
+    await tester.pumpAndSettle();
+    expect(client.bodies.last['waypoints'], [stops.last]);
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
+  testWidgets('editing stops retains the selected new destination', (
+    tester,
+  ) async {
+    final waypoint = {
+      'placeId': 'fuel',
+      'name': 'Fuel',
+      'lat': 12.0,
+      'lng': 77.0,
+    };
+    Map<String, dynamic> preview(List<Map<String, Object>> waypoints) => {
+      'baseRouteVersion': 1,
+      'origin': {'placeId': '', 'name': 'Current', 'lat': 1.0, 'lng': 2.0},
+      'destination': {
+        'placeId': 'new-place',
+        'name': 'New destination',
+        'lat': 3.0,
+        'lng': 4.0,
+      },
+      'waypoints': waypoints,
+      'candidates': <Map<String, dynamic>>[],
+    };
+    final client = f.FakeRideApiClient([
+      {
+        'ride': {...f.rideJson, 'status': 'active'},
+        'activeRoute': {
+          ...f.canonicalRouteJson,
+          'waypoints': [waypoint],
+        },
+        'members': [f.memberJson],
+        'myMemberId': 'member-1',
+      },
+      {
+        'suggestions': [
+          {'placeId': 'new-place', 'description': 'New destination'},
+        ],
+      },
+      preview([waypoint]),
+      preview([]),
+      preview([]),
+    ]);
+    final api = RideApi(client);
+    final controller = RideSessionController(api);
+    await controller.join('ABCD-1234', 'Leader');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ActiveRouteChangeSheet(
+            rideApi: api,
+            sessionController: controller,
+            phoneSetupGate: ReadyPhoneSetupGate(),
+            currentLocationProvider: FakeCurrentLocationProvider(),
+          ),
+        ),
+      ),
+    );
+    await tester.enterText(find.byType(TextField), 'New destination');
+    await tester.tap(find.byTooltip('Search destinations'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'New destination'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Remove stop'));
+    await tester.pumpAndSettle();
+
+    expect(client.bodies[2]['destinationPlaceId'], 'new-place');
+    expect(client.bodies[3]['destinationPlaceId'], 'new-place');
+    expect(client.bodies[3]['destinationSessionToken'], isA<String>());
+    expect(client.bodies[3]['waypoints'], isEmpty);
+    await tester.tap(find.text('Find alternatives to current destination'));
+    await tester.pumpAndSettle();
+    expect(client.bodies[4].containsKey('destinationPlaceId'), isFalse);
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
+  testWidgets('active-route search cannot overlap a pending preview', (
+    tester,
+  ) async {
+    final client = PendingActiveRouteClient();
+    final api = RideApi(client);
+    final controller = RideSessionController(api);
+    await controller.join('ABCD-1234', 'Leader');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ActiveRouteChangeSheet(
+            rideApi: api,
+            sessionController: controller,
+            phoneSetupGate: ReadyPhoneSetupGate(),
+            currentLocationProvider: FakeCurrentLocationProvider(),
+          ),
+        ),
+      ),
+    );
+    await tester.enterText(find.byType(TextField), 'New destination');
+    await tester.tap(find.text('Find alternatives to current destination'));
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+
+    expect(client.calls.map((body) => body['action']), [
+      'join',
+      'active_route_options',
+    ]);
+    client.routePreview.complete({
+      'baseRouteVersion': 1,
+      'origin': {'placeId': '', 'name': 'Current', 'lat': 1.0, 'lng': 2.0},
+      'destination': {
+        'placeId': '',
+        'name': 'Destination',
+        'lat': 3.0,
+        'lng': 4.0,
+      },
+      'candidates': <Map<String, dynamic>>[],
+    });
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
+  testWidgets('stop picker does not start overlapping searches', (
+    tester,
+  ) async {
+    final client = PendingPlaceSearchClient();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RouteWaypointPickerSheet(rideApi: RideApi(client)),
+        ),
+      ),
+    );
+    await tester.enterText(find.byType(TextField), 'Fuel');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    tester.widget<TextField>(find.byType(TextField)).onSubmitted!('Fuel');
+    await tester.pump();
+
+    expect(client.calls, hasLength(1));
+    client.search.complete({'suggestions': <Map<String, dynamic>>[]});
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('waiting leader sees every rider and Waiting Room actions', (
     tester,
   ) async {
@@ -689,6 +1112,7 @@ void main() {
     }
     expect(find.byKey(const Key('chooseAnotherRouteButton')), findsOneWidget);
     expect(find.byKey(const Key('copyJoinCodeButton')), findsOneWidget);
+    expect(find.byKey(const Key('leaveWaitingRideButton')), findsNothing);
 
     await disposeWaitingRoom(tester, appRouter);
   });
@@ -706,6 +1130,119 @@ void main() {
     expect(find.byKey(const Key('chooseAnotherRouteButton')), findsNothing);
     expect(find.byKey(const Key('copyJoinCodeButton')), findsOneWidget);
 
+    await disposeWaitingRoom(tester, appRouter);
+  });
+
+  testWidgets('waiting room share QR has a white quiet zone', (tester) async {
+    const linksChannel = MethodChannel('com.llfbandit.app_links/events');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      linksChannel,
+      (_) async => null,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        linksChannel,
+        null,
+      ),
+    );
+    final client = WaitingRoomClient(
+      status: 'waiting',
+      myMemberId: 'member-2',
+      members: [f.memberJson, waitingMemberJson],
+    );
+    final appRouter = AppRouter(RideApi(client));
+    await appRouter.sessionController.join('ABCD-1234', 'Rider');
+    appRouter.router.go('/ride/ride-1/waiting');
+    const boundaryKey = Key('qrScreenshotBoundary');
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: boundaryKey,
+        child: RideGetherApp(router: appRouter.router),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('showRideQrButton')));
+    await tester.pumpAndSettle();
+    final qr = tester.widget<QrImageView>(find.byType(QrImageView));
+    expect(qr.backgroundColor, Colors.white);
+    expect(qr.padding, const EdgeInsets.all(32));
+    expect(qr.eyeStyle.color, Colors.black);
+    expect(qr.dataModuleStyle.color, Colors.black);
+    final decoded = await tester.runAsync(() async {
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(boundaryKey),
+      );
+      final image = await boundary.toImage(pixelRatio: 2);
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      final pixels = bytes!.buffer.asInt32List(
+        bytes.offsetInBytes,
+        bytes.lengthInBytes ~/ 4,
+      );
+      final source = zxing.RGBLuminanceSource(image.width, image.height, pixels);
+      final bitmap = zxing.BinaryBitmap(zxing.HybridBinarizer(source));
+      final result = zxing.QRCodeReader().decode(bitmap).text;
+      image.dispose();
+      return result;
+    });
+    expect(decoded, 'https://ridegether.netlify.app/?ride=ABCD-1234');
+    await disposeWaitingRoom(tester, appRouter);
+  });
+
+  testWidgets('waiting rider can cancel or confirm leaving the ride', (
+    tester,
+  ) async {
+    final client = WaitingRoomClient(
+      status: 'waiting',
+      myMemberId: 'member-2',
+      members: [f.memberJson, waitingMemberJson],
+    );
+    final appRouter = await openWaitingRoom(tester, client);
+    final leave = find.byKey(const Key('leaveWaitingRideButton'));
+    await tester.ensureVisible(leave);
+    await tester.tap(leave);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(client.calls.where((call) => call['action'] == 'leave'), isEmpty);
+
+    await tester.tap(leave);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Leave ride').last);
+    await tester.pumpAndSettle();
+    expect(
+      client.calls.where((call) => call['action'] == 'leave'),
+      hasLength(1),
+    );
+    expect(appRouter.router.routeInformationProvider.value.uri.path, '/');
+    await disposeWaitingRoom(tester, appRouter);
+  });
+
+  testWidgets('failed waiting-room leave keeps the rider in the ride', (
+    tester,
+  ) async {
+    final client = WaitingRoomClient(
+      status: 'waiting',
+      myMemberId: 'member-2',
+      members: [f.memberJson, waitingMemberJson],
+      leaveFailure: true,
+    );
+    final appRouter = await openWaitingRoom(tester, client);
+    final leave = find.byKey(const Key('leaveWaitingRideButton'));
+    await tester.ensureVisible(leave);
+    await tester.tap(leave);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Leave ride').last);
+    await tester.pumpAndSettle();
+    expect(
+      client.calls.where((call) => call['action'] == 'leave'),
+      hasLength(1),
+    );
+    expect(
+      appRouter.router.routeInformationProvider.value.uri.path,
+      '/ride/ride-1/waiting',
+    );
+    expect(appRouter.sessionController.state.errorMessage, isNotNull);
+    expect(leave, findsOneWidget);
     await disposeWaitingRoom(tester, appRouter);
   });
 
@@ -1299,6 +1836,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('Change route'), findsOneWidget);
 
     await tester.tap(find.text('End ride'));
     await tester.pumpAndSettle();
@@ -1328,6 +1866,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('Change route'), findsNothing);
 
     await tester.tap(find.text('Leave ride'));
     await tester.pumpAndSettle();

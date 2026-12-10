@@ -1,3 +1,5 @@
+import 'route_proposal.dart';
+
 class Ride {
   const Ride({
     required this.id,
@@ -10,6 +12,7 @@ class Ride {
     required this.travelMode,
     required this.behindThresholdM,
     required this.activeRouteVersion,
+    this.routeProposals = const [],
   });
 
   final String id;
@@ -22,6 +25,7 @@ class Ride {
   final String travelMode;
   final int behindThresholdM;
   final int? activeRouteVersion;
+  final List<RouteProposal> routeProposals;
 
   factory Ride.fromJson(Map<String, dynamic> json) => Ride(
     id: json['id'] as String,
@@ -34,6 +38,12 @@ class Ride {
     travelMode: json['travelMode'] as String,
     behindThresholdM: json['behindThresholdM'] as int,
     activeRouteVersion: json['activeRouteVersion'] as int?,
+    routeProposals: (json['routeProposals'] as List? ?? const [])
+        .map(
+          (value) =>
+              RouteProposal.fromJson(Map<String, dynamic>.from(value as Map)),
+        )
+        .toList(growable: false),
   );
 
   bool get isWaiting => status == 'waiting';

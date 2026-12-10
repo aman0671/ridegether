@@ -6,6 +6,7 @@ import 'package:ridegether_v2/features/navigation/application/navigation_service
 import 'package:ridegether_v2/features/navigation/application/navigation_session_controller.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_location.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_gps_health.dart';
+import 'package:ridegether_v2/features/navigation/domain/navigation_progress_sample.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_status.dart';
 import 'package:ridegether_v2/features/rides/domain/canonical_route.dart';
 
@@ -185,6 +186,49 @@ void main() {
       expect(service.calls, isEmpty);
     },
   );
+
+  test('active route replacement updates guidance without disposing the controller', () async {
+    final start = controller.start();
+    await settle();
+    service.locations.add(
+      NavigationLocation(
+        latitude: 0,
+        longitude: 0,
+        recordedAt: DateTime.utc(2026, 12, 2),
+      ),
+    );
+    await start;
+    final samples = <NavigationProgressSample>[];
+    final subscription = controller.progressSamples.listen(samples.add);
+    final replacement = CanonicalRoute(
+      version: 8,
+      routeToken: 'replacement-token',
+      encodedPolyline: route.encodedPolyline,
+      distanceM: 1200,
+      durationS: 150,
+      originLat: route.originLat,
+      originLng: route.originLng,
+      destinationLat: route.destinationLat,
+      destinationLng: route.destinationLng,
+      travelMode: route.travelMode,
+    );
+
+    await controller.replaceCanonicalRoute(replacement);
+    service.locations.add(
+      NavigationLocation(
+        latitude: 0,
+        longitude: 0.001,
+        recordedAt: DateTime.utc(2026, 12, 2, 0, 0, 1),
+      ),
+    );
+    await settle();
+
+    expect(service.calls, ['initialize', 'load:7', 'start', 'load:8', 'start']);
+    expect(controller.currentStatus, NavigationStatus.onRoute);
+    expect(samples.last.routeVersion, 8);
+    expect(service.calls.contains('dispose'), isFalse);
+    await subscription.cancel();
+  });
 
   test(
     'background permission denial after Continue stops navigation startup',
@@ -489,6 +533,11 @@ void main() {
     );
     final start = audioController.start();
     await settle();
+    expect(
+      audioService.calls,
+      containsAllInOrder(['initialize', 'audio:true']),
+    );
+    expect(audioService.calls, isNot(contains('start')));
     audioService.locations.add(
       const NavigationLocation(latitude: 0, longitude: 0.001),
     );
@@ -508,6 +557,35 @@ void main() {
       audioService.calls,
       containsAllInOrder(['rejoin:7', 'audio:false', 'start']),
     );
+    await audioController.dispose();
+  });
+
+  test('guidance audio and user changes cannot overwrite each other', () async {
+    final audioService = _AudioNavigationService();
+    final audioController = NavigationSessionController(
+      navigationService: audioService,
+      permissionService: LocationPermissionService(_GrantedPermissions()),
+      route: route,
+    );
+    final initialAudioGate = Completer<void>();
+    audioService.audioGates.add(initialAudioGate);
+    final start = audioController.start();
+    await settle();
+    expect(audioService.mutedValues, [true]);
+
+    final unmute = audioController.setAudioMuted(false);
+    await settle();
+    expect(audioService.mutedValues, [true]);
+    initialAudioGate.complete();
+    await unmute;
+    await settle();
+    audioService.locations.add(
+      const NavigationLocation(latitude: 0, longitude: 0.001),
+    );
+    await start;
+
+    expect(audioService.mutedValues.last, isFalse);
+    expect(audioController.desiredAudioMuted, isFalse);
     await audioController.dispose();
   });
 

@@ -217,6 +217,7 @@ class _NavService
   final statuses = StreamController<NavigationStatus>.broadcast();
   final gps = StreamController<NavigationGpsHealth>.broadcast();
   final mutedValues = <bool>[];
+  bool failNextAudio = false;
   int stopGuidanceCalls = 0;
 
   @override
@@ -244,7 +245,14 @@ class _NavService
   }
 
   @override
-  Future<void> setAudioMuted(bool muted) async => mutedValues.add(muted);
+  Future<void> setAudioMuted(bool muted) async {
+    if (failNextAudio) {
+      failNextAudio = false;
+      throw StateError('audio failed');
+    }
+    mutedValues.add(muted);
+  }
+
   @override
   Future<void> dispose() async {
     await locations.close();
@@ -441,7 +449,7 @@ void main() {
         channelFactory: ({required rideId, required memberId}) =>
             runtimeChannel,
       );
-      await runtime.start();
+      await tester.runAsync(runtime.start);
       addTearDown(() async {
         await tester.runAsync(
           () => runtime.dispose().timeout(const Duration(seconds: 5)),
@@ -471,7 +479,8 @@ void main() {
       await tester.runAsync(() async {
         for (
           var attempt = 0;
-          attempt < 100 && find.byType(LiveNavigationScreen).evaluate().isNotEmpty;
+          attempt < 100 &&
+              find.byType(LiveNavigationScreen).evaluate().isNotEmpty;
           attempt++
         ) {
           await Future<void>.delayed(const Duration(milliseconds: 2));
@@ -841,7 +850,10 @@ void main() {
     final before = List<String>.from(platform.commands);
 
     await tester.tap(find.byKey(const Key('navigationAudioButton')));
-    await _pumpUntil(tester, () => navigation.mutedValues.isNotEmpty);
+    await _pumpUntil(
+      tester,
+      () => navigation.mutedValues.isNotEmpty && !navigation.mutedValues.last,
+    );
 
     expect(navigation.mutedValues.last, isFalse);
     expect(platform.commands, before);
@@ -876,6 +888,21 @@ void main() {
             navigation.mutedValues.last == false,
       );
       expect(find.byIcon(Icons.volume_up), findsOneWidget);
+
+      navigation.failNextAudio = true;
+      platform.actionController.add(const SetNavigationAudioMuted(true));
+      await _pumpUntil(
+        tester,
+        () => find
+            .text('Could not update navigation audio.')
+            .evaluate()
+            .isNotEmpty,
+      );
+      expect(find.byIcon(Icons.volume_up), findsOneWidget);
+
+      platform.actionController.add(const SetNavigationAudioMuted(true));
+      await _pumpUntil(tester, () => navigation.mutedValues.last == true);
+      expect(find.byIcon(Icons.volume_off), findsOneWidget);
 
       platform.actionController.add(const EndNavigation());
       await _pumpUntil(tester, () => navigation.stopGuidanceCalls == 1);

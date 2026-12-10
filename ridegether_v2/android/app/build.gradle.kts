@@ -15,6 +15,16 @@ val secretsProperties = Properties().apply {
     val source = if (secretsFile.exists()) secretsFile else defaultsFile
     source.inputStream().use { load(it) }
 }
+val mapsKeyFromProperties = secretsProperties.getProperty("MAPS_API_KEY")
+val mapsKeyFromEnvironment = System.getenv("MAPS_API_KEY")
+val mapsApiKey = listOf(mapsKeyFromProperties, mapsKeyFromEnvironment)
+    .firstOrNull { key ->
+        !key.isNullOrBlank() &&
+            !key.contains("YOUR_", ignoreCase = true) &&
+            !key.contains("PLACEHOLDER", ignoreCase = true) &&
+            !key.contains("CHANGE_ME", ignoreCase = true)
+    }
+    .orEmpty()
 
 // Release/upload signing credentials live in the git-ignored android/key.properties (see
 // key.properties.example). Left empty when absent so debug/profile builds are unaffected;
@@ -52,7 +62,7 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        manifestPlaceholders["MAPS_API_KEY"] = secretsProperties.getProperty("MAPS_API_KEY", "")
+        manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
         manifestPlaceholders["PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER"] =
             secretsProperties.getProperty("PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER", "0")
     }
@@ -97,6 +107,10 @@ dependencies {
     implementation("com.google.android.libraries.navigation:navigation:7.9.0")
     implementation("com.google.android.play:integrity:1.6.0")
     testImplementation("junit:junit:4.13.2")
+    constraints {
+        implementation("com.google.guava:guava:33.7.2-android")
+        implementation("com.google.protobuf:protobuf-javalite:3.25.8")
+    }
 }
 
 

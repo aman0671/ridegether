@@ -149,6 +149,7 @@ class AppRouter {
             avatarRepository: avatarRepository,
             rideApi: rideApi,
             preparedOperationController: preparedOperationController,
+            initialCode: state.uri.queryParameters['code'],
           );
         },
       ),

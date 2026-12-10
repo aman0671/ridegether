@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ridegether_v2/core/widgets/brand_gradient_button.dart';
 import 'package:ridegether_v2/features/android_auto/application/car_prepared_operation_controller.dart';
 import 'package:ridegether_v2/features/android_auto/data/car_prepared_operation_store.dart';
 import 'package:ridegether_v2/features/android_auto/domain/car_prepared_operation.dart';
@@ -39,6 +42,116 @@ Map<String, dynamic> rideJson(String status) => {
 };
 
 void main() {
+  testWidgets('a stale linked-ride preview cannot enable Join', (tester) async {
+    final client = _DeferredPreviewClient();
+    final api = RideApi(client);
+    final controller = RideSessionController(api);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: JoinRideScreen(
+          sessionController: controller,
+          rideApi: api,
+          initialCode: 'ABCD1234',
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.enterText(find.byKey(const Key('joinCodeField')), 'WXYZ5678');
+    client.preview.complete({'ride': rideJson('waiting')});
+    await tester.pumpAndSettle();
+
+    expect(find.text('Origin to Destination - Waiting to start'), findsNothing);
+    expect(
+      tester
+          .widget<BrandGradientButton>(
+            find.widgetWithText(BrandGradientButton, 'Join'),
+          )
+          .onPressed,
+      isNull,
+    );
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
+  testWidgets('editing rider name preserves a valid linked-ride preview', (
+    tester,
+  ) async {
+    final api = RideApi(FakeRideApiClient({'ride': rideJson('waiting')}));
+    final controller = RideSessionController(api);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: JoinRideScreen(
+          sessionController: controller,
+          rideApi: api,
+          initialCode: 'ABCD1234',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Origin to Destination - Waiting to start'),
+      findsOneWidget,
+    );
+
+    await tester.enterText(
+      find.byKey(const Key('joinDisplayNameField')),
+      'Rider',
+    );
+    await tester.pump();
+    expect(
+      find.text('Origin to Destination - Waiting to start'),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
+  testWidgets('editing code during car preparation invalidates the result', (
+    tester,
+  ) async {
+    final client = _DeferredPreviewClient();
+    final api = RideApi(client);
+    final session = RideSessionController(api);
+    final prepared = CarPreparedOperationController(
+      rideApi: api,
+      sessionController: session,
+      store: MemoryCarPreparedOperationStore(),
+      currentUserId: () => 'user-1',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: JoinRideScreen(
+          sessionController: session,
+          rideApi: api,
+          preparedOperationController: prepared,
+        ),
+      ),
+    );
+    await tester.enterText(find.byKey(const Key('joinCodeField')), 'ABCD1234');
+    await tester.enterText(
+      find.byKey(const Key('joinDisplayNameField')),
+      'Rider',
+    );
+    await tester.pump();
+    final prepare = find.byKey(const Key('prepareJoinForAndroidAutoButton'));
+    await tester.ensureVisible(prepare);
+    await tester.tap(prepare);
+    await tester.pump();
+    expect(client.bodies.map((body) => body['action']), ['preview']);
+    await tester.enterText(find.byKey(const Key('joinCodeField')), 'WXYZ5678');
+    client.preview.complete({'ride': rideJson('waiting')});
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Continue on Android Auto', skipOffstage: false),
+      findsNothing,
+    );
+    expect(prepared.record?.handoff, isNull);
+    await tester.pumpWidget(const SizedBox());
+    prepared.dispose();
+    session.dispose();
+  });
+
   testWidgets(
     'Android Auto Join preparation previews then requires explicit handoff',
     (tester) async {
@@ -144,6 +257,17 @@ void main() {
     expect(controller.state.status, RideSessionStatus.error);
     expect(controller.state.errorMessage, isNot(contains('ride_not_found')));
   });
+}
+
+final class _DeferredPreviewClient implements RideApiClient {
+  final preview = Completer<Map<String, dynamic>>();
+  final List<Map<String, dynamic>> bodies = [];
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) {
+    bodies.add(body);
+    return preview.future;
+  }
 }
 
 final class _RecordingRideApiClient implements RideApiClient {

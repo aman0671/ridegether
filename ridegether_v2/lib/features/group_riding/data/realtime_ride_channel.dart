@@ -76,6 +76,7 @@ class SupabaseRealtimeRideChannel implements RealtimeRideChannel {
     required SupabaseClient client,
     required String rideId,
     required String memberId,
+    required Future<void> Function(LiveRiderState state) publishPosition,
     PeriodicTimerFactory timerFactory = Timer.periodic,
     DateTime Function()? now,
     Duration authorizationRefreshInterval = const Duration(minutes: 5),
@@ -94,6 +95,9 @@ class SupabaseRealtimeRideChannel implements RealtimeRideChannel {
           isPrivate: isPrivate,
           ack: ack,
           self: self,
+          publishPosition: (payload) => publishPosition(
+            LiveRiderState.fromJson(payload, now: (now ?? DateTime.now)()),
+          ),
         ),
     timerFactory: timerFactory,
     now: now,
@@ -169,7 +173,7 @@ class SupabaseRealtimeRideChannel implements RealtimeRideChannel {
 
     _addConnectionState(RideChannelConnectionState.connecting);
     final adapter = _adapterFactory(
-      topic: 'ride:$rideId:live',
+      topic: 'ride:$rideId:member:$memberId:live',
       isPrivate: true,
       ack: true,
       self: false,
@@ -319,7 +323,16 @@ class SupabaseRealtimeChannelAdapter implements RealtimeChannelAdapter {
     required bool isPrivate,
     required bool ack,
     required bool self,
-  }) => SupabaseRealtimeChannelAdapter._(client, topic, isPrivate, ack, self);
+    required Future<void> Function(Map<String, dynamic> payload)
+    publishPosition,
+  }) => SupabaseRealtimeChannelAdapter._(
+    client,
+    topic,
+    isPrivate,
+    ack,
+    self,
+    publishPosition,
+  );
 
   SupabaseRealtimeChannelAdapter._(
     this._client,
@@ -327,6 +340,7 @@ class SupabaseRealtimeChannelAdapter implements RealtimeChannelAdapter {
     bool isPrivate,
     bool ack,
     bool self,
+    this._publishPosition,
   ) {
     _channel = _client
         .channel(
@@ -343,10 +357,19 @@ class SupabaseRealtimeChannelAdapter implements RealtimeChannelAdapter {
           event: 'member_joined',
           callback: _membershipBroadcasts.add,
         )
-        .onBroadcast(event: 'member_left', callback: _membershipBroadcasts.add);
+        .onBroadcast(event: 'member_left', callback: _membershipBroadcasts.add)
+        .onBroadcast(
+          event: 'route_proposals_changed',
+          callback: _membershipBroadcasts.add,
+        )
+        .onBroadcast(
+          event: 'route_progress_changed',
+          callback: _membershipBroadcasts.add,
+        );
   }
 
   final SupabaseClient _client;
+  final Future<void> Function(Map<String, dynamic> payload) _publishPosition;
   final _broadcasts = StreamController<Map<String, dynamic>>.broadcast();
   final _eventBroadcasts = StreamController<Map<String, dynamic>>.broadcast();
   final _acknowledgementBroadcasts =
@@ -385,7 +408,7 @@ class SupabaseRealtimeChannelAdapter implements RealtimeChannelAdapter {
 
   @override
   Future<void> send(Map<String, dynamic> payload) async {
-    await _channel.sendBroadcastMessage(event: 'position', payload: payload);
+    await _publishPosition(payload);
   }
 
   @override

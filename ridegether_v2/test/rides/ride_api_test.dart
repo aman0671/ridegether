@@ -1,7 +1,13 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ridegether_v2/core/api/api_failure.dart';
 import 'package:ridegether_v2/features/rides/data/ride_api.dart';
+import 'package:ridegether_v2/features/rides/domain/canonical_route.dart';
 import 'package:ridegether_v2/features/rides/domain/route_candidate.dart';
+import 'package:ridegether_v2/features/rides/domain/route_proposal.dart';
+import 'package:ridegether_v2/features/rides/domain/ride_route_progress.dart';
 import 'package:ridegether_v2/features/group_riding/domain/live_rider_state.dart';
 import 'package:ridegether_v2/features/integrity/application/integrity_request_signer.dart';
 import 'package:ridegether_v2/features/integrity/data/integrity_token_provider.dart';
@@ -79,6 +85,286 @@ const canonicalRouteJson = {
 };
 
 void main() {
+  test('route candidate and place failures retain their backend codes', () {
+    expect(
+      ApiFailure.fromBackendCode('route_candidate_required').code,
+      'route_candidate_required',
+    );
+    expect(ApiFailure.fromBackendCode('place_required').code, 'place_required');
+  });
+  test(
+    'server departure timing and distinct stop lifecycle states are preserved',
+    () {
+      final progress = RideRouteProgress.fromJson({
+        'routeVersion': 1,
+        'nextStopIndex': 1,
+        'status': 'waiting',
+        'arrivedMemberIds': ['member-1'],
+        'minimumDepartureAt': '2026-12-06T00:05:00Z',
+        'waitingSince': '2026-12-06T00:00:00Z',
+        'stopStates': [
+          {
+            'stopIndex': 0,
+            'status': 'completed',
+            'waitingStartedAt': null,
+            'endedAt': '2026-12-06T00:00:00Z',
+          },
+          {
+            'stopIndex': 1,
+            'status': 'waiting',
+            'waitingStartedAt': '2026-12-06T00:00:00Z',
+            'endedAt': null,
+          },
+        ],
+      });
+      expect(
+        progress.dwellCompleteAt(DateTime.utc(2026, 12, 6, 0, 4)),
+        isFalse,
+      );
+      expect(progress.dwellCompleteAt(DateTime.utc(2026, 12, 6, 0, 5)), isTrue);
+      expect(progress.stopStates.first.status, RideStopStatus.completed);
+      expect(progress.toJson()['minimumDepartureAt'], isNotNull);
+    },
+  );
+
+  test(
+    'planned stop metadata round trips and cannot represent Regroup or SOS',
+    () {
+      final json = <String, dynamic>{
+        'placeId': 'fuel',
+        'name': 'Fuel stop',
+        'lat': 1.0,
+        'lng': 2.0,
+        'stopType': 'planned_stop',
+        'category': 'fuel',
+        'dwellS': 300,
+        'notes': 'Meet at the entrance',
+        'etaS': 900,
+      };
+      expect(RouteWaypoint.fromJson(json).toJson(), json);
+      expect(RouteWaypoint.fromJson(json).etaS, 900);
+      for (final invalid in [
+        {...json, 'stopType': 'regroup_point'},
+        {...json, 'stopType': 'sos'},
+        {...json, 'stopType': null},
+        {...json, 'category': null},
+        {...json, 'dwellS': -1},
+        {...json, 'dwellS': 7201},
+        {...json, 'dwellS': null},
+        {...json, 'notes': null},
+        {...json, 'etaS': null},
+        {...json, 'etaS': -1},
+        {...json, 'etaS': 604801},
+        {...json, 'category': 'emergency'},
+      ]) {
+        expect(
+          () => RouteWaypoint.fromJson(invalid),
+          throwsA(isA<FormatException>()),
+        );
+      }
+    },
+  );
+
+  test('proposal API sends only a versioned place selection and parses lifecycle state', () async {
+    final client = FakeRideApiClient({
+      'proposal': {
+        'proposalId': 'proposal-1',
+        'rideId': 'ride-1',
+        'proposerMemberId': 'member-2',
+        'proposerName': 'Rider',
+        'baseRouteVersion': 3,
+        'kind': 'destination',
+        'place': {
+          'placeId': 'new-place',
+          'name': 'New destination',
+          'lat': 1,
+          'lng': 2,
+        },
+        'status': 'pending',
+        'createdAt': '2026-12-06T00:00:00Z',
+        'expiresAt': '2026-12-06T00:10:00Z',
+        'appliedRouteVersion': null,
+      },
+    });
+    final proposal = await RideApi(client).proposeRoute(
+      rideId: 'ride-1',
+      proposalId: 'proposal-1',
+      expectedRouteVersion: 3,
+      kind: RouteProposalKind.destination,
+      placeId: 'new-place',
+      sessionToken: 'session-1',
+    );
+    expect(proposal.status, RouteProposalStatus.pending);
+    expect(proposal.isPendingAt(DateTime.utc(2026, 12, 6, 0, 5)), isTrue);
+    expect(proposal.isPendingAt(DateTime.utc(2026, 12, 6, 0, 10)), isFalse);
+    expect(client.lastBody?.keys, isNot(contains('proposerUserId')));
+    expect(client.lastBody?.keys, isNot(contains('latitude')));
+    expect(client.lastBody?['kind'], 'destination');
+  });
+
+  test(
+    'along-route search sends only the ride version and current origin',
+    () async {
+      final client = FakeRideApiClient({
+        'baseRouteVersion': 3,
+        'places': [
+          {'placeId': 'fuel', 'name': 'Fuel stop', 'lat': 12, 'lng': 77},
+        ],
+      });
+      final result = await RideApi(client).searchPlacesAlongRoute(
+        rideId: 'ride-1',
+        expectedRouteVersion: 3,
+        input: 'fuel',
+        originLat: 12,
+        originLng: 77,
+      );
+      expect(result.single.name, 'Fuel stop');
+      expect(client.lastBody, {
+        'action': 'along_route_search',
+        'rideId': 'ride-1',
+        'expectedRouteVersion': 3,
+        'input': 'fuel',
+        'originLat': 12.0,
+        'originLng': 77.0,
+      });
+      client.response['baseRouteVersion'] = 4;
+      await expectLater(
+        () => RideApi(client).searchPlacesAlongRoute(
+          rideId: 'ride-1',
+          expectedRouteVersion: 3,
+          input: 'fuel',
+          originLat: 12,
+          originLng: 77,
+        ),
+        throwsA(
+          isA<ApiFailure>().having(
+            (failure) => failure.code,
+            'code',
+            'route_version_mismatch',
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
+    'along-route proposals preserve selected category dwell and notes',
+    () async {
+      final client = FakeRideApiClient({
+        'proposal': {
+          'proposalId': 'proposal-stop',
+          'rideId': 'ride-1',
+          'proposerMemberId': 'member-2',
+          'proposerName': 'Rider',
+          'baseRouteVersion': 3,
+          'kind': 'along_route_stop',
+          'place': {
+            'placeId': 'fuel',
+            'name': 'Fuel',
+            'lat': 1,
+            'lng': 2,
+            'category': 'fuel',
+            'dwellS': 300,
+            'notes': 'Pump 2',
+          },
+          'status': 'pending',
+          'createdAt': '2026-12-06T00:00:00Z',
+          'expiresAt': '2026-12-06T00:10:00Z',
+          'appliedRouteVersion': null,
+        },
+      });
+      final proposal = await RideApi(client).proposeRoute(
+        rideId: 'ride-1',
+        proposalId: 'proposal-stop',
+        expectedRouteVersion: 3,
+        kind: RouteProposalKind.alongRouteStop,
+        placeId: 'fuel',
+        sessionToken: 'session',
+        stopPlan: const RouteWaypoint(
+          placeId: 'fuel',
+          name: 'Fuel',
+          lat: 1,
+          lng: 2,
+          stopType: RouteStopType.alongRouteStop,
+          category: RouteStopCategory.fuel,
+          dwellS: 300,
+          notes: 'Pump 2',
+        ),
+      );
+      expect(client.lastBody?['stopPlan'], {
+        'category': 'fuel',
+        'dwellS': 300,
+        'notes': 'Pump 2',
+      });
+      expect(proposal.place.stopType, RouteStopType.alongRouteStop);
+      expect(proposal.place.dwellS, 300);
+      expect(proposal.place.notes, 'Pump 2');
+      await expectLater(
+        () => RideApi(client).proposeRoute(
+          rideId: 'ride-1',
+          proposalId: 'proposal-stop',
+          expectedRouteVersion: 3,
+          kind: RouteProposalKind.alongRouteStop,
+          placeId: 'fuel',
+          sessionToken: 'session',
+          stopPlan: const RouteWaypoint(
+            placeId: 'different-place',
+            name: 'Fuel',
+            lat: 1,
+            lng: 2,
+          ),
+        ),
+        throwsA(
+          isA<ApiFailure>().having(
+            (failure) => failure.code,
+            'code',
+            'invalid_proposal',
+          ),
+        ),
+      );
+    },
+  );
+
+  test('proposal kind cannot contradict stop type or include stop metadata on a destination', () {
+    final proposal = <String, dynamic>{
+      'proposalId': 'proposal',
+      'rideId': 'ride-1',
+      'proposerMemberId': 'member-1',
+      'proposerName': 'Rider',
+      'baseRouteVersion': 1,
+      'kind': 'along_route_stop',
+      'place': {
+        'placeId': 'fuel',
+        'name': 'Fuel',
+        'lat': 1,
+        'lng': 2,
+        'stopType': 'planned_stop',
+      },
+      'status': 'pending',
+      'createdAt': '2026-12-06T00:00:00Z',
+      'expiresAt': '2026-12-06T00:10:00Z',
+      'appliedRouteVersion': null,
+    };
+    expect(
+      () => RouteProposal.fromJson(proposal),
+      throwsA(isA<FormatException>()),
+    );
+    expect(
+      () => RouteProposal.fromJson({
+        ...proposal,
+        'kind': 'destination',
+        'place': {
+          'placeId': 'destination',
+          'name': 'Destination',
+          'lat': 1,
+          'lng': 2,
+          'category': 'fuel',
+        },
+      }),
+      throwsA(isA<FormatException>()),
+    );
+  });
+
   test(
     'backend ride_not_found becomes a friendly ApiFailure, not a raw code',
     () async {
@@ -339,6 +625,73 @@ void main() {
     },
   );
 
+  test('getState parses shared route progress', () async {
+    final client = FakeRideApiClient({
+      'ride': {...rideJson, 'status': 'active', 'activeRouteVersion': 1},
+      'activeRoute': canonicalRouteJson,
+      'members': [memberJson],
+      'myMemberId': 'member-1',
+      'routeProgress': {
+        'routeVersion': 1,
+        'nextStopIndex': 0,
+        'status': 'waiting',
+        'arrivedMemberIds': ['member-1'],
+      },
+    });
+    final state = await RideApi(client).getState('ride-1');
+
+    expect(state.routeProgress?.routeVersion, 1);
+    expect(state.routeProgress?.nextStopIndex, 0);
+    expect(state.routeProgress?.status, RideRouteProgressStatus.waiting);
+    expect(state.routeProgress?.arrivedMemberIds, ['member-1']);
+  });
+
+  test(
+    'route progress command includes deterministic idempotency hash',
+    () async {
+      final client = FakeRideApiClient({
+        'progress': {
+          'routeVersion': 1,
+          'nextStopIndex': 1,
+          'status': 'en_route',
+          'arrivedMemberIds': [],
+        },
+      });
+      const operationId = '123e4567-e89b-42d3-a456-426614174341';
+      final progress = await RideApi(client).updateRouteProgress(
+        rideId: 'ride-1',
+        routeVersion: 1,
+        stopIndex: 0,
+        progressAction: RideRouteProgressAction.resume,
+        operationId: operationId,
+      );
+      final expectedHash = sha256
+          .convert(
+            utf8.encode(
+              jsonEncode({
+                'action': 'route_progress',
+                'rideId': 'ride-1',
+                'routeVersion': 1,
+                'stopIndex': 0,
+                'progressAction': 'resume',
+              }),
+            ),
+          )
+          .toString();
+
+      expect(progress.nextStopIndex, 1);
+      expect(client.lastBody, {
+        'action': 'route_progress',
+        'rideId': 'ride-1',
+        'routeVersion': 1,
+        'stopIndex': 0,
+        'progressAction': 'resume',
+        'operationId': operationId,
+        'requestHash': expectedHash,
+      });
+    },
+  );
+
   test(
     'getState defaults absent optional member and location fields',
     () async {
@@ -442,9 +795,90 @@ void main() {
 
     final candidates = await api.getRouteOptions('ride-1');
 
-    expect(client.lastBody, {'action': 'route_options', 'rideId': 'ride-1'});
+    expect(client.lastBody, {
+      'action': 'route_options',
+      'rideId': 'ride-1',
+      'waypoints': <Object?>[],
+    });
     expect(candidates.single.routeToken, 'token-1');
   });
+
+  test(
+    'previewActiveRoute sends the expected version and parses server summary',
+    () async {
+      final client = FakeRideApiClient({
+        'baseRouteVersion': 3,
+        'origin': {
+          'placeId': '',
+          'name': 'Current location',
+          'lat': 12.0,
+          'lng': 77.0,
+        },
+        'destination': {
+          'placeId': 'new-place',
+          'name': 'New destination',
+          'lat': 13.0,
+          'lng': 78.0,
+        },
+        'waypoints': [
+          {
+            'placeId': 'fuel-place',
+            'name': 'Fuel stop',
+            'lat': 12.5,
+            'lng': 77.5,
+          },
+        ],
+        'candidates': [
+          {
+            'routeToken': 'token-1',
+            'encodedPolyline': 'poly-1',
+            'distanceM': 1000,
+            'durationS': 600,
+          },
+        ],
+      });
+      final api = RideApi(client);
+
+      final preview = await api.previewActiveRoute(
+        rideId: 'ride-1',
+        expectedRouteVersion: 3,
+        originLat: 12.0,
+        originLng: 77.0,
+        destinationPlaceId: 'new-place',
+        destinationSessionToken: 'places-session',
+        waypoints: const [
+          RouteWaypoint(
+            placeId: 'fuel-place',
+            name: 'Fuel stop',
+            lat: 12.5,
+            lng: 77.5,
+          ),
+        ],
+      );
+
+      expect(client.lastBody, {
+        'action': 'active_route_options',
+        'rideId': 'ride-1',
+        'expectedRouteVersion': 3,
+        'originLat': 12.0,
+        'originLng': 77.0,
+        'destinationPlaceId': 'new-place',
+        'destinationSessionToken': 'places-session',
+        'waypoints': [
+          {
+            'placeId': 'fuel-place',
+            'name': 'Fuel stop',
+            'lat': 12.5,
+            'lng': 77.5,
+          },
+        ],
+      });
+      expect(preview.baseRouteVersion, 3);
+      expect(preview.destination.name, 'New destination');
+      expect(preview.waypoints.single.name, 'Fuel stop');
+      expect(preview.candidates.single.routeToken, 'token-1');
+    },
+  );
 
   test(
     'setTravelMode persists the leader route mode and parses the ride',
@@ -481,10 +915,63 @@ void main() {
       'action': 'select_route',
       'rideId': 'ride-1',
       'candidate': candidate.toJson(),
+      'waypoints': <Object?>[],
     });
     expect(route.version, 1);
     expect(route.travelMode, 'TWO_WHEELER');
   });
+
+  test('replaceActiveRoute sends the versioned idempotent request', () async {
+    final client = FakeRideApiClient({'activeRoute': canonicalRouteJson});
+    final api = RideApi(client);
+    const candidate = RouteCandidate(
+      routeToken: 'token-1',
+      encodedPolyline: 'encoded-1',
+      distanceM: 1000,
+      durationS: 600,
+    );
+
+    final route = await api.replaceActiveRoute(
+      rideId: 'ride-1',
+      expectedRouteVersion: 3,
+      operationId: '123e4567-e89b-42d3-a456-426614174321',
+      originLat: 12.0,
+      originLng: 77.0,
+      candidate: candidate,
+    );
+
+    expect(client.lastBody, {
+      'action': 'replace_active_route',
+      'rideId': 'ride-1',
+      'expectedRouteVersion': 3,
+      'operationId': '123e4567-e89b-42d3-a456-426614174321',
+      'originLat': 12.0,
+      'originLng': 77.0,
+      'candidate': candidate.toJson(),
+      'waypoints': <Object?>[],
+    });
+    expect(route.version, 1);
+  });
+
+  test(
+    'previewActiveRoute rejects an incomplete destination session',
+    () async {
+      final client = FakeRideApiClient({'activeRoute': canonicalRouteJson});
+      final api = RideApi(client);
+
+      await expectLater(
+        api.previewActiveRoute(
+          rideId: 'ride-1',
+          expectedRouteVersion: 3,
+          originLat: 12.0,
+          originLng: 77.0,
+          destinationPlaceId: 'place-1',
+        ),
+        throwsA(isA<FormatException>()),
+      );
+      expect(client.lastBody, isNull);
+    },
+  );
 
   test('startRide parses the now-active ride', () async {
     final client = FakeRideApiClient({

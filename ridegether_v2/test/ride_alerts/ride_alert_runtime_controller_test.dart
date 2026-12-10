@@ -43,6 +43,42 @@ void main() {
     expect(channel.disposeCalls, 0);
   });
 
+  test('failed alert startup is retried with a working pipeline', () async {
+    final api = RideApi(_StateClient());
+    final session = RideSessionController(api);
+    await session.restoreActiveRide('ride-1', 'me');
+    final platform = _RecordingPlatform()..failNextStart = true;
+    final channels = <_FakeChannel>[];
+    final runtime = RideAlertRuntimeController(
+      sessionController: session,
+      rideApi: api,
+      platform: platform,
+      channelFactory: ({required rideId, required memberId}) {
+        final channel = _FakeChannel();
+        channels.add(channel);
+        return channel;
+      },
+    );
+    addTearDown(() async {
+      await runtime.dispose();
+      session.dispose();
+      await platform.close();
+    });
+
+    await expectLater(runtime.start(), throwsStateError);
+    expect(runtime.coordinator, isNull);
+    expect(channels.single.disposeCalls, 1);
+    expect(platform.endRideCalls, 0);
+
+    await runtime.start();
+    expect(platform.startRideCalls, 2);
+    expect(channels, hasLength(2));
+    channels.last.emitEvent(_event(id: 'message-retry', type: 'talk'));
+    await Future<void>.delayed(Duration.zero);
+    await runtime.settled;
+    expect(platform.playedMessageIds, ['message-retry']);
+  });
+
   test(
     'same identity refresh and duplicate delivery reuse one pipeline',
     () async {
@@ -364,6 +400,7 @@ final class _RecordingPlatform implements RideAlertPlatform {
   final playedMessageIds = <String>[];
   final activeSosIds = <String>{};
   final startedIdentities = <String>[];
+  bool failNextStart = false;
   int startRideCalls = 0;
   int endRideCalls = 0;
 
@@ -380,6 +417,10 @@ final class _RecordingPlatform implements RideAlertPlatform {
     required String memberId,
   }) async {
     startRideCalls++;
+    if (failNextStart) {
+      failNextStart = false;
+      throw StateError('alert start failed');
+    }
     startedIdentities.add('$rideId:$memberId');
   }
 

@@ -1,4 +1,4 @@
-const carRuntimeProtocolVersion = 2;
+const carRuntimeProtocolVersion = 3;
 const carPhoneSetupMessage = 'Complete setup on phone';
 
 enum CarRuntimeStatus { starting, restoring, ready, blocked, error }
@@ -14,11 +14,35 @@ enum CarRuntimeCommandType {
   confirmPreparedOperation,
   cancelPreparedOperation,
   resolveOperation,
+  searchPlaces,
+  recentDestinations,
+  selectOrigin,
+  selectDestination,
+  selectRoute,
+  previewJoin,
+  getJoinQr,
+  searchActiveRoutePlaces,
+  searchAlongRoutePlaces,
+  previewActiveRouteForStop,
+  previewActiveStopPlanEdit,
+  previewWaitingRouteEdit,
+  selectWaitingRoute,
+  searchWaitingStopPlaces,
+  previewWaitingStop,
+  searchProposalPlaces,
+  proposeRoute,
+  listRouteProposals,
+  previewRouteProposal,
+  resolveRouteProposal,
+  approveRouteProposal,
+  previewActiveRoute,
+  previewActiveRouteForDestination,
+  replaceActiveRoute,
+  updateRouteProgress,
   // Legacy values remain internal until the coordinator migration is complete;
   // protocol v2 never accepts them from the native channel.
   createRide,
   joinRide,
-  selectRoute,
   startRide,
 }
 
@@ -100,6 +124,31 @@ const _nativeCommandTypes = {
   CarRuntimeCommandType.cancelPreparedOperation,
   CarRuntimeCommandType.resolveOperation,
   CarRuntimeCommandType.startRide,
+  CarRuntimeCommandType.searchPlaces,
+  CarRuntimeCommandType.recentDestinations,
+  CarRuntimeCommandType.selectOrigin,
+  CarRuntimeCommandType.selectDestination,
+  CarRuntimeCommandType.selectRoute,
+  CarRuntimeCommandType.previewJoin,
+  CarRuntimeCommandType.getJoinQr,
+  CarRuntimeCommandType.searchActiveRoutePlaces,
+  CarRuntimeCommandType.searchAlongRoutePlaces,
+  CarRuntimeCommandType.previewActiveRouteForStop,
+  CarRuntimeCommandType.previewActiveStopPlanEdit,
+  CarRuntimeCommandType.previewWaitingRouteEdit,
+  CarRuntimeCommandType.selectWaitingRoute,
+  CarRuntimeCommandType.searchWaitingStopPlaces,
+  CarRuntimeCommandType.previewWaitingStop,
+  CarRuntimeCommandType.searchProposalPlaces,
+  CarRuntimeCommandType.proposeRoute,
+  CarRuntimeCommandType.listRouteProposals,
+  CarRuntimeCommandType.previewRouteProposal,
+  CarRuntimeCommandType.resolveRouteProposal,
+  CarRuntimeCommandType.approveRouteProposal,
+  CarRuntimeCommandType.previewActiveRoute,
+  CarRuntimeCommandType.previewActiveRouteForDestination,
+  CarRuntimeCommandType.replaceActiveRoute,
+  CarRuntimeCommandType.updateRouteProgress,
 };
 
 void _validateCommandPayload(
@@ -118,6 +167,50 @@ void _validateCommandPayload(
       'draftRevision',
     },
     CarRuntimeCommandType.startRide => const {'rideId'},
+    CarRuntimeCommandType.searchPlaces => const {'query'},
+    CarRuntimeCommandType.recentDestinations => const <String>{},
+    CarRuntimeCommandType.selectOrigin => const {'selectionId'},
+    CarRuntimeCommandType.selectDestination => const {'selectionId'},
+    CarRuntimeCommandType.selectRoute => const {'selectionId', 'displayName'},
+    CarRuntimeCommandType.previewJoin => const {'code', 'displayName'},
+    CarRuntimeCommandType.getJoinQr => const <String>{},
+    CarRuntimeCommandType.searchActiveRoutePlaces => const {'query'},
+    CarRuntimeCommandType.searchAlongRoutePlaces => const {'query'},
+    CarRuntimeCommandType.previewActiveRouteForStop => const {'selectionId'},
+    CarRuntimeCommandType.previewWaitingRouteEdit => {
+      'action',
+      'stopIndex',
+      'routeVersion',
+      if (payload['action'] == 'plan') ...{'category', 'dwellS', 'notes'},
+    },
+    CarRuntimeCommandType.previewActiveStopPlanEdit => {
+      'action',
+      'stopIndex',
+      'routeVersion',
+      if (payload['action'] == 'plan') ...{'category', 'dwellS', 'notes'},
+    },
+    CarRuntimeCommandType.selectWaitingRoute => const {'selectionId'},
+    CarRuntimeCommandType.searchWaitingStopPlaces => const {'query'},
+    CarRuntimeCommandType.previewWaitingStop => const {'selectionId'},
+    CarRuntimeCommandType.searchProposalPlaces => const {'query', 'kind'},
+    CarRuntimeCommandType.proposeRoute ||
+    CarRuntimeCommandType.approveRouteProposal => const {'selectionId'},
+    CarRuntimeCommandType.listRouteProposals => const {'page'},
+    CarRuntimeCommandType.previewRouteProposal => const {'proposalId'},
+    CarRuntimeCommandType.resolveRouteProposal => const {
+      'proposalId',
+      'resolution',
+    },
+    CarRuntimeCommandType.previewActiveRoute => const <String>{},
+    CarRuntimeCommandType.previewActiveRouteForDestination => const {
+      'selectionId',
+    },
+    CarRuntimeCommandType.replaceActiveRoute => const {'selectionId'},
+    CarRuntimeCommandType.updateRouteProgress => const {
+      'action',
+      'routeVersion',
+      'stopIndex',
+    },
     _ => throw const CarRuntimeContractException('unsupported_command'),
   };
   if (payload.keys.toSet().difference(allowed).isNotEmpty ||
@@ -125,6 +218,179 @@ void _validateCommandPayload(
     throw const CarRuntimeContractException('invalid_payload');
   }
   if (type == CarRuntimeCommandType.retryBootstrap) return;
+  if (type == CarRuntimeCommandType.listRouteProposals) {
+    if (payload['page'] is! int ||
+        (payload['page'] as int) < 0 ||
+        (payload['page'] as int) > 4) {
+      throw const CarRuntimeContractException('invalid_payload');
+    }
+    return;
+  }
+  if (type == CarRuntimeCommandType.searchProposalPlaces) {
+    final query = payload['query'];
+    if (query is! String ||
+        query.trim().isEmpty ||
+        query.length > 100 ||
+        !const {'destination', 'along_route_stop'}.contains(payload['kind'])) {
+      throw const CarRuntimeContractException('invalid_payload');
+    }
+    return;
+  }
+  if (type == CarRuntimeCommandType.previewRouteProposal ||
+      type == CarRuntimeCommandType.resolveRouteProposal) {
+    if (payload['proposalId'] is! String ||
+        !_uuidPattern.hasMatch(payload['proposalId'] as String) ||
+        (type == CarRuntimeCommandType.resolveRouteProposal &&
+            !const {'reject', 'cancel'}.contains(payload['resolution']))) {
+      throw const CarRuntimeContractException('invalid_payload');
+    }
+    return;
+  }
+  if (type == CarRuntimeCommandType.previewWaitingRouteEdit) {
+    if (!const {
+          'moveUp',
+          'moveDown',
+          'remove',
+          'plan',
+        }.contains(payload['action']) ||
+        payload['routeVersion'] is! int ||
+        (payload['routeVersion'] as int) < 1 ||
+        payload['stopIndex'] is! int ||
+        (payload['stopIndex'] as int) < 0 ||
+        (payload['stopIndex'] as int) > 7) {
+      throw const CarRuntimeContractException('invalid_payload');
+    }
+    if (payload['action'] == 'plan' &&
+        (!const {
+              'fuel',
+              'food',
+              'rest',
+              'meetup',
+              'sightseeing',
+              'other',
+            }.contains(payload['category']) ||
+            payload['dwellS'] is! int ||
+            (payload['dwellS'] as int) < 0 ||
+            (payload['dwellS'] as int) > 7200 ||
+            payload['notes'] is! String ||
+            (payload['notes'] as String).length > 160)) {
+      throw const CarRuntimeContractException('invalid_payload');
+    }
+    return;
+  }
+  if (type == CarRuntimeCommandType.previewActiveStopPlanEdit) {
+    if (!const {'remove', 'plan'}.contains(payload['action']) ||
+        payload['routeVersion'] is! int ||
+        (payload['routeVersion'] as int) < 1 ||
+        payload['stopIndex'] is! int ||
+        (payload['stopIndex'] as int) < 0 ||
+        (payload['stopIndex'] as int) > 7 ||
+        (payload['action'] == 'plan' &&
+            (!const {
+                  'fuel',
+                  'food',
+                  'rest',
+                  'meetup',
+                  'sightseeing',
+                  'other',
+                }.contains(payload['category']) ||
+                payload['dwellS'] is! int ||
+                (payload['dwellS'] as int) < 0 ||
+                (payload['dwellS'] as int) > 7200 ||
+                payload['notes'] is! String ||
+                (payload['notes'] as String).length > 160))) {
+      throw const CarRuntimeContractException('invalid_payload');
+    }
+    return;
+  }
+  if (type == CarRuntimeCommandType.recentDestinations) return;
+  if (type == CarRuntimeCommandType.getJoinQr) return;
+  if (type == CarRuntimeCommandType.searchPlaces) {
+    final query = payload['query'];
+    if (query is! String || query.trim().isEmpty || query.trim().length > 100) {
+      throw const CarRuntimeContractException('invalid_payload');
+    }
+    return;
+  }
+  if (type == CarRuntimeCommandType.searchActiveRoutePlaces ||
+      type == CarRuntimeCommandType.searchAlongRoutePlaces ||
+      type == CarRuntimeCommandType.searchWaitingStopPlaces) {
+    final query = payload['query'];
+    if (query is! String || query.trim().isEmpty || query.trim().length > 100) {
+      throw const CarRuntimeContractException('invalid_payload');
+    }
+    return;
+  }
+  if (type == CarRuntimeCommandType.replaceActiveRoute ||
+      type == CarRuntimeCommandType.selectWaitingRoute ||
+      type == CarRuntimeCommandType.proposeRoute ||
+      type == CarRuntimeCommandType.approveRouteProposal) {
+    final selectionId = payload['selectionId'];
+    if (selectionId is! String ||
+        selectionId.isEmpty ||
+        selectionId.length > 64) {
+      throw const CarRuntimeContractException('invalid_payload');
+    }
+    return;
+  }
+  if (type == CarRuntimeCommandType.updateRouteProgress) {
+    if (payload['action'] is! String ||
+        !const {'resume', 'skip'}.contains(payload['action']) ||
+        payload['routeVersion'] is! int ||
+        (payload['routeVersion'] as int) < 1 ||
+        payload['stopIndex'] is! int ||
+        (payload['stopIndex'] as int) < 0) {
+      throw const CarRuntimeContractException('invalid_payload');
+    }
+    return;
+  }
+  if (type == CarRuntimeCommandType.previewActiveRouteForDestination ||
+      type == CarRuntimeCommandType.previewActiveRouteForStop ||
+      type == CarRuntimeCommandType.previewWaitingStop) {
+    final selectionId = payload['selectionId'];
+    if (selectionId is! String ||
+        selectionId.isEmpty ||
+        selectionId.length > 64) {
+      throw const CarRuntimeContractException('invalid_payload');
+    }
+    return;
+  }
+  if (type == CarRuntimeCommandType.previewActiveRoute) return;
+  if (type == CarRuntimeCommandType.selectOrigin ||
+      type == CarRuntimeCommandType.selectDestination) {
+    final selectionId = payload['selectionId'];
+    if (selectionId is! String ||
+        selectionId.isEmpty ||
+        selectionId.length > 64) {
+      throw const CarRuntimeContractException('invalid_payload');
+    }
+    return;
+  }
+  if (type == CarRuntimeCommandType.selectRoute ||
+      type == CarRuntimeCommandType.previewJoin) {
+    final displayName = payload['displayName'];
+    if (displayName != null &&
+        (displayName is! String ||
+            displayName.trim().isEmpty ||
+            displayName.trim().length > 32 ||
+            RegExp(r'[\x00-\x1F\x7F-\x9F]').hasMatch(displayName))) {
+      throw const CarRuntimeContractException('invalid_payload');
+    }
+    if (type == CarRuntimeCommandType.selectRoute) {
+      final selectionId = payload['selectionId'];
+      if (selectionId is! String ||
+          selectionId.isEmpty ||
+          selectionId.length > 64) {
+        throw const CarRuntimeContractException('invalid_payload');
+      }
+    } else {
+      final code = payload['code'];
+      if (code is! String || !RegExp(r'^[A-Z0-9]{8}$').hasMatch(code)) {
+        throw const CarRuntimeContractException('invalid_payload');
+      }
+    }
+    return;
+  }
   if (type == CarRuntimeCommandType.startRide) {
     if (payload['rideId'] is! String || (payload['rideId'] as String).isEmpty) {
       throw const CarRuntimeContractException('invalid_payload');
@@ -149,6 +415,18 @@ final class CarRideState {
     required this.originName,
     required this.destinationName,
     required this.activeRouteAvailable,
+    this.routePoints = const [],
+    this.waypointNames = const [],
+    this.routeVersion,
+    this.nextStopIndex,
+    this.routeProgressStatus,
+    this.currentMemberArrived = false,
+    this.arrivedMemberCount = 0,
+    this.memberCount = 0,
+    this.waypointPlans = const [],
+    this.currentDwellS = 0,
+    this.minimumDepartureAt,
+    this.waypointMetadata = const [],
   });
 
   final String rideId;
@@ -159,6 +437,18 @@ final class CarRideState {
   final String originName;
   final String destinationName;
   final bool activeRouteAvailable;
+  final List<List<double>> routePoints;
+  final List<String> waypointNames;
+  final int? routeVersion;
+  final int? nextStopIndex;
+  final String? routeProgressStatus;
+  final bool currentMemberArrived;
+  final int arrivedMemberCount;
+  final int memberCount;
+  final List<String> waypointPlans;
+  final int currentDwellS;
+  final String? minimumDepartureAt;
+  final List<Map<String, Object?>> waypointMetadata;
 
   Map<String, Object?> toChannel() => {
     'rideId': rideId,
@@ -169,6 +459,22 @@ final class CarRideState {
     'originName': originName,
     'destinationName': destinationName,
     'activeRouteAvailable': activeRouteAvailable,
+    'routePoints': List<List<double>>.unmodifiable(
+      routePoints.map(List<double>.unmodifiable),
+    ),
+    'waypointNames': List<String>.unmodifiable(waypointNames),
+    'routeVersion': routeVersion,
+    'nextStopIndex': nextStopIndex,
+    'routeProgressStatus': routeProgressStatus,
+    'currentMemberArrived': currentMemberArrived,
+    'arrivedMemberCount': arrivedMemberCount,
+    'memberCount': memberCount,
+    if (waypointPlans.any((plan) => plan.isNotEmpty))
+      'waypointPlans': waypointPlans,
+    if (currentDwellS > 0) 'currentDwellS': currentDwellS,
+    if (minimumDepartureAt != null) 'minimumDepartureAt': minimumDepartureAt,
+    if (waypointPlans.any((plan) => plan.isNotEmpty))
+      'waypointMetadata': waypointMetadata,
   };
 }
 
@@ -278,6 +584,7 @@ final class CarRuntimeSnapshot {
     required this.ride,
     required this.operation,
     this.preparedOperation,
+    this.hasProfileDisplayName = false,
     required this.phoneSetup,
     required this.availableActions,
   });
@@ -290,6 +597,7 @@ final class CarRuntimeSnapshot {
       ride = null,
       operation = null,
       preparedOperation = null,
+      hasProfileDisplayName = false,
       phoneSetup = const CarPhoneSetupState.ready(),
       availableActions = const [];
 
@@ -300,6 +608,7 @@ final class CarRuntimeSnapshot {
   final CarRideState? ride;
   final CarOperationState? operation;
   final CarPreparedOperationState? preparedOperation;
+  final bool hasProfileDisplayName;
   final CarPhoneSetupState phoneSetup;
   final List<String> availableActions;
 
@@ -312,6 +621,7 @@ final class CarRuntimeSnapshot {
     'ride': ride?.toChannel(),
     'operation': operation?.toChannel(),
     'preparedOperation': preparedOperation?.toChannel(),
+    'hasProfileDisplayName': hasProfileDisplayName,
     'phoneSetup': phoneSetup.toChannel(),
     'availableActions': List<String>.unmodifiable(availableActions),
   };
@@ -323,15 +633,19 @@ final class CarRuntimeResponse {
     required this.success,
     required this.errorCode,
     required this.retryable,
+    this.data,
   });
 
-  const CarRuntimeResponse.success({required String operationId})
-    : this._(
-        operationId: operationId,
-        success: true,
-        errorCode: null,
-        retryable: false,
-      );
+  const CarRuntimeResponse.success({
+    required String operationId,
+    Map<String, Object?>? data,
+  }) : this._(
+         operationId: operationId,
+         success: true,
+         errorCode: null,
+         retryable: false,
+         data: data,
+       );
 
   const CarRuntimeResponse.failure({
     required String operationId,
@@ -348,6 +662,7 @@ final class CarRuntimeResponse {
   final bool success;
   final String? errorCode;
   final bool retryable;
+  final Map<String, Object?>? data;
 
   Map<String, Object?> toChannel() => {
     'protocolVersion': carRuntimeProtocolVersion,
@@ -355,6 +670,7 @@ final class CarRuntimeResponse {
     'success': success,
     'errorCode': errorCode,
     'retryable': retryable,
+    if (data != null) 'data': data,
   };
 }
 

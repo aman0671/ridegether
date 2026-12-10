@@ -38,11 +38,11 @@ void main() {
     channel.attach(endpoint);
 
     final result = await _invokeDart(messenger, 'getSnapshot', {
-      'protocolVersion': 2,
+      'protocolVersion': 3,
     }) as Map<Object?, Object?>;
 
     expect(result['runtimeStatus'], 'starting');
-    expect(result['protocolVersion'], 2);
+    expect(result['protocolVersion'], 3);
   });
 
   test('execute acknowledges the UUID and pushes later snapshots', () async {
@@ -57,6 +57,11 @@ void main() {
 
     expect(result['success'], isTrue);
     expect(result['operationId'], _operationId);
+    expect(result['data'], {
+      'items': [
+        {'id': 'selection-1', 'title': 'Destination'},
+      ],
+    });
     expect(outbound, isNotEmpty);
     expect(outbound.every((call) => call.method == 'snapshotChanged'), isTrue);
     for (final call in outbound) {
@@ -105,7 +110,7 @@ void main() {
       ),
     );
     await expectLater(
-      _invokeDart(messenger, 'unknown', {'protocolVersion': 2}),
+      _invokeDart(messenger, 'unknown', {'protocolVersion': 3}),
       throwsA(
         isA<PlatformException>().having(
           (error) => error.code,
@@ -133,7 +138,7 @@ Future<Object?> _invokeDart(
 }
 
 Map<String, Object?> _confirmArguments() => {
-  'protocolVersion': 2,
+  'protocolVersion': 3,
   'operationId': _operationId,
   'type': 'confirmPreparedOperation',
   'payload': {'handoffId': 'handoff-1', 'draftRevision': 1},
@@ -177,7 +182,14 @@ final class _Endpoint implements CarRuntimeEndpoint {
   @override
   Future<CarRuntimeResponse> execute(CarRuntimeCommand command) async {
     publish();
-    return CarRuntimeResponse.success(operationId: command.operationId);
+    return CarRuntimeResponse.success(
+      operationId: command.operationId,
+      data: const {
+        'items': [
+          {'id': 'selection-1', 'title': 'Destination'},
+        ],
+      },
+    );
   }
 
   void publish() {

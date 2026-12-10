@@ -1,0 +1,110 @@
+name: RideGether quality gates
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flutter-and-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: ridegether_v2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+      - name: Resolve Flutter dependencies
+        run: flutter pub get
+      - name: Analyze Flutter
+        run: flutter analyze
+      - name: Test Flutter
+        run: flutter test --reporter compact
+      - name: Test Android and run release lint
+        working-directory: ridegether_v2/android
+        run: ./gradlew :app:testDebugUnitTest :app:lintRelease --console=plain
+
+  edge-function:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ridegether_v2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Check formatting
+        run: >-
+          deno fmt --check
+          supabase/functions/ride-api-v2/handler.ts
+          supabase/functions/ride-api-v2/ride_api_contract_test.ts
+          supabase/functions/ride-api-v2/route_helpers.ts
+          supabase/functions/ride-api-v2/route_helpers_test.ts
+          supabase/migrations/20261202000000_ordered_route_waypoints.sql
+          supabase/migrations/20261203000000_authoritative_route_progress.sql
+          supabase/tests/route_waypoints.sql
+          supabase/tests/route_progress.sql
+      - name: Lint Edge Function
+        run: >-
+          deno lint
+          supabase/functions/ride-api-v2/handler.ts
+          supabase/functions/ride-api-v2/ride_api_contract_test.ts
+      - name: Test Edge API and route helpers
+        run: >-
+          deno test --allow-env --allow-read --quiet
+          supabase/functions/ride-api-v2/ride_api_contract_test.ts
+          supabase/functions/ride-api-v2/route_helpers_test.ts
+
+  database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: ridegether_v2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.5.0
+      - name: Start isolated local Supabase
+        run: |
+          if ! supabase start --exclude=studio,logflare,vector,supavisor > "$RUNNER_TEMP/supabase-start.log" 2>&1; then
+            echo "Local Supabase failed to start. Startup output is stored only on the ephemeral runner to avoid printing local service keys."
+            exit 1
+          fi
+      - name: Run pgTAP suite against local database
+        run: supabase test db
+      - name: Stop local Supabase
+        if: always()
+        run: supabase stop --no-backup
+
+  website:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test website
+        run: node --test ridegether_site/test/*.test.mjs

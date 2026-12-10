@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 
 import '../../auth/auth_bootstrap.dart';
 
@@ -15,7 +18,9 @@ import '../domain/canonical_route.dart';
 import '../domain/ride.dart';
 import '../domain/ride_member.dart';
 import '../domain/ride_location_snapshot.dart';
+import '../domain/ride_route_progress.dart';
 import '../domain/route_candidate.dart';
+import '../domain/route_proposal.dart';
 
 typedef RideState = ({
   Ride ride,
@@ -24,6 +29,7 @@ typedef RideState = ({
   List<RideLocationSnapshot> locations,
   List<RideEvent> events,
   String myMemberId,
+  RideRouteProgress? routeProgress,
 });
 
 typedef CreatedRide = ({
@@ -85,6 +91,14 @@ final class CreateOperationState {
 typedef PlaceSuggestion = ({String placeId, String description});
 
 typedef PlaceDetails = ({String placeId, String name, double lat, double lng});
+
+typedef ActiveRoutePreview = ({
+  int baseRouteVersion,
+  PlaceDetails origin,
+  PlaceDetails destination,
+  List<RouteWaypoint> waypoints,
+  List<RouteCandidate> candidates,
+});
 
 enum AccountDeletionResult { complete, pending }
 
@@ -202,6 +216,11 @@ class RideApi implements LiveStateSnapshotPublisher {
         .map((e) => RideEvent.fromJson(e as Map<String, dynamic>))
         .toList(),
     myMemberId: data['myMemberId'] as String,
+    routeProgress: data['routeProgress'] == null
+        ? null
+        : RideRouteProgress.fromJson(
+            data['routeProgress'] as Map<String, dynamic>,
+          ),
   );
 
   Future<CreatedRide> createRide({
@@ -441,6 +460,38 @@ class RideApi implements LiveStateSnapshotPublisher {
         .toList();
   }
 
+  Future<List<PlaceDetails>> searchPlacesAlongRoute({
+    required String rideId,
+    required int expectedRouteVersion,
+    required String input,
+    required double originLat,
+    required double originLng,
+  }) async {
+    final data = await _invoke({
+      'action': 'along_route_search',
+      'rideId': rideId,
+      'expectedRouteVersion': expectedRouteVersion,
+      'input': input,
+      'originLat': originLat,
+      'originLng': originLng,
+    });
+    if (data['baseRouteVersion'] != expectedRouteVersion) {
+      throw ApiFailure.fromBackendCode('route_version_mismatch');
+    }
+    return (data['places'] as List)
+        .take(5)
+        .map((value) {
+          final place = Map<String, dynamic>.from(value as Map);
+          return (
+            placeId: place['placeId'] as String,
+            name: place['name'] as String,
+            lat: (place['lat'] as num).toDouble(),
+            lng: (place['lng'] as num).toDouble(),
+          );
+        })
+        .toList(growable: false);
+  }
+
   Future<PlaceDetails> getPlaceDetails(
     String placeId,
     String sessionToken,
@@ -459,11 +510,67 @@ class RideApi implements LiveStateSnapshotPublisher {
     );
   }
 
-  Future<List<RouteCandidate>> getRouteOptions(String rideId) async {
-    final data = await _invoke({'action': 'route_options', 'rideId': rideId});
+  Future<List<RouteCandidate>> getRouteOptions(
+    String rideId, {
+    List<RouteWaypoint> waypoints = const [],
+    int? expectedRouteVersion,
+  }) async {
+    final data = await _invoke({
+      'action': 'route_options',
+      'rideId': rideId,
+      'expectedRouteVersion': ?expectedRouteVersion,
+      'waypoints': waypoints.map((waypoint) => waypoint.toJson()).toList(),
+    });
     return (data['candidates'] as List)
         .map((e) => RouteCandidate.fromJson(e as Map<String, dynamic>))
         .toList();
+  }
+
+  Future<ActiveRoutePreview> previewActiveRoute({
+    required String rideId,
+    required int expectedRouteVersion,
+    required double originLat,
+    required double originLng,
+    String? destinationPlaceId,
+    String? destinationSessionToken,
+    List<RouteWaypoint> waypoints = const [],
+  }) async {
+    if ((destinationPlaceId == null) != (destinationSessionToken == null)) {
+      throw const FormatException('Destination selection is incomplete');
+    }
+    final data = await _invoke({
+      'action': 'active_route_options',
+      'rideId': rideId,
+      'expectedRouteVersion': expectedRouteVersion,
+      'originLat': originLat,
+      'originLng': originLng,
+      'destinationPlaceId': ?destinationPlaceId,
+      'destinationSessionToken': ?destinationSessionToken,
+      'waypoints': waypoints.map((waypoint) => waypoint.toJson()).toList(),
+    });
+    PlaceDetails parsePlace(Object? value) {
+      final place = Map<String, dynamic>.from(value! as Map);
+      return (
+        placeId: place['placeId'] as String,
+        name: place['name'] as String,
+        lat: (place['lat'] as num).toDouble(),
+        lng: (place['lng'] as num).toDouble(),
+      );
+    }
+
+    return (
+      baseRouteVersion: data['baseRouteVersion'] as int,
+      origin: parsePlace(data['origin']),
+      destination: parsePlace(data['destination']),
+      waypoints: ((data['waypoints'] as List?) ?? const [])
+          .map((value) => RouteWaypoint.fromJson(value as Map<String, dynamic>))
+          .toList(growable: false),
+      candidates: (data['candidates'] as List)
+          .map(
+            (value) => RouteCandidate.fromJson(value as Map<String, dynamic>),
+          )
+          .toList(growable: false),
+    );
   }
 
   Future<List<RouteCandidate>> previewRouteOptions({
@@ -476,6 +583,7 @@ class RideApi implements LiveStateSnapshotPublisher {
     required double destinationLat,
     required double destinationLng,
     required String travelMode,
+    List<RouteWaypoint> waypoints = const [],
   }) async {
     final data = await _invoke({
       'action': 'route_preview',
@@ -488,6 +596,7 @@ class RideApi implements LiveStateSnapshotPublisher {
       'destinationLat': destinationLat,
       'destinationLng': destinationLng,
       'travelMode': travelMode,
+      'waypoints': waypoints.map((waypoint) => waypoint.toJson()).toList(),
     });
     return (data['candidates'] as List)
         .map((e) => RouteCandidate.fromJson(e as Map<String, dynamic>))
@@ -505,14 +614,203 @@ class RideApi implements LiveStateSnapshotPublisher {
 
   Future<CanonicalRoute> selectRoute(
     String rideId,
-    RouteCandidate candidate,
-  ) async {
+    RouteCandidate candidate, {
+    List<RouteWaypoint> waypoints = const [],
+    int? expectedRouteVersion,
+  }) async {
     final data = await _invoke({
       'action': 'select_route',
       'rideId': rideId,
+      'expectedRouteVersion': ?expectedRouteVersion,
+      'candidate': candidate.toJson(),
+      'waypoints': waypoints.map((waypoint) => waypoint.toJson()).toList(),
+    });
+    return CanonicalRoute.fromJson(data['activeRoute'] as Map<String, dynamic>);
+  }
+
+  Future<RouteProposal> proposeRoute({
+    required String rideId,
+    required String proposalId,
+    required int expectedRouteVersion,
+    required RouteProposalKind kind,
+    required String placeId,
+    required String sessionToken,
+    RouteWaypoint? stopPlan,
+  }) async {
+    if (kind == RouteProposalKind.alongRouteStop &&
+        stopPlan != null &&
+        stopPlan.placeId != placeId) {
+      throw const ApiFailure('Invalid stop request.', code: 'invalid_proposal');
+    }
+    final body = <String, Object?>{
+      'action': 'propose_route',
+      'rideId': rideId,
+      'proposalId': proposalId,
+      'expectedRouteVersion': expectedRouteVersion,
+      'kind': kind.wireName,
+      'placeId': placeId,
+      'sessionToken': sessionToken,
+      if (kind == RouteProposalKind.alongRouteStop && stopPlan != null)
+        'stopPlan': {
+          'category': stopPlan.category.name,
+          'dwellS': stopPlan.dwellS,
+          'notes': stopPlan.notes,
+        },
+    };
+    final data = await _invoke(body);
+    return RouteProposal.fromJson(
+      Map<String, dynamic>.from(data['proposal'] as Map),
+    );
+  }
+
+  Future<List<RouteProposal>> listRouteProposals(String rideId) async {
+    final data = await _invoke({
+      'action': 'list_route_proposals',
+      'rideId': rideId,
+    });
+    return (data['proposals'] as List)
+        .map(
+          (value) =>
+              RouteProposal.fromJson(Map<String, dynamic>.from(value as Map)),
+        )
+        .toList(growable: false);
+  }
+
+  Future<ActiveRoutePreview> previewRouteProposal({
+    required String rideId,
+    required String proposalId,
+    required double originLat,
+    required double originLng,
+  }) async {
+    final data = await _invoke({
+      'action': 'preview_route_proposal',
+      'rideId': rideId,
+      'proposalId': proposalId,
+      'originLat': originLat,
+      'originLng': originLng,
+    });
+    PlaceDetails place(Object? value) {
+      final fields = Map<String, dynamic>.from(value as Map);
+      return (
+        placeId: fields['placeId'] as String,
+        name: fields['name'] as String,
+        lat: (fields['lat'] as num).toDouble(),
+        lng: (fields['lng'] as num).toDouble(),
+      );
+    }
+
+    return (
+      baseRouteVersion: data['baseRouteVersion'] as int,
+      origin: place(data['origin']),
+      destination: place(data['destination']),
+      waypoints: (data['waypoints'] as List)
+          .map(
+            (value) =>
+                RouteWaypoint.fromJson(Map<String, dynamic>.from(value as Map)),
+          )
+          .toList(),
+      candidates: (data['candidates'] as List)
+          .map(
+            (value) => RouteCandidate.fromJson(
+              Map<String, dynamic>.from(value as Map),
+            ),
+          )
+          .toList(),
+    );
+  }
+
+  Future<RouteProposal> resolveRouteProposal({
+    required String rideId,
+    required String proposalId,
+    required String resolution,
+  }) async {
+    final data = await _invoke({
+      'action': 'resolve_route_proposal',
+      'rideId': rideId,
+      'proposalId': proposalId,
+      'resolution': resolution,
+    });
+    return RouteProposal.fromJson(
+      Map<String, dynamic>.from(data['proposal'] as Map),
+    );
+  }
+
+  Future<CanonicalRoute> approveRouteProposal({
+    required String rideId,
+    required String proposalId,
+    required double originLat,
+    required double originLng,
+    required RouteCandidate candidate,
+  }) async {
+    final data = await _invoke({
+      'action': 'approve_route_proposal',
+      'rideId': rideId,
+      'proposalId': proposalId,
+      'originLat': originLat,
+      'originLng': originLng,
+      'candidate': candidate.toJson(),
+    });
+    return CanonicalRoute.fromJson(
+      Map<String, dynamic>.from(data['activeRoute'] as Map),
+    );
+  }
+
+  Future<CanonicalRoute> replaceActiveRoute({
+    required String rideId,
+    required int expectedRouteVersion,
+    required String operationId,
+    required double originLat,
+    required double originLng,
+    PlaceDetails? destination,
+    List<RouteWaypoint> waypoints = const [],
+    required RouteCandidate candidate,
+  }) async {
+    final data = await _invoke({
+      'action': 'replace_active_route',
+      'rideId': rideId,
+      'expectedRouteVersion': expectedRouteVersion,
+      'operationId': operationId,
+      'originLat': originLat,
+      'originLng': originLng,
+      if (destination != null)
+        'destination': {
+          'placeId': destination.placeId,
+          'name': destination.name,
+          'lat': destination.lat,
+          'lng': destination.lng,
+        },
+      'waypoints': waypoints.map((waypoint) => waypoint.toJson()).toList(),
       'candidate': candidate.toJson(),
     });
     return CanonicalRoute.fromJson(data['activeRoute'] as Map<String, dynamic>);
+  }
+
+  Future<RideRouteProgress> updateRouteProgress({
+    required String rideId,
+    required int routeVersion,
+    required int stopIndex,
+    required RideRouteProgressAction progressAction,
+    required String operationId,
+  }) async {
+    final action = progressAction.name;
+    final hashInput = jsonEncode({
+      'action': 'route_progress',
+      'rideId': rideId,
+      'routeVersion': routeVersion,
+      'stopIndex': stopIndex,
+      'progressAction': action,
+    });
+    final requestHash = sha256.convert(utf8.encode(hashInput)).toString();
+    final data = await _invoke({
+      'action': 'route_progress',
+      'rideId': rideId,
+      'routeVersion': routeVersion,
+      'stopIndex': stopIndex,
+      'progressAction': action,
+      'operationId': operationId,
+      'requestHash': requestHash,
+    });
+    return RideRouteProgress.fromJson(data['progress'] as Map<String, dynamic>);
   }
 
   Future<Ride> startRide(String rideId, {String? operationId}) async {

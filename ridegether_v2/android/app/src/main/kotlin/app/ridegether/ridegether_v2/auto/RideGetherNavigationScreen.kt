@@ -1,10 +1,12 @@
 package app.ridegether.ridegether_v2.auto
 
+import android.graphics.Color
 import android.content.Context
 import android.app.Application
 import android.util.Log
 import androidx.car.app.AppManager
 import androidx.car.app.CarContext
+import androidx.car.app.Screen
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.Alert
@@ -12,6 +14,10 @@ import androidx.car.app.model.CarIcon
 import androidx.car.app.model.CarText
 import androidx.car.app.model.DateTimeWithZone
 import androidx.car.app.model.Distance
+import androidx.car.app.model.Header
+import androidx.car.app.model.ItemList
+import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.NavigationManager
 import androidx.car.app.navigation.NavigationManagerCallback
@@ -26,6 +32,11 @@ import androidx.lifecycle.Observer
 import app.ridegether.ridegether_v2.R
 import app.ridegether.ridegether_v2.alerts.RideAlertBridge
 import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.model.LatLngBounds
+import com.google.android.gms.maps.model.Marker
+import com.google.android.gms.maps.model.MarkerOptions
+import com.google.android.gms.maps.model.Polyline
+import com.google.android.gms.maps.model.PolylineOptions
 import com.google.android.libraries.mapsplatform.turnbyturn.model.NavInfo
 import com.google.android.libraries.navigation.AudioGuidanceSettings
 import com.google.android.libraries.navigation.NavigationApi
@@ -39,6 +50,7 @@ import java.util.concurrent.TimeUnit
 
 /** The single shared guidance screen: existing Navigation SDK map plus four driver-safe actions. */
 class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen(carContext) {
+    private val navigationMarker = "navigation-${java.util.UUID.randomUUID()}"
     private var latestNavInfo: RideGetherNavInfo? = null
     private var navigationAudioMuted = true
     private var navigationEnded = false
@@ -48,6 +60,16 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
     private var activeSosRenderKey: CarSosAlertRenderKey? = null
     private var activeMessageEventId: String? = null
     private var observedAlertBridge: RideAlertBridge? = null
+    private var drawnRouteIdentity: Int? = null
+    private var canonicalRouteLine: Polyline? = null
+    private var routeOriginMarker: Marker? = null
+    private var routeDestinationMarker: Marker? = null
+    private val runtimeSnapshotObserver: (NativeCarRuntimeSnapshot) -> Unit = {
+        if (!destroyed) {
+            drawCanonicalRoute()
+            invalidate()
+        }
+    }
     private val navigationManager = carContext.getCarService(NavigationManager::class.java)
     private val navigationManagerCallback =
         object : NavigationManagerCallback {
@@ -60,6 +82,7 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
             stopLocally = ::endNavigationLocally,
             notifyHostEnded = ::notifyHostNavigationEnded,
             dispatchEnd = { dispatch(mapOf("type" to "endNavigation")) },
+            exitCar = { carContext.finishCarApp() },
         )
     private val messageHistory = mutableListOf<RideGetherCarMessage>()
     private val carSosObserver: (Map<String, Any?>?) -> Unit = { presentation ->
@@ -78,7 +101,6 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
         object : NavigationApi.NavigatorListener {
             override fun onNavigatorReady(newNavigator: Navigator) {
                 if (!destroyed) {
-                    applyNavigationAudio(newNavigator, navigationAudioMuted)
                     registerTurnByTurnFeed()
                 }
             }
@@ -87,7 +109,9 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
         }
 
     init {
+        setMarker(navigationMarker)
         GoogleMapsNavigatorHolder.addNavInfoObserver(navInfoObserver)
+        CarRuntimeBridge.current()?.addObserver(runtimeSnapshotObserver)
         if (GoogleMapsNavigatorHolder.getInitializationState() == GoogleNavigatorInitializationState.INITIALIZED) {
             registerTurnByTurnFeed()
         } else {
@@ -97,8 +121,8 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
                     attachCarSosObserver()
-                    navigationManager.setNavigationManagerCallback(navigationManagerCallback)
                     if (!hostNavigationStarted && !navigationEnded) {
+                        navigationManager.setNavigationManagerCallback(navigationManagerCallback)
                         navigationManager.navigationStarted()
                         hostNavigationStarted = true
                     }
@@ -106,14 +130,14 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
 
                 override fun onStop(owner: LifecycleOwner) {
                     detachCarSosObserver()
-                    navigationManager.clearNavigationManagerCallback()
                 }
 
                 override fun onDestroy(owner: LifecycleOwner) {
                     destroyed = true
+                    CarRuntimeBridge.current()?.removeObserver(runtimeSnapshotObserver)
                     detachCarSosObserver()
-                    navigationManager.clearNavigationManagerCallback()
                     notifyHostNavigationEnded()
+                    navigationManager.clearNavigationManagerCallback()
                     GoogleMapsNavigatorHolder.removeNavInfoObserver(navInfoObserver)
                     GoogleMapsNavigatorHolder.unregisterTurnByTurnService()
                 }
@@ -122,6 +146,9 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
     }
 
     override fun onGetTemplate(): Template {
+        drawCanonicalRoute()
+        val groupStop = currentGroupStop()
+        val leaderCanControlStop = groupStop != null && groupStop.first.role == "leader"
         val builder =
             NavigationTemplate.Builder()
                 .setActionStrip(
@@ -141,93 +168,193 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
                                             R.drawable.ic_navigation_audio_on
                                         },
                                     ),
-                                RideGetherAutoAction.END_NAVIGATION to
+                                RideGetherAutoAction.RIDE_OPTIONS to
                                     iconFor(
                                         carContext,
-                                        android.R.drawable.ic_menu_close_clear_cancel,
+                                        android.R.drawable.ic_menu_manage,
                                     ),
                             ),
                         navigationAudioMuted = navigationAudioMuted,
+                        carApiLevel = carContext.carAppApiLevel,
                         onSos = {
                             screenManager.push(
                                 RideGetherSosConfirmScreen(carContext) {
                                     dispatch(mapOf("type" to "requestSos"))
-                                }
+                                },
                             )
                         },
-                        onMessage = {
-                            screenManager.push(
-                                RideGetherMessageScreen(
-                                    carContext,
-                                    messages = messageHistory.toList(),
-                                    onPresetSelected = { code ->
-                                        dispatch(mapOf("type" to "selectPreset", "presetCode" to code))
-                                    },
-                                    onCustomRequested = { RideGetherVoiceReplyPrompt.show(carContext) },
-                                )
-                            )
-                        },
+                        onMessage = ::showMessageScreen,
                         onToggleAudio = {
                             val muted = toggleNavigationAudio()
                             dispatch(
                                 mapOf(
                                     "type" to "setNavigationAudioMuted",
                                     "muted" to muted,
-                                )
+                                ),
                             )
                         },
-                        onEndNavigation = {
-                            stopCoordinator.requestStop()
+                        onRideOptions = {
+                            val ride = CarRuntimeBridge.current()?.latestSnapshot()?.ride
+                            screenManager.push(
+                                RideGetherRideOptionsScreen(
+                                    carContext,
+                                    options = RideGetherRideOptionsSpec.actions(
+                                        canChangeRoute = shouldShowRouteChange(groupStop),
+                                        canManageStop = leaderCanControlStop,
+                                        isLeader = ride?.role == "leader",
+                                    ),
+                                    onAction = { action ->
+                                        when (action) {
+                                            RideGetherRideOption.ROUTE -> {
+                                                val bridge = CarRuntimeBridge.current()
+                                                if (bridge != null && shouldShowRouteChange(currentGroupStop())) {
+                                                    screenManager.push(
+                                                        if (bridge.latestSnapshot().ride?.role == "leader") RideGetherCarActiveRouteScreen(carContext, bridge, onRouteApplied = { screenManager.popTo(navigationMarker) })
+                                                        else RideGetherCarProposalScreen(carContext, bridge),
+                                                    )
+                                                }
+                                            }
+                                            RideGetherRideOption.GROUP_STOP -> {
+                                                val bridge = CarRuntimeBridge.current()
+                                                if (bridge != null && currentGroupStop()?.first?.role == "leader") {
+                                                    screenManager.push(RideGetherCarStopManagementScreen(carContext, bridge))
+                                                }
+                                            }
+                                            RideGetherRideOption.MESSAGE -> showMessageScreen()
+                                            RideGetherRideOption.END_NAVIGATION -> stopCoordinator.requestStop()
+                                        }
+                                    },
+                                ),
+                            )
                         },
-                    )
+                    ),
                 )
                 .setMapActionStrip(
                     buildMapActionStrip(
                         icons =
                             mapOf(
-                                RideGetherMapAction.ZOOM_OUT to
-                                    iconFor(carContext, R.drawable.ic_zoom_out),
-                                RideGetherMapAction.ZOOM_IN to
-                                    iconFor(carContext, R.drawable.ic_zoom_in),
+                                RideGetherMapAction.ZOOM_OUT to iconFor(carContext, R.drawable.ic_zoom_out),
+                                RideGetherMapAction.ZOOM_IN to iconFor(carContext, R.drawable.ic_zoom_in),
+                                RideGetherMapAction.CHANGE_ROUTE to
+                                    iconFor(carContext, android.R.drawable.ic_menu_directions),
+                                RideGetherMapAction.GROUP_STOP to
+                                    iconFor(
+                                        carContext,
+                                        if (groupStop?.first?.routeProgressStatus == "waiting") {
+                                            android.R.drawable.ic_media_play
+                                        } else {
+                                            android.R.drawable.ic_media_next
+                                        },
+                                    ),
                             ),
-                        onZoomOut = {
-                            mGoogleMap?.animateCamera(CameraUpdateFactory.zoomOut())
+                        showRouteChange = shouldShowRouteChange(groupStop),
+                        showGroupStop = leaderCanControlStop,
+                        carApiLevel = carContext.carAppApiLevel,
+                        onGroupStop = {
+                            CarRuntimeBridge.current()?.let { bridge ->
+                                screenManager.push(
+                                    RideGetherCarStopManagementScreen(carContext, bridge),
+                                )
+                            }
                         },
-                        onZoomIn = {
-                            mGoogleMap?.animateCamera(CameraUpdateFactory.zoomIn())
+                        onZoomOut = { mGoogleMap?.animateCamera(CameraUpdateFactory.zoomOut()) },
+                        onZoomIn = { mGoogleMap?.animateCamera(CameraUpdateFactory.zoomIn()) },
+                        onChangeRoute = {
+                            CarRuntimeBridge.current()?.let { bridge ->
+                                screenManager.push(
+                                    if (bridge.latestSnapshot().ride?.role == "leader") RideGetherCarActiveRouteScreen(carContext, bridge)
+                                    else RideGetherCarProposalScreen(carContext, bridge),
+                                )
+                            }
                         },
-                    )
+                    ),
                 )
-        AndroidAutoNavInfoMapper.routingInfo(latestNavInfo)?.let { routing ->
+        if (groupStop?.first?.routeProgressStatus == "waiting" &&
+            groupStop.first.currentMemberArrived
+        ) {
+            val stopName = groupStop.second
+            val ride = groupStop.first
+            val arrivalSummary = "${ride.arrivedMemberCount}/${ride.memberCount} riders arrived"
             builder.setNavigationInfo(
                 RoutingInfo.Builder()
                     .setCurrentStep(
-                        Step.Builder(routing.maneuverText).build(),
-                        distanceFor(routing.distanceMeters, routing.distanceIsKilometers),
+                        Step.Builder("Waiting at $stopName • $arrivalSummary").build(),
+                        Distance.create(0.0, Distance.UNIT_METERS),
                     )
-                    .build()
+                    .build(),
             )
-        }
-        AndroidAutoNavInfoMapper.travelEstimate(latestNavInfo)?.let { estimate ->
-            val arrivalAt =
-                DateTimeWithZone.create(
-                    System.currentTimeMillis() +
-                        TimeUnit.SECONDS.toMillis(estimate.remainingTimeSeconds),
-                    TimeZone.getDefault(),
+        } else {
+            AndroidAutoNavInfoMapper.routingInfo(latestNavInfo)?.let { routing ->
+                val arrivalSummary = groupStop
+                    ?.takeIf { it.first.routeProgressStatus == "waiting" }
+                    ?.let { " • ${it.first.arrivedMemberCount}/${it.first.memberCount} riders arrived" }
+                    .orEmpty()
+                builder.setNavigationInfo(
+                    RoutingInfo.Builder()
+                        .setCurrentStep(
+                            Step.Builder(routing.maneuverText + arrivalSummary).build(),
+                            distanceFor(routing.distanceMeters, routing.distanceIsKilometers),
+                        )
+                        .build(),
                 )
-            builder.setDestinationTravelEstimate(
-                TravelEstimate.Builder(
+            }
+            AndroidAutoNavInfoMapper.travelEstimate(latestNavInfo)?.let { estimate ->
+                val arrivalAt =
+                    DateTimeWithZone.create(
+                        System.currentTimeMillis() +
+                            TimeUnit.SECONDS.toMillis(estimate.remainingTimeSeconds),
+                        TimeZone.getDefault(),
+                    )
+                builder.setDestinationTravelEstimate(
+                    TravelEstimate.Builder(
                         distanceFor(
                             estimate.remainingDistanceMeters,
                             estimate.remainingDistanceIsKilometers,
                         ),
                         arrivalAt,
                     )
-                    .setRemainingTimeSeconds(estimate.remainingTimeSeconds)
-                    .build()
-            )
+                        .setRemainingTimeSeconds(estimate.remainingTimeSeconds)
+                        .build(),
+                )
+            }
         }
         return builder.build()
+    }
+
+    private fun drawCanonicalRoute() {
+        val ride = CarRuntimeBridge.current()?.latestSnapshot()?.ride ?: return
+        val points = ride.routePoints
+        val map = mGoogleMap ?: return
+        if (points.size < 2) return
+        val identity = 31 * (ride.routeVersion ?: 0) + points.hashCode()
+        if (identity == drawnRouteIdentity) return
+
+        canonicalRouteLine?.remove()
+        routeOriginMarker?.remove()
+        routeDestinationMarker?.remove()
+        canonicalRouteLine = map.addPolyline(
+            PolylineOptions().addAll(points).color(Color.rgb(25, 115, 232)).width(13f),
+        )
+        routeOriginMarker = map.addMarker(MarkerOptions().position(points.first()).title("Start"))
+        routeDestinationMarker = map.addMarker(
+            MarkerOptions().position(points.last()).title(ride.destinationName),
+        )
+        val bounds = LatLngBounds.builder().apply { points.forEach(::include) }.build()
+        runCatching { map.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 72)) }
+        drawnRouteIdentity = identity
+    }
+
+    private fun currentGroupStop(): Pair<NativeRideState, String>? {
+        val ride = CarRuntimeBridge.current()?.latestSnapshot()?.ride ?: return null
+        if (ride.rideStatus != "active") return null
+        val stopIndex = ride.nextStopIndex ?: return null
+        if (ride.routeVersion == null || stopIndex !in ride.waypointNames.indices) return null
+        return ride to ride.waypointNames[stopIndex]
+    }
+
+    private fun shouldShowRouteChange(groupStop: Pair<NativeRideState, String>?): Boolean {
+        val ride = CarRuntimeBridge.current()?.latestSnapshot()?.ride ?: return false
+        return ride.rideStatus == "active" && !(groupStop != null && groupStop.first.role == "leader")
     }
 
     private fun distanceFor(meters: Long, isKilometers: Boolean): Distance =
@@ -238,6 +365,19 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
 
     private fun dispatch(action: Map<String, Any?>) {
         RideAlertBridge.current()?.dispatchAction(action)
+    }
+
+    private fun showMessageScreen() {
+        screenManager.push(
+            RideGetherMessageScreen(
+                carContext,
+                messages = messageHistory.toList(),
+                onPresetSelected = { code ->
+                    dispatch(mapOf("type" to "selectPreset", "presetCode" to code))
+                },
+                onCustomRequested = { RideGetherVoiceReplyPrompt.show(carContext) },
+            ),
+        )
     }
 
     private fun attachCarSosObserver() {
@@ -430,23 +570,29 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
         fun buildActionStrip(
             icons: Map<RideGetherAutoAction, CarIcon?>,
             navigationAudioMuted: Boolean,
+            carApiLevel: Int,
             onSos: () -> Unit,
             onMessage: () -> Unit,
             onToggleAudio: () -> Unit,
-            onEndNavigation: () -> Unit,
+            onRideOptions: () -> Unit,
         ): ActionStrip {
             val callbacks =
                 mapOf(
                     RideGetherAutoAction.SOS to onSos,
                     RideGetherAutoAction.MESSAGE to onMessage,
                     RideGetherAutoAction.TOGGLE_AUDIO to onToggleAudio,
-                    RideGetherAutoAction.END_NAVIGATION to onEndNavigation,
+                    RideGetherAutoAction.RIDE_OPTIONS to onRideOptions,
                 )
             val builder = ActionStrip.Builder()
             for (spec in RideGetherActionStripSpec.actions(navigationAudioMuted)) {
                 builder.addAction(
                     Action.Builder()
-                        .apply { icons[spec.id]?.let(::setIcon) }
+                        .apply {
+                            icons[spec.id]?.let(::setIcon)
+                            if (RideGetherActionStripSpec.supportsPersistentActions(carApiLevel)) {
+                                setFlags(Action.FLAG_IS_PERSISTENT)
+                            }
+                        }
                         .setTitle(spec.title)
                         .setOnClickListener(requireNotNull(callbacks[spec.id]))
                         .build()
@@ -459,20 +605,32 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
             icons: Map<RideGetherMapAction, CarIcon>,
             onZoomOut: () -> Unit,
             onZoomIn: () -> Unit,
+            showRouteChange: Boolean = true,
+            onChangeRoute: () -> Unit = {},
+            showGroupStop: Boolean = false,
+            carApiLevel: Int,
+            onGroupStop: () -> Unit = {},
         ): ActionStrip {
             val callbacks =
                 mapOf(
                     RideGetherMapAction.ZOOM_OUT to onZoomOut,
                     RideGetherMapAction.ZOOM_IN to onZoomIn,
+                    RideGetherMapAction.CHANGE_ROUTE to onChangeRoute,
+                    RideGetherMapAction.GROUP_STOP to onGroupStop,
                 )
             val builder = ActionStrip.Builder()
-            for (action in RideGetherMapActionStripSpec.actions) {
+            for (action in RideGetherMapActionStripSpec.actions(showRouteChange, showGroupStop)) {
                 if (action == RideGetherMapAction.PAN) {
                     builder.addAction(Action.PAN)
                 } else {
                     builder.addAction(
                         Action.Builder()
                             .setIcon(requireNotNull(icons[action]))
+                            .apply {
+                                if (RideGetherActionStripSpec.supportsPersistentActions(carApiLevel)) {
+                                    setFlags(Action.FLAG_IS_PERSISTENT)
+                                }
+                            }
                             .setOnClickListener(requireNotNull(callbacks[action]))
                             .build()
                     )
@@ -525,6 +683,7 @@ internal class RideGetherNavigationStopCoordinator(
     private val stopLocally: () -> Unit,
     private val notifyHostEnded: () -> Unit,
     private val dispatchEnd: () -> Unit,
+    private val exitCar: () -> Unit = {},
 ) {
     private var stopped = false
 
@@ -534,39 +693,85 @@ internal class RideGetherNavigationStopCoordinator(
         stopLocally()
         notifyHostEnded()
         dispatchEnd()
+        exitCar()
         return true
     }
 }
 
 /** One of the four driver-safe navigation-template actions. */
-enum class RideGetherAutoAction { SOS, MESSAGE, TOGGLE_AUDIO, END_NAVIGATION }
+enum class RideGetherAutoAction { SOS, MESSAGE, TOGGLE_AUDIO, RIDE_OPTIONS }
 
 data class RideGetherAutoActionSpec(val id: RideGetherAutoAction, val title: String)
 
 /** Pure action order/titles, independently testable without any androidx.car.app types. */
 object RideGetherActionStripSpec {
-    /** SOS, Message, mute/unmute, End navigation — exact order required by the design spec. */
+    fun supportsPersistentActions(carApiLevel: Int): Boolean = carApiLevel >= 5
+
     fun actions(navigationAudioMuted: Boolean): List<RideGetherAutoActionSpec> =
-        listOf(
-            RideGetherAutoActionSpec(RideGetherAutoAction.SOS, "SOS"),
-            RideGetherAutoActionSpec(RideGetherAutoAction.MESSAGE, "Message"),
-            RideGetherAutoActionSpec(
+        buildList {
+            add(RideGetherAutoActionSpec(RideGetherAutoAction.SOS, "SOS"))
+            add(RideGetherAutoActionSpec(RideGetherAutoAction.RIDE_OPTIONS, "Options"))
+            add(RideGetherAutoActionSpec(
                 RideGetherAutoAction.TOGGLE_AUDIO,
                 if (navigationAudioMuted) "Unmute" else "Mute",
-            ),
-            RideGetherAutoActionSpec(RideGetherAutoAction.END_NAVIGATION, "End navigation"),
-        )
+            ))
+            add(RideGetherAutoActionSpec(RideGetherAutoAction.MESSAGE, "Message"))
+        }
 }
 
-enum class RideGetherMapAction { PAN, ZOOM_OUT, ZOOM_IN }
+internal enum class RideGetherRideOption { ROUTE, GROUP_STOP, MESSAGE, END_NAVIGATION }
+
+internal data class RideGetherRideOptionSpec(val id: RideGetherRideOption, val title: String)
+
+internal object RideGetherRideOptionsSpec {
+    fun actions(canChangeRoute: Boolean, canManageStop: Boolean, isLeader: Boolean): List<RideGetherRideOptionSpec> =
+        buildList {
+            if (canChangeRoute) {
+                add(RideGetherRideOptionSpec(
+                    RideGetherRideOption.ROUTE,
+                    if (isLeader) "Change route or destination" else "Suggest route or destination",
+                ))
+            }
+            if (canManageStop) add(RideGetherRideOptionSpec(RideGetherRideOption.GROUP_STOP, "Manage group stop"))
+            add(RideGetherRideOptionSpec(RideGetherRideOption.MESSAGE, "Message"))
+            add(RideGetherRideOptionSpec(RideGetherRideOption.END_NAVIGATION, "End navigation"))
+        }
+}
+
+internal class RideGetherRideOptionsScreen(
+    carContext: CarContext,
+    private val options: List<RideGetherRideOptionSpec>,
+    private val onAction: (RideGetherRideOption) -> Unit,
+) : Screen(carContext) {
+    override fun onGetTemplate(): Template {
+        val list = ItemList.Builder()
+        options.forEach { option ->
+            list.addItem(Row.Builder().setTitle(option.title).setOnClickListener { onAction(option.id) }.build())
+        }
+        return ListTemplate.Builder()
+            .setHeader(Header.Builder().setStartHeaderAction(Action.BACK).setTitle("Ride options").build())
+            .setSingleList(list.build())
+            .build()
+    }
+}
+
+enum class RideGetherMapAction { PAN, ZOOM_OUT, ZOOM_IN, CHANGE_ROUTE, GROUP_STOP }
 
 object RideGetherMapActionStripSpec {
-    val actions =
-        listOf(
-            RideGetherMapAction.PAN,
-            RideGetherMapAction.ZOOM_OUT,
-            RideGetherMapAction.ZOOM_IN,
-        )
+    fun actions(
+        showRouteChange: Boolean = true,
+        showGroupStop: Boolean = false,
+    ): List<RideGetherMapAction> =
+        buildList {
+            add(RideGetherMapAction.PAN)
+            add(RideGetherMapAction.ZOOM_OUT)
+            add(RideGetherMapAction.ZOOM_IN)
+            if (showGroupStop) {
+                add(RideGetherMapAction.GROUP_STOP)
+            } else if (showRouteChange) {
+                add(RideGetherMapAction.CHANGE_ROUTE)
+            }
+        }
 }
 
 private fun iconFor(context: Context, resId: Int): CarIcon =

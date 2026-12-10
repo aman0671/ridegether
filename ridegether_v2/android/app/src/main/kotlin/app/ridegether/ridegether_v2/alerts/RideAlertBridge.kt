@@ -3,6 +3,8 @@ package app.ridegether.ridegether_v2.alerts
 import android.content.Context
 import android.content.pm.PackageManager
 import android.Manifest
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
 import io.flutter.plugin.common.BinaryMessenger
@@ -21,6 +23,7 @@ class RideAlertBridge private constructor(private val context: Context) :
     private val carSosProjection = CarSosProjectionCache()
     private val carSosObservers = CarSosPresentationObservers()
     private val carMessageObservers = CarMessagePresentationObservers()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var eventSink: EventChannel.EventSink? = null
     private val pendingActions = mutableListOf<Map<String, Any?>>()
 
@@ -96,19 +99,7 @@ class RideAlertBridge private constructor(private val context: Context) :
                 "startRide" -> {
                     val rideId = requireNotNull(call.argument<String>("rideId")) { "rideId is required" }
                     val memberId = requireNotNull(call.argument<String>("memberId")) { "memberId is required" }
-                    check(RideAlertForegroundReadiness.activityVisible) {
-                        "Ride alerts can only start while RideGether is visible."
-                    }
-                    val locationGranted =
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
-                            PackageManager.PERMISSION_GRANTED ||
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
-                            PackageManager.PERMISSION_GRANTED
-                    check(locationGranted) { "Location permission is required before ride alerts start." }
-                    store.rideId = rideId
-                    store.memberId = memberId
-                    startService(RideAlertService.intentForStart(context, rideId, memberId))
-                    result.success(null)
+                    startRideWhenVisible(rideId, memberId, result)
                 }
                 "stopRide" -> {
                     startService(RideAlertService.intentForStop(context))
@@ -217,6 +208,38 @@ class RideAlertBridge private constructor(private val context: Context) :
             }
         } catch (error: Throwable) {
             result.error("ride_alert_error", error.message, null)
+        }
+    }
+
+    private fun startRideWhenVisible(rideId: String, memberId: String, result: MethodChannel.Result) {
+        lateinit var timeout: Runnable
+        val start: () -> Unit = {
+            mainHandler.removeCallbacks(timeout)
+            try {
+                check(RideAlertForegroundReadiness.activityVisible) {
+                    "Ride alerts can only start while RideGether is visible."
+                }
+                val locationGranted =
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                        PackageManager.PERMISSION_GRANTED ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                        PackageManager.PERMISSION_GRANTED
+                check(locationGranted) { "Location permission is required before ride alerts start." }
+                store.rideId = rideId
+                store.memberId = memberId
+                startService(RideAlertService.intentForStart(context, rideId, memberId))
+                result.success(null)
+            } catch (error: Throwable) {
+                result.error("ride_alert_error", error.message, null)
+            }
+        }
+        timeout = Runnable {
+            if (RideAlertForegroundReadiness.cancel(start)) {
+                result.error("ride_alert_foreground_required", "Open RideGether on the phone to resume alerts.", null)
+            }
+        }
+        if (RideAlertForegroundReadiness.whenVisible(start)) {
+            mainHandler.postDelayed(timeout, 5000)
         }
     }
 

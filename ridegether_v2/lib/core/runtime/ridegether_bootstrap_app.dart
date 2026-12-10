@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app.dart';
 import '../theme/ride_gether_theme.dart';
@@ -27,16 +28,45 @@ class RideGetherBootstrapApp extends StatefulWidget {
   State<RideGetherBootstrapApp> createState() => _RideGetherBootstrapAppState();
 }
 
-class _RideGetherBootstrapAppState extends State<RideGetherBootstrapApp> {
+class _RideGetherBootstrapAppState extends State<RideGetherBootstrapApp>
+    with WidgetsBindingObserver {
   RideGetherRuntime? _runtime;
   bool _loading = true;
   bool _retryable = false;
+  bool _retryWhenForeground = false;
+  int _resumeGeneration = 0;
+  int? _retriedResumeGeneration;
   int _attempt = 0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_start());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _resumeGeneration++;
+      _retryForegroundStart();
+    }
+  }
+
+  void _retryForegroundStart() {
+    if (!_retryWhenForeground ||
+        _loading ||
+        _retriedResumeGeneration == _resumeGeneration) {
+      return;
+    }
+    _retriedResumeGeneration = _resumeGeneration;
+    unawaited(_start());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   Future<void> _start() async {
@@ -45,6 +75,7 @@ class _RideGetherBootstrapAppState extends State<RideGetherBootstrapApp> {
       setState(() {
         _loading = true;
         _retryable = false;
+        _retryWhenForeground = false;
       });
     }
     try {
@@ -54,14 +85,20 @@ class _RideGetherBootstrapAppState extends State<RideGetherBootstrapApp> {
         _runtime = runtime;
         _loading = false;
       });
-    } on Object {
+    } on Object catch (error) {
       if (!mounted || attempt != _attempt) return;
       setState(() {
         _loading = false;
         _retryable = widget.bootstrap.snapshot.availableActions.contains(
           'retryBootstrap',
         );
+        _retryWhenForeground =
+            error is PlatformException &&
+            error.code == 'ride_alert_foreground_required';
       });
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        _retryForegroundStart();
+      }
     }
   }
 
@@ -93,7 +130,9 @@ class _RideGetherBootstrapAppState extends State<RideGetherBootstrapApp> {
                         ),
                         const SizedBox(height: 12),
                         Text(
-                          _retryable
+                          _retryWhenForeground
+                              ? 'Open RideGether on your phone to resume ride alerts.'
+                              : _retryable
                               ? 'Check your connection, then try again.'
                               : 'Check the app configuration and install the latest build.',
                           textAlign: TextAlign.center,

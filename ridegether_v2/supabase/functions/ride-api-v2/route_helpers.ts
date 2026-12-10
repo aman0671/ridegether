@@ -30,6 +30,7 @@ export type RouteCandidate = {
   encodedPolyline: string;
   distanceM: number;
   durationS: number;
+  legDurationsS?: number[];
 };
 
 type FetchLike = typeof fetch;
@@ -158,6 +159,58 @@ export async function searchPlaces(
     }));
 }
 
+export async function searchPlacesAlongRoute(
+  input: string,
+  encodedPolyline: string,
+  origin: LatLng,
+  apiKey: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<PlaceDetails[]> {
+  const response = await fetchImpl(
+    "https://places.googleapis.com/v1/places:searchText",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": apiKey,
+        "X-Goog-FieldMask": "places.id,places.displayName,places.location",
+      },
+      body: JSON.stringify({
+        textQuery: input,
+        pageSize: 5,
+        languageCode: "en",
+        searchAlongRouteParameters: { polyline: { encodedPolyline } },
+        routingParameters: {
+          origin: { latitude: origin.lat, longitude: origin.lng },
+        },
+      }),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(
+      `Places along-route search failed with status ${response.status}`,
+    );
+  }
+  const data = await response.json();
+  const results: PlaceDetails[] = [];
+  for (const place of Array.isArray(data.places) ? data.places : []) {
+    const lat = place?.location?.latitude;
+    const lng = place?.location?.longitude;
+    const name = place?.displayName?.text;
+    if (
+      typeof place?.id !== "string" || !place.id ||
+      typeof name !== "string" || !name.trim() ||
+      typeof lat !== "number" || !Number.isFinite(lat) || Math.abs(lat) > 90 ||
+      typeof lng !== "number" || !Number.isFinite(lng) || Math.abs(lng) > 180
+    ) continue;
+    if (!results.some((result) => result.placeId === place.id)) {
+      results.push({ placeId: place.id, name, lat, lng });
+    }
+    if (results.length === 5) break;
+  }
+  return results;
+}
+
 export async function getPlace(
   placeId: string,
   sessionToken: string,
@@ -206,6 +259,7 @@ export async function computeRouteCandidates(
   travelMode: TravelMode,
   apiKey: string,
   fetchImpl: FetchLike = fetch,
+  intermediates: PlaceDetails[] = [],
 ): Promise<RouteCandidate[]> {
   const response = await fetchImpl(
     "https://routes.googleapis.com/directions/v2:computeRoutes",
@@ -215,11 +269,14 @@ export async function computeRouteCandidates(
         "Content-Type": "application/json",
         "X-Goog-Api-Key": apiKey,
         "X-Goog-FieldMask":
-          "routes.routeToken,routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline",
+          "routes.routeToken,routes.distanceMeters,routes.duration,routes.legs.duration,routes.polyline.encodedPolyline",
       },
       body: JSON.stringify({
         origin: routeWaypoint(origin),
         destination: routeWaypoint(destination),
+        ...(intermediates.length > 0
+          ? { intermediates: intermediates.map(routeWaypoint) }
+          : {}),
         travelMode,
         // Match the exhaustive live-traffic routing mode used by the Google
         // Maps website and mobile app. TRAFFIC_AWARE applies latency-saving
@@ -246,11 +303,30 @@ export async function computeRouteCandidates(
           ?.encodedPolyline,
       )
     )
-    .map((route: Record<string, unknown>) => ({
-      routeToken: route.routeToken as string,
-      encodedPolyline: (route.polyline as Record<string, unknown>)
-        .encodedPolyline as string,
-      distanceM: Number(route.distanceMeters),
-      durationS: parseDurationSeconds(route.duration as string),
-    }));
+    .map((route: Record<string, unknown>) => {
+      const legs = Array.isArray(route.legs) ? route.legs : [];
+      let legDurationsS: number[] | undefined;
+      if (legs.length === intermediates.length + 1) {
+        const durations = legs.map((leg: Record<string, unknown>) => {
+          if (typeof leg.duration !== "string") return null;
+          try {
+            const seconds = parseDurationSeconds(leg.duration);
+            return seconds > 0 ? seconds : null;
+          } catch {
+            return null;
+          }
+        });
+        if (durations.every((seconds): seconds is number => seconds !== null)) {
+          legDurationsS = durations;
+        }
+      }
+      return {
+        routeToken: route.routeToken as string,
+        encodedPolyline: (route.polyline as Record<string, unknown>)
+          .encodedPolyline as string,
+        distanceM: Number(route.distanceMeters),
+        durationS: parseDurationSeconds(route.duration as string),
+        ...(legDurationsS ? { legDurationsS } : {}),
+      };
+    });
 }

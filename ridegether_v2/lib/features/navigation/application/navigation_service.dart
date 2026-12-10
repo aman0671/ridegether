@@ -23,6 +23,21 @@ abstract interface class NavigationAudioController {
   Future<void> setAudioMuted(bool muted);
 }
 
+class NavigationWaypointArrival {
+  const NavigationWaypointArrival({
+    required this.routeVersion,
+    required this.stopIndex,
+  });
+
+  final int routeVersion;
+  final int stopIndex;
+}
+
+abstract interface class NavigationWaypointProgressSource {
+  Stream<NavigationWaypointArrival> get waypointArrivals;
+  Future<void> continueToNextWaypoint();
+}
+
 enum NavigationErrorCode {
   termsNotAccepted,
   locationUnavailable,

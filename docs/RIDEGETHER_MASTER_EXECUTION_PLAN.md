@@ -24,13 +24,13 @@ Source/canonical pushed HEAD: `e2a4c6e27c820f97f858a6a3f6558ccf950cea57`
 
 Primary dirty worktree HEAD at inspection: `df002a905e5d973cee988dde47b4f51083c2c77f`
 
-Current Active Task: `RG-003` — Verify Android Auto message and SOS behavior with two riders
+Current Active Task: RG-016 implementation/verification; phone QR scan and leader car-side QR sharing are implemented, with physical scan/App Link and fallback evidence outstanding.
 
-Next Ready Task: `RG-021` — Perform release security and privacy hardening review
+Next Ready Task: None; complete RG-016 phone/DHU validation and remaining owner/device gates before promoting dependent tasks. RG-039 remains VERIFYING.
 
 Current Blocker: RG-010 key restrictions, quotas, budget alerts, debug navigation, and Play-installed startup are verified; completion still requires Payments-profile country confirmation, classification of three additional Android SHA-1 registrations, browser-key disposition, and Play-installed Maps/Navigation execution after the compatible production backend/release-candidate gates
 
-Last Completed Task: `RG-043` — Android Auto rider-marker size matched to phone and physically verified on 2026-11-16
+Last Completed Task: `RG-005` — Direct Android Auto Create/Join design approved on 2026-12-02; RG-043 remains VERIFYING
 
 After initial approval, task IDs, titles, goals, scope, descriptions, priorities, dependencies, execution order, exit criteria, and verification requirements are immutable. Later work may update only status, evidence, dates, commit IDs, test results, blocker state, and short notes unless the user explicitly approves a plan amendment. Every new task requires an approved amendment and the next unused sequential `RG-xxx` identifier. Existing completed work is preserved and is not repeated unless new evidence proves a regression.
 
@@ -103,12 +103,12 @@ This table counts only numbered `RG-xxx` roadmap tasks. It does not count the co
 
 | Status | Count |
 |---|---:|
-| DONE | 5 |
+| DONE | 6 |
 | IN PROGRESS | 1 |
-| READY | 2 |
-| BLOCKED | 14 |
-| PENDING | 13 |
-| VERIFYING | 2 |
+| READY | 0 |
+| BLOCKED | 13 |
+| PENDING | 10 |
+| VERIFYING | 7 |
 | DEFERRED | 6 |
 | **Total open roadmap tasks** | **43** |
 
@@ -198,10 +198,11 @@ These capabilities are part of the accepted baseline. A later task may test or e
 - Completed: 2026-11-16
 - Commit: —
 - Notes: Approved as plan amendment 2 on 2026-11-16. Phone remains on the existing `2.0` default and Android Auto uses `3.0`. No backend, version, release, production, commit, or push action is included.
+- Evidence update (2026-12-04): Added a loopback-only local PowerShell gate runner, a repository-root VS Code task, and `.github/workflows/quality-gates.yml` for push, pull-request, and manual CI triggers. The full local gate runner exited 0: Flutter analysis/506 tests, Deno format/lint/143 tests, local pgTAP/157 assertions, Android unit tests/release lint, website/39 tests, and whitespace check all passed. GitHub CI is not yet triggered because this workflow has not been pushed. The automation does not implement roadmap work or satisfy DHU, Maps-key, release, production, store, or vehicle evidence.
 
 ### RG-003 — Verify Android Auto message and SOS behavior with two riders
 
-- Status: `[~] IN PROGRESS`
+- Status: `[!] BLOCKED`
 - Priority: P0
 - Workstream: Android Auto and messaging
 - Release Gate: YES
@@ -214,7 +215,7 @@ These capabilities are part of the accepted baseline. A later task may test or e
 - Started: —
 - Completed: —
 - Commit: —
-- Notes: The automated contract is baseline-complete; this task supplies missing device evidence.
+- Notes: The automated contract is baseline-complete; this task supplies missing device evidence. Physical verification is deferred to the other laptop under plan amendment 3; no device result is claimed here.
 
 ### RG-004 — Complete Task 9 Android Auto end-to-end validation
 
@@ -235,24 +236,24 @@ These capabilities are part of the accepted baseline. A later task may test or e
 
 ### RG-005 — Design direct Android Auto Create and Join
 
-- Status: `[!] BLOCKED`
+- Status: `[x] DONE`
 - Priority: P1
 - Workstream: Android Auto design
 - Release Gate: YES
 - Goal: Define a safe car-native convenience flow after the phone-prepared release flow is proven.
 - Scope: Destination search, route selection, ride-code entry, recent rides/routes, voice input boundaries, parked/driving restrictions, template limits, text/input limits, authentication and setup gates, failure/recovery states, and bounded screen stack. Preserve Dart authority and operation idempotency.
-- Dependencies: `RG-004` GREEN.
+- Dependencies: `RG-004` remains a device-validation/release dependency. Under plan amendment 3, its device evidence no longer blocks RG-005 design or RG-006 implementation; the approved RG-005 design remains required before RG-006 implementation.
 - Exit criteria: Reviewed specification and implementation plan with templates, state transitions, restrictions, accessibility, failure states, test plan, and explicit out-of-scope items.
 - Verification: Design review against Android for Cars navigation/template requirements and current architecture contracts.
-- Evidence: Pending.
-- Started: —
-- Completed: —
+- Evidence: Approved design is recorded in `docs/superpowers/specs/2026-12-02-android-auto-direct-create-join-design.md`; implementation sequencing and evidence deferral are authorized by amendment 3.
+- Started: 2026-12-02
+- Completed: 2026-12-02
 - Commit: —
-- Notes: Design only. No template implementation within this task.
+- Notes: Design only. No template implementation within this task. Existing RG-005/006 definitions and downstream dependencies remain unchanged.
 
 ### RG-006 — Implement direct Android Auto Create and Join
 
-- Status: `[!] BLOCKED`
+- Status: `[?] VERIFYING`
 - Priority: P1
 - Workstream: Android Auto
 - Release Gate: YES
@@ -261,8 +262,9 @@ These capabilities are part of the accepted baseline. A later task may test or e
 - Dependencies: Approved and complete `RG-005`.
 - Exit criteria: Approved flow implemented; automated foundation and feature gates pass; DHU validation passes; phone-prepared flow remains green.
 - Verification: Flutter/Android/backend/database focused tests, full affected suites, DHU parked/driving cases, recovery and concurrency cases.
-- Evidence: Pending.
-- Started: —
+- Evidence: Implementation started under amendments 3 and 4. Flutter 3.47.9, Dart, JDK 17, Android SDK/DHU, Deno, and Supabase CLI were installed locally. On 2026-12-03, Flutter analysis passed and 495 Flutter tests passed; Android unit tests passed 92/92 and release lint passed on the compatible toolchain. Focused Dart and native tests cover out-of-order direct-car search and preview results and screen callback ordering. The Android 9 phone's Android Auto setup explicitly reported the phone is no longer supported. On 2026-12-03, the full Flutter suite passed 506 tests with clean analysis; Android unit tests and release lint passed; Deno route/API format and lint passed with 143 tests. Shared waypoint arrival/wait/resume/skip, per-member arrival projection, phone retry idempotency, and SQL readiness-error mapping are covered by focused Dart, Edge, and Android tests. On 2026-12-04, Docker Desktop 29.10.1 was used for the isolated migration chain; the complete seven-file pgTAP suite passed 157 assertions, and two waypoint migration syntax errors were corrected. The current authorized phone is Xiaomi 23122PCD1I on Android 15/API 35; Android Auto 18.1.664444-release and the local DHU executable are present. A fresh debug APK with local Supabase defines built successfully after a debug-only cleartext manifest override; after enabling Install via USB, ADB installed and launched it to the Create/Join home screen. No account or ride was created. Local Supabase and the local `ride-api-v2` Edge Function are currently serving with ADB reverse on port 54321. The APK still uses the placeholder Maps key. DHU flows, live route search/creation, and isolated Edge/Maps credential configuration remain pending.
+- Additional evidence (2026-12-06): The S23 local-only build supports typed origin/destination search and map-backed route selection. DHU Create/Start and canonical route-overlay propagation were observed. Current automated evidence is 517 Flutter tests, 146 Edge tests, 157 pgTAP assertions, Android unit/release lint, 39 website tests, and clean Flutter analysis. Phone-prepared QR-derived Join handoff is covered by a widget test. Full live sign-off is blocked by pending Google Navigation first-use consent on the phone; that consent was not accepted on the user's behalf. Car control interaction, guidance, driving restrictions, recovery, and physical QR scanning remain unverified. See `docs/quality/ANDROID_RELEASE_CHECKLIST.md` for the feature-parity matrix and remaining implementation gaps. No production rollout, commit, or publication occurred.
+- Started: 2026-12-02
 - Completed: —
 - Commit: —
 - Notes: Standalone Android Auto ride setup means routine Create and Join can be completed on the car display after initial phone setup and permissions. Android Auto uses the connected phone for projection and the shared ride runtime. A version bump, commit, push, or release requires its own authorization at delivery time.
@@ -282,7 +284,7 @@ These capabilities are part of the accepted baseline. A later task may test or e
 - Started: 2026-11-15
 - Completed: 2026-11-15
 - Commit: —
-- Notes: This task organizes validation; it does not mark unexecuted device tests as passed. Raw traces and private data remain outside Git under the documented evidence convention.
+- Notes: This task organizes validation; it does not mark unexecuted device tests as passed. Raw traces and private data remain outside Git under the documented evidence convention. On 2026-12-04, `scripts/run-local-gates.ps1`, the VS Code test task, and `.github/workflows/quality-gates.yml` were added; the completed local run passed Flutter analysis/506 tests, Deno format/lint/143 tests, local pgTAP/157 assertions, Android unit/release lint, website/39 tests, and whitespace check. GitHub CI remains untriggered until the workflow is pushed. Automated gates do not implement roadmap work or satisfy DHU, Maps-key, production, store, or vehicle evidence.
 
 ### RG-008 — Produce the navigation capability and gap matrix
 
@@ -409,7 +411,7 @@ These capabilities are part of the accepted baseline. A later task may test or e
 - Dependencies: `RG-008`, `RG-009`, and approved active-route change contract.
 - Exit criteria: One authoritative destination/route/stop version wins; stale writes cannot overwrite it; a failed replacement retains the prior usable route; leader changes do not end or recreate the ride; connected, reconnecting, late-joining, phone, and Android Auto clients recover the current destination, remaining stops, and route version with group state intact.
 - Verification: Migration/pgTAP, Edge authorization/idempotency tests, concurrent replacement tests, continuity assertions for membership/messages/location/SOS, Flutter repository/controller tests, and isolated multi-client integration runs.
-- Evidence: On 2026-11-29, the publish clone gained a read-only leader route preview and an isolated, tested database transaction for active-route replacement. Deno passed 143 tests and the rolled-back migration/pgTAP run passed 14 assertions. The Edge confirmation path, concurrent and multi-client integration, and mobile/Android Auto controls remain open. See `docs/superpowers/plans/2026-11-29-active-route-preview.md`.
+- Evidence: On 2026-11-29, the publish clone gained a read-only leader route preview and an isolated, tested database transaction for active-route replacement. Deno passed 143 tests and the rolled-back migration/pgTAP run passed 14 assertions. On 2026-12-03, targeted client tests cover preserving active ride state during replacement failure, terminal membership errors, and convergence on newer consistent route versions. Edge tests cover snapshot consistency, stable replay after later route changes, and base-version waypoint previews; the affected Edge route/contract suites passed 140 tests. The full Flutter suite passed 499 tests and Android unit tests passed 93/93 with release lint clean. Database migration/pgTAP, concurrent and multi-client integration, and physical mobile/Android Auto controls remain open for the current worktree. See `docs/superpowers/plans/2026-11-29-active-route-preview.md`.
 - Started: —
 - Completed: —
 - Commit: —
@@ -434,7 +436,7 @@ These capabilities are part of the accepted baseline. A later task may test or e
 
 ### RG-016 — Add verified ride deep links and app links
 
-- Status: `[ ] PENDING`
+- Status: `[~] IN PROGRESS`
 - Priority: P2
 - Workstream: Platform integration
 - Release Gate: YES
@@ -443,11 +445,24 @@ These capabilities are part of the accepted baseline. A later task may test or e
 - Dependencies: Website deployment ownership; stable Join flow; iOS capability when testing iOS.
 - Exit criteria: The app renders a scannable code for the exact share URL; installed apps reach a validated Join preview on cold and warm launch; missing apps reach a safe website/store fallback; waiting and active rides join idempotently; already-member handling is safe; invalid, malformed, expired, ended, duplicate, and hostile inputs cannot bypass validation or authorization.
 - Verification: QR encode/decode round-trip tests, parser/router/security tests, Android domain verification, scanner/device/browser matrix, cold/warm launch, waiting/active/already-member cases, website fallback, and later Android/iOS cross-platform scans.
-- Evidence: Pending.
-- Started: —
+- Evidence: The phone renders the canonical HTTPS Join QR and scans it through the hardened parser; QR-derived phone Join previews before explicit Join. Android Auto now offers leader-only QR display in the waiting room before Start and at an all-arrived active group stop; followers and en-route leaders cannot open it. The waiting-room QR remains available before route selection, while stop editing remains route-gated. Native input is an empty `getJoinQr` command; Dart authorizes and sends only bounded QR modules generated by the same cached encoder and exact `https://ridegether.netlify.app/?ride=...` payload used by the phone. Tests cover QR generation/link format, waiting/all-arrived authorization, follower/en-route denial, empty native payload validation and car flow actions. All aggregate local gates pass with 539 Flutter tests, 170 Edge tests, 362 database assertions across twelve files, Android unit/release lint and 40 website tests. The updated debug APK is installed on the S23 at unchanged version code 25 with the existing restricted signer. DHU has connected over ADB/TLS and the app opens on the phone, but the car QR screen has not been visually inspected and no second phone has scanned it. Cold/warm App Links, Android domain verification, browser fallback, ended/already-member live cases and iOS Universal Link evidence remain open; no production association/deployment or consent was accepted. RG-016 remains IN PROGRESS, not DONE.
+- Additional evidence (2026-12-06): After the aggregate gates passed (539 Flutter, 170 Edge, 362 pgTAP assertions, Android tests/release lint, 40 website tests), the QR-capable APK was rebuilt and installed on the S23 at unchanged version code 25 with the restricted signer. The dismissible Secure your account reminder was closed without signing in or accepting Navigation consent. ADB DHU TLS connects, but the workstation is at the Windows lock screen; no visual car QR check or second-phone scan was possible. RG-016 remains IN PROGRESS.
+- Started: 2026-12-06
 - Completed: —
 - Commit: —
 - Notes: Ride-code or link support alone is not QR support. Production association/fallback deployment is separately approval-gated.
+- Additional evidence (2026-12-07): The S23 Secure your account reminder was dismissed using its explicit close control; no sign-in or Navigation consent was accepted. The updated car QR APK was installed at version code 25 with the restricted signer. DHU remains ADB/TLS-connected, but the workstation is at the Windows lock screen and no second phone is available, so no car-screen QR image or scan was verified. Local gates remain green at 539 Flutter, 170 Edge, and 362 database tests/assertions plus Android lint/unit tests and 40 website tests. RG-016 stays IN PROGRESS.
+- Additional evidence (2026-12-07): On the installed S23 build, `pm get-app-links` reported domain-verification state `1024` for `ridegether.netlify.app`; resolving a canonical HTTPS ride URL returned the system resolver, not a direct RideGether launch. A read-only request to the public `/.well-known/assetlinks.json` endpoint returned HTTP 404. This does not satisfy Android App Links verification; production association deployment remains approval-gated. A focused test now rasterizes the generated modules using the car image size and quiet-zone geometry and independently decodes two examples with ZXing to the exact canonical Join URL; all six Join-link tests pass. This does not verify actual car rendering or a physical scan.
+- Additional evidence (2026-12-07): The local website previously accepted the first of multiple `ride` query parameters and automatically previewed malformed input. Its query parser now rejects duplicate or malformed codes and normalizes valid codes like the app before the automatic preview. All 41 website tests pass. An isolated Playwright check with local files, a mocked preview response and external requests blocked showed valid links reaching Join preview on desktop and mobile, and duplicate or malformed links making no preview call. This local change has not been deployed and does not establish production fallback or real-backend Join verification.
+- Additional evidence (2026-12-07): S23 explicit-component testing exposed three link-routing defects: Flutter's default Android handler competed with `app_links`; the bootstrap's earlier Supabase listener could consume the initial broadcast before the app subscribed; and an already-open Join screen retained the previous code on a new link. The local fix disables the competing handler, recovers the latest startup link once without overriding a newer stream event, and refreshes the Join code and preview while rejecting stale preview results. The full Flutter suite passed 541 tests; Android unit tests and release lint passed. The loopback-only debug APK was update-installed at version 25 with the existing signer. Explicit cold and warm intents displayed the expected normalized codes, and a duplicate-parameter intent left the current code unchanged. With the local Edge runtime stopped, preview returned an error; no Join was submitted. These tests do not establish verified domain resolution, a successful live preview, physical QR scanning, authentication callback behavior on a device, or iOS behavior. RG-016 remains IN PROGRESS.
+- Additional evidence (2026-12-07): With the Edge function served against loopback Supabase and a uniquely identified disposable local ride, S23 explicit-component links displayed the real waiting-ride preview on warm and cold launch, displayed the active-ride preview after a local fixture state change, and rejected the ended ride with Join disabled. The fixture had zero memberships; no Join was submitted. The test ride and test user were removed and verified absent, and the temporary Edge runtime was stopped. These explicit intents do not verify Android domain association, actual ride joining, physical QR scans, or production behavior.
+- Additional evidence (2026-12-07): The Android manifest now declares the parser-supported legacy `/ride/<code>` path. On the update-installed loopback APK, package-scoped intent queries matched canonical and legacy URLs but not an unrelated host or path; a package-targeted legacy link opened Join with a normalized code. Android unit tests and release lint passed. The local website now has a single-segment legacy path rewrite and validates path codes before preview. Website contract tests and an isolated browser check with mocked preview and intercepted files covered valid, malformed and ambiguous inputs. Netlify CLI's offline redirect engine served identical root HTML for a valid legacy path and returned 404 for encoded delimiters, extra segments and unrelated paths; Edge Functions were disabled for this static-only check. The integrated browser could not connect through its request routing to that server, so the real engine and page behavior were checked separately. No website deployment occurred; verified domain resolution and physical scans remain outstanding.
+- Additional evidence (2026-12-07): Added a confirmation-protected waiting-room Leave action for riders using the existing leave API; a leader does not see this rider-only action, cancellation sends no request, and a failed leave retains the waiting screen with an error. On the S23 against an isolated loopback ride and synthetic leader, the phone joined the waiting ride, repeated Join as an existing member without creating a duplicate active membership, left, rejoined, and left again. The database confirmed zero active test riders after each leave; the disposable ride and leader were removed and verified absent. The temporary Edge runtime was stopped and the phone returned to Home. All 543 Flutter tests passed. This does not establish active-ride late Join, verified App Links, cross-device QR scanning or production behavior.
+- Additional evidence (2026-12-07): S23 waiting-room QR display initially rendered black modules on the dark dialog background, and an independent `jsQR` decoder could not detect the captured screenshot. Both waiting-room and navigation QR dialogs now use a white background and ample quiet zone, with focused widget coverage. After updating the loopback APK, the actual S23 waiting-room screenshot independently decoded to the exact canonical test ride URL. The waiting-room widget regression also captures the rendered dialog and independently decodes its pixels with ZXing; all 39 ride UI tests and targeted analysis pass. The rider left, the disposable fixture was removed, and the temporary Edge runtime was stopped. Full Flutter analysis and all 544 tests passed before the additional test assertion. Screenshot decoding is not a physical camera scan; live-navigation QR device rendering, car QR rendering, second-device scanning and verified App Links remain open. The available DHU screenshot was dated 2026-12-05 and is not current QR evidence.
+- Additional evidence: On the S23 and DHU against isolated loopback services, a current-location route to Intel SRR2 displayed map tiles and route alternatives, and a synthetic leader created and rejoined a waiting ride using car controls. Live QR testing exposed a missing direct-command dispatch and stale completed-result caching; focused regressions pass after correcting both. The initial car QR rendered too small to decode, so its screen now uses the larger pane image area. After update-install, the actual DHU QR screenshot independently decoded to the exact canonical local test ride URL. The 73 affected Flutter tests, Android unit tests and release lint passed. Physical camera scan, second-phone Join and live guidance remain unverified. A second phone has existing installations under other Android profiles with an incompatible signing key; these and their data were left untouched. The test ride remains active locally for continued verification. RG-016 remains IN PROGRESS; no production deployment or consent was accepted.
+- Additional evidence (2026-12-07): After replacing the old Honor installations with the matching local test APK, the Honor joined the S23's DHU-created ride; its waiting room showed two riders, and the local database confirmed both memberships. Starting from the DHU made the ride active, and the Honor displayed a navigation instruction. Opening the DHU Message action then crashed the S23 app because the navigation callback was cleared while navigating. The callback lifecycle was corrected, Android Kotlin compilation and focused car unit tests passed, and the fixed local-only APK was update-installed on the S23. The car rejoined the active ride without a new fatal exception, but retesting the Message transition is blocked by the S23's Google navigation data-use prompt; no consent was accepted. Confirm the physical QR scan separately and complete the Message retest before claiming either check passed.
+- Follow-up (2026-12-07): The user accepted the Google navigation notice. The S23 then displayed a saved report of the earlier callback crash, not a new process exit; its long trace overflowed the startup banner and hid Dismiss. The banner now constrains and scrolls the report, with a small-screen scroll-and-dismiss widget regression and targeted analysis passing. The updated loopback APK was installed on the S23 and phone navigation resumed. Android exit history shows no new crash after installation, but the DHU map still lacks its action strip even after reconnecting, so the Message transition remains unverified. The local ride is active; only the leader remains joined.
+- Follow-up (2026-12-07): The unavailable screen was traced on the S23 to active-ride alert recovery reaching Android before the phone activity was visible. Foreground service startup now waits for activity visibility without bypassing location permission; a headless timeout retries when the phone resumes. Failed alert pipeline startup now tears down its partial coordinator and channel so retry cannot falsely report readiness. On the local backend, both normal first launch and a car-first timeout followed by phone launch recovered without manual Retry, and the alert service was confirmed foreground. The DHU's supported persistent actions remained visible, Message opened without the earlier callback crash, and phone/car mute indicators synchronized in both directions on the preceding build. The final local-only APK was installed on both phones. All 550 Flutter tests passed after the final resume-race guard; Android unit tests and release lint passed before that Dart-only guard. Physical spoken-guidance suppression, live post-recovery alert delivery, real-car behavior and confirmation of the physical QR scan remain open.
 
 ### RG-017 — Add closed-app Android push delivery for safety events
 
@@ -477,15 +492,16 @@ These capabilities are part of the accepted baseline. A later task may test or e
 - Dependencies: `RG-008`, `RG-010`, and the authoritative version/continuity contract in `RG-014`.
 - Exit criteria: The backend stores one authoritative ordered stop sequence; only the leader or a leader-approved proposal can change it; every mutation produces one compatible navigation version without changing ride membership; waiting, active, offline, reconnecting, and late-joining clients obtain the correct remaining stops; arrival/skip/resume behavior is deterministic across phone and Android Auto.
 - Verification: Domain/unit tests, migration/pgTAP, Edge authorization and concurrency tests, route-cost/request-count tests, Flutter/Android tests, two-rider/DHU integration, process restart, offline recovery, late join, and future iOS parity evidence.
-- Evidence: Pending.
+- Evidence: Partial implementation in the current dirty worktree: migration `20261202000000_ordered_route_waypoints.sql` stores the leader-owned ordered list; waiting-room and active route UI support up to eight stops with add/remove/reorder; route replacement versions the waypoint sequence; navigation reports intermediate arrivals; versioned server progress tracks current stop and active-member arrivals; leader resume waits for every active member, and leader skip advances. Focused Flutter, Edge, and Android tests pass. On 2026-12-04, the complete local migration chain applied and all seven pgTAP files passed 157 assertions; this caught and fixed waypoint validator syntax errors before final pass. Late-join/reconnect positioning, route-token behavior, isolated multi-client integration, device/DHU evidence, and iOS parity remain open; the full exit criteria are not met.
 - Started: —
 - Completed: —
 - Commit: —
 - Notes: The leader owns the authoritative ordered stop list. Individual members cannot silently reorder or skip group stops.
+- Additional evidence (2026-12-06): Local car waiting-room Edit Stops supports search/add, remove, and reorder, bounded to eight stops, with map-backed route selection and explicit confirmation. Rendered stop indices carry route revisions; stale confirmation is rejected, and Start cannot race a pending update. DHU on the S23 verified two additions, reorder, cancellation, and removal while the same ride remained waiting. Member destination/stop proposals now persist and resolve through leader approval; the matching local tests and current route-version evidence are recorded under RG-039/RG-041. Typed planned-stop metadata and lifecycle are implemented locally. Aggregate gates pass; physical multi-rider arrival/resume, driving/recovery and release validation remain open. RG-038 is not DONE.
 
 ### RG-039 — Add planned group-stop lifecycle
 
-- Status: `[ ] PENDING`
+- Status: `[?] VERIFYING`
 - Priority: P1
 - Workstream: Navigation and group stops
 - Release Gate: YES
@@ -494,8 +510,9 @@ These capabilities are part of the accepted baseline. A later task may test or e
 - Dependencies: `RG-014`, `RG-038`, and the proposal/approval contract in `RG-041` for non-leader requests.
 - Exit criteria: Stop types and lifecycles cannot be confused; planned stops follow the authoritative ordered sequence; leader-authorized mutations propagate one version; arrival/wait/resume/skip/cancel converge across clients; reconnect and late join recover the current stop state; ride end cleans up according to retention policy.
 - Verification: State-machine tests, migration/pgTAP, Edge authorization/idempotency tests, Flutter/Android tests, two-device/DHU arrival and resume runs, late join, reconnect, and cleanup evidence.
-- Evidence: Pending.
-- Started: —
+- Evidence: Partial implementation in the current dirty worktree: route waypoints provide ordered fuel/rest-style group stops; arrival and waiting are shared route-versioned state; the phone and Android Auto expose arrival count, leader-only Continue after all active members arrive, and leader Skip; retry IDs are retained for phone stop mutations. Flutter analysis and 506 tests, 143 Edge tests with Deno format/lint, Android unit tests/release lint, and the complete seven-file local pgTAP suite (157 assertions) pass. The design still lacks a distinct planned-stop type/metadata, dwell/ETA, create/edit/cancel lifecycle, member proposal/leader approval, late-join recovery proof, and two-rider phone/DHU validation. This task remains open.
+- Additional evidence (2026-12-06): Typed Planned Stop/Along Route Stop metadata (category, bounded dwell and notes) survives Dart, Edge, versioned routes and member proposals. Google Routes per-leg durations are requested and server-revalidated; canonical stop ETAs are cumulative seconds after departure, including dwell at preceding stops. Incomplete leg data clears ETA rather than retaining stale values. Phone and car summaries expose departure-relative estimates. Proposal approval persists ETA through a service-only wrapper without weakening exact requested-waypoint validation or replay behavior. Phone waiting/active and Android Auto waiting/active editors use versioned route preview plus explicit confirmation; native inputs contain no coordinates or provider tokens. Server lifecycle history distinguishes planned/waiting/completed/skipped/cancelled, cancels unfinished replaced-version records and cascades ride-end cleanup. The departure deadline is computed from the last current member arrival; early Resume rolls back advancement and journaling, and exact replay advances once. Phone/car Resume controls use that deadline, receive member-inbox progress notifications, and stop countdown redraws after dwell completes. A model recovery test restores route, plan, ETA and server deadline. Explicit-null SQL metadata acceptance was reproduced and fixed. Latest aggregate local gates pass: 536 Flutter tests, 170 Edge tests, 362 assertions across twelve database files, Android unit tests/release lint, 40 website tests, clean analysis/style/whitespace. The matching loopback-only debug APK is installed on the S23 at unchanged version code 25 with the existing restricted test signer. On 2026-12-06 the ADB-forwarded DHU connected over TLS and the phone MainActivity was foregrounded; this verifies handshake only, not a visible car screen or feature flow. Physical two-rider/DHU arrival/resume/skip, device late-join/reconnect/race tests, and rollout/retention review remain open. No Navigation consent, production change or release occurred. RG-039 is VERIFYING, not DONE.
+- Started: 2026-12-06
 - Completed: —
 - Commit: —
 - Notes: A Regroup point coordinates rider safety and is never stored as an ordinary planned stop. SOS location remains emergency state.
@@ -519,7 +536,7 @@ These capabilities are part of the accepted baseline. A later task may test or e
 
 ### RG-041 — Add destination proposal and leader-approval lifecycle
 
-- Status: `[ ] PENDING`
+- Status: `[?] VERIFYING`
 - Priority: P1
 - Workstream: Navigation authority and proposals
 - Release Gate: YES
@@ -528,8 +545,8 @@ These capabilities are part of the accepted baseline. A later task may test or e
 - Dependencies: The authoritative replacement/version and group-continuity contract in `RG-014`.
 - Exit criteria: Members and non-members cannot bypass leader-only replacement; a valid proposal executes at most once after current-leader approval; pending proposals never alter the route; rejection, expiry, cancellation, stale version, and ride end resolve safely; concurrent proposals have deterministic independent state; every client converges after reconnect while membership, location, messages, and SOS continue.
 - Verification: Migration/pgTAP, Edge authorization and replay tests, crafted bypass requests, stale-leader/version cases, concurrent proposal tests, Flutter/Android tests, multi-device approval/rejection/expiry, network/process recovery, Android Auto convergence, and late-join evidence.
-- Evidence: Pending.
-- Started: —
+- Evidence: Local implementation under the approved Android feature scope now persists destination and along-route stop requests with server-derived requester identity, a ten-minute expiry, immutable target/version state, rejection/cancellation, departure/route-change invalidation, and ride-end cleanup. Leader approval delegates atomically to the route-replacement journal and applies one version; retry and submission recovery do not repeat provider calls or replacement. Phone member/requester and leader controls are implemented; the car has bounded request lists/search and map-backed leader review/confirmation, with IDs only in native commands. SQL lifecycle/authority tests, Edge identity/preview/replay tests, phone role/resolution widgets, and native payload tests pass. Real local authenticated users verified pending version 1, member approval denial, destination approval/replay at version 2, and along-route stop approval at version 3 with membership/final destination retained. All aggregate gates pass with 163 Edge tests and 315 assertions across eleven database files; the matching debug APK installed on the S23. Test users/rides/proposals were removed and the temporary server stopped. Full device/DHU approval/expiry, process/network/race matrices, pagination/cost review, future platform parity, and release rollout remain unverified; this task is not DONE.
+- Started: 2026-12-06
 - Completed: —
 - Commit: —
 - Notes: Future waypoint and Along Route proposals reuse this approval pattern but retain their own typed payloads and task-specific validation.
@@ -591,7 +608,7 @@ These capabilities are part of the accepted baseline. A later task may test or e
 
 ### RG-021 — Perform release security and privacy hardening review
 
-- Status: `[ ] READY`
+- Status: `[?] VERIFYING`
 - Priority: P0
 - Workstream: Security and privacy
 - Release Gate: YES
@@ -600,15 +617,15 @@ These capabilities are part of the accepted baseline. A later task may test or e
 - Dependencies: Current pushed baseline. Re-run affected parts after later feature changes.
 - Exit criteria: No unresolved critical/high finding; medium findings have owner/risk decision; policies match behavior; rotation list is explicit without exposing values.
 - Verification: Redacted Gitleaks, dependency/security tooling, manual source/config review, backend authorization tests, and device log inspection.
-- Evidence: Pending.
-- Started: —
+- Evidence: On 2026-12-06, redacted Gitleaks found no leaks in 130 commits or 563 non-ignored source files. The review corrected Android backup/transfer defaults, closed reset-trigger execute grants through a local-only forward migration, and corrected security-log disclosure in the local privacy-policy source. Resolved advisory scans identified and repaired Guava/protobuf and Supabase auth-js/ws dependencies; final scans covered 185 Android modules and 15 server npm packages with no advisories. All 101 Android tests/release lint, 160 Edge security/lifecycle tests, 254 pgTAP assertions, and 40 website tests passed. The generated release manifest retains the backup opt-out and extraction exclusions. Bounded app logs contained no fatal/JWT/key markers. See `docs/quality/SECURITY_AUTHORIZATION_REVIEW.md` for threat boundaries, findings, credential disposition, and remaining owner decisions. Unknown certificate registrations, browser-key disposition, SOS API cost limits, provider log retention, and deployed-policy review prevent final sign-off. No hosted migration, website deployment, key rotation, commit, or publication occurred.
+- Started: 2026-12-06
 - Completed: —
 - Commit: —
 - Notes: Old public Supabase publishable identifiers are not privileged secrets; classify rather than rotate blindly.
 
 ### RG-022 — Audit RLS, Realtime, Storage, and Edge authorization under attack cases
 
-- Status: `[ ] READY`
+- Status: `[?] VERIFYING`
 - Priority: P0
 - Workstream: Backend security
 - Release Gate: YES
@@ -617,8 +634,9 @@ These capabilities are part of the accepted baseline. A later task may test or e
 - Dependencies: Isolated full migration/function environment and disposable users.
 - Exit criteria: Negative tests cover every privileged action/table/bucket/channel; cross-user access is denied; intended same-user idempotent recovery still works.
 - Verification: pgTAP, Edge tests, direct client attack harness, Realtime/Storage checks, and audit-log evidence.
-- Evidence: Pending.
-- Started: —
+- Evidence: On 2026-12-06, catalog-wide privileged RPC tests passed 97 assertions; the full local database suite passed 254 assertions, and all 160 Edge tests passed. The loopback-only live harness verified owner-only Create recovery, foreign operation UUID denial, leader/member boundaries, departure/rejoin access, ten protected-table direct reads, actual owned/shared/foreign Storage requests, and private Realtime member/outsider/departed/rejoined channel joins. Independent DB checks found zero audit rides, identities, or avatar objects after cleanup. The temporary Edge server was stopped. The updated aggregate runner exited 0 across Flutter analysis/tests, Deno checks/160 tests, pgTAP/254 assertions, Android tests/release lint, website/40 tests, and whitespace. This does not yet prove revocation of already-open attacker sockets, every direct write/delete/RPC/channel attack variant, signed-URL lifetime behavior, or every active-ride event/version race. Those explicit remaining cases and review decisions prevent DONE; see `docs/quality/SECURITY_AUTHORIZATION_REVIEW.md`.
+- Additional evidence (2026-12-06): A persistent shared-topic socket was confirmed to receive a new synthetic position after membership was revoked. The new local recipient-inbox migration and matching authenticated client publishing repair that case and also bind SELECT to each inbox row and delete stored payload copies at ride end. The live test passes with publisher/pre-leave controls and post-leave exclusion. All aggregate local gates pass, including 160 Edge tests and 269 database assertions; the matching debug APK installed on the S23. No production deployment or consent acceptance occurred. Coordinated legacy-session disconnection, client/backend upgrade compatibility, token/race variants, signed URLs, and load/power validation remain open; RG-022 stays VERIFYING.
+- Started: 2026-12-06
 - Completed: —
 - Commit: —
 - Notes: Do not execute destructive attack cases against production.
@@ -998,7 +1016,7 @@ The older seven-rider estimate of 70,560 deliveries/hour must be verified agains
 | Phone-selected route for Create | Implemented; Task 9 device proof pending | `RG-004` |
 | Join waiting or already-active ride | Implemented; Task 9 device proof pending | `RG-004` |
 | QR ride sharing and Join | Planned: code → URL → QR → validated waiting/active Join and fallback | `RG-016` |
-| Direct Android Auto Create/Join without phone interaction | Design after Task 9; destination search, route choice, and ride-code entry on the car display after initial setup | `RG-005`, `RG-006` |
+| Direct Android Auto Create/Join without phone interaction | Design/implementation may precede deferred Task 9 device evidence under amendment 3; release validation remains gated | `RG-005`, `RG-006` |
 | Traffic-aware route behavior | Requires capability and field proof | `RG-011` |
 | Same-destination reroute | Leader-authorized versioned replacement required | `RG-011`, `RG-014`, `RG-015` |
 | Road closure handling | Dynamic guidance versus canonical leader decision must be proven | `RG-011`, `RG-014`, `RG-015` |
@@ -1043,6 +1061,8 @@ RG-029 + RG-030 + release-scoped gates -> RG-031 -> RG-032 -> RG-033 -> RG-034
 RG-018 -> RG-019 -> RG-020 -> RG-035 -> RG-036
 ```
 
+Plan amendment 3 permits RG-005 design and RG-006 implementation to proceed while RG-003/RG-004 device evidence is deferred. RG-003/RG-004 remain required completion and release gates.
+
 ## Plan amendment register
 
 After approval, no existing task definition may be rewritten to absorb new scope. An amendment must record the reason, affected dependencies, approval date, and the next unused sequential `RG-xxx` identifier.
@@ -1051,6 +1071,8 @@ After approval, no existing task definition may be rewritten to absorb new scope
 |---|---|---|---|
 | 1 | Approved 2026-10-04 | `RG-042`; blocks `RG-002` until complete | Physical DHU testing found that End navigation does not stop guidance and existing tests do not execute the callback; navigation mute also requires direct spoken-guidance verification. |
 | 2 | Approved 2026-11-16 | `RG-043`; independent of `RG-003`/`RG-004` | Physical Android Auto use showed remote-rider markers materially larger than their phone-map counterparts; preserve phone rendering and calibrate only the car display scale. |
+| 3 | Approved 2026-12-02 | `RG-003`/`RG-004` device evidence deferred; `RG-005`/`RG-006` implementation may proceed | User requested the direct Android Auto Create/Join implementation here and will run device validation on the other laptop. Device evidence remains mandatory before completion/release; implementation may be pushed after available checks pass. |
+| 4 | Approved 2026-12-02 | Android feature track: `RG-005`/`RG-006`, `RG-014`/`RG-015`, `RG-016`, and `RG-038`–`RG-041` | User expanded the authorized implementation scope to direct Android Auto Create/Join, QR/deep-link Join, route changes/proposals, ordered destinations/stops, and Along Route search, with implementation pushed for phone/DHU validation. Existing task dependencies and production/store approval gates remain unchanged. |
 
 ## Execution protocol
 

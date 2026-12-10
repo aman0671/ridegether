@@ -2,8 +2,87 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_navigation_flutter/google_navigation_flutter.dart';
 import 'package:ridegether_v2/features/navigation/domain/navigation_location.dart';
 import 'package:ridegether_v2/features/navigation/infrastructure/google_navigation_service.dart';
+import 'package:ridegether_v2/features/rides/domain/canonical_route.dart';
 
 void main() {
+  test('only an unambiguous final waypoint is a final arrival', () {
+    const route = CanonicalRoute(
+      version: 1,
+      routeToken: 'route',
+      encodedPolyline: 'polyline',
+      distanceM: 1000,
+      durationS: 100,
+      originLat: 1,
+      originLng: 2,
+      destinationLat: 3,
+      destinationLng: 4,
+      waypoints: [RouteWaypoint(placeId: 'stop', name: 'Stop', lat: 2, lng: 3)],
+    );
+    NavigationWaypoint waypoint(double latitude, double longitude) =>
+        NavigationWaypoint.withLatLngTarget(
+          title: 'Destination',
+          target: LatLng(latitude: latitude, longitude: longitude),
+        );
+
+    expect(isGoogleFinalDestinationArrival(waypoint(2, 3), route), isFalse);
+    expect(isGoogleFinalDestinationArrival(waypoint(3, 4), route), isTrue);
+    expect(isGoogleFinalDestinationArrival(waypoint(3, 4), null), isFalse);
+    expect(
+      isGoogleFinalDestinationArrival(
+        NavigationWaypoint.withPlaceID(title: 'Unknown', placeID: 'unknown'),
+        route,
+      ),
+      isFalse,
+    );
+    const ambiguous = CanonicalRoute(
+      version: 2,
+      routeToken: 'route',
+      encodedPolyline: 'polyline',
+      distanceM: 1000,
+      durationS: 100,
+      originLat: 1,
+      originLng: 2,
+      destinationLat: 3,
+      destinationLng: 4,
+      waypoints: [RouteWaypoint(placeId: 'stop', name: 'Stop', lat: 3, lng: 4)],
+    );
+    expect(isGoogleFinalDestinationArrival(waypoint(3, 4), ambiguous), isFalse);
+  });
+
+  test('maps intermediate arrivals only to unique ordered stop indices', () {
+    const route = CanonicalRoute(
+      version: 3,
+      routeToken: 'route',
+      encodedPolyline: 'polyline',
+      distanceM: 1000,
+      durationS: 100,
+      originLat: 1,
+      originLng: 2,
+      destinationLat: 5,
+      destinationLng: 6,
+      waypoints: [
+        RouteWaypoint(placeId: 'one', name: 'One', lat: 2, lng: 3),
+        RouteWaypoint(placeId: 'two', name: 'Two', lat: 4, lng: 5),
+      ],
+    );
+    NavigationWaypoint waypoint(double latitude, double longitude) =>
+        NavigationWaypoint.withLatLngTarget(
+          title: 'Stop',
+          target: LatLng(latitude: latitude, longitude: longitude),
+        );
+
+    expect(googleIntermediateWaypointArrivalIndex(waypoint(2, 3), route), 0);
+    expect(googleIntermediateWaypointArrivalIndex(waypoint(4, 5), route), 1);
+    expect(
+      googleIntermediateWaypointArrivalIndex(waypoint(5, 6), route),
+      isNull,
+    );
+    expect(
+      googleIntermediateWaypointArrivalIndex(waypoint(2, 3), null),
+      isNull,
+    );
+  });
+
   test('maps RideGether travel modes to Google Navigation modes', () {
     expect(
       googleNavigationTravelModeFor('TWO_WHEELER'),

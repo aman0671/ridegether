@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ridegether_v2/core/api/api_failure.dart';
 import 'package:ridegether_v2/features/android_auto/application/car_prepared_operation_controller.dart';
 import 'package:ridegether_v2/features/android_auto/data/car_prepared_operation_store.dart';
 import 'package:ridegether_v2/features/android_auto/domain/car_prepared_operation.dart';
@@ -151,6 +154,69 @@ void main() {
   });
 
   test(
+    'refreshes the selected route token and duration before dispatch',
+    () async {
+      const refreshedRoute = RouteCandidate(
+        routeToken: 'refreshed-token',
+        encodedPolyline: 'encoded',
+        distanceM: 1000,
+        durationS: 610,
+      );
+      const finalRoute = RouteCandidate(
+        routeToken: 'final-token',
+        encodedPolyline: 'encoded',
+        distanceM: 1000,
+        durationS: 620,
+      );
+      final fixture = _Fixture([
+        {
+          'candidates': [refreshedRoute.toJson()],
+        },
+        {
+          'candidates': [finalRoute.toJson()],
+        },
+        _created,
+      ]);
+
+      await fixture.validateCreate();
+      expect(
+        fixture.controller.record!.draft!.payload['selectedRoute'],
+        refreshedRoute.toJson(),
+      );
+      final handoff = await fixture.controller.handoffToCar();
+      final result = await fixture.controller.confirmPreparedOperation(
+        handoffId: handoff.handoffId,
+        draftRevision: handoff.draftRevision,
+        operationId: '123e4567-e89b-42d3-a456-426614174040',
+      );
+
+      expect(result, CarPreparedExecutionResult.waitingRoom);
+      expect(fixture.client.bodies.last['selectedRoute'], finalRoute.toJson());
+    },
+  );
+
+  test('rejects a refreshed route with different geometry', () async {
+    final fixture = _Fixture([
+      {
+        'candidates': [
+          {..._route.toJson(), 'encodedPolyline': 'different'},
+        ],
+      },
+    ]);
+
+    await expectLater(
+      fixture.validateCreate(),
+      throwsA(
+        isA<ApiFailure>().having(
+          (error) => error.code,
+          'code',
+          'route_invalid',
+        ),
+      ),
+    );
+  });
+
+  test(
     'cancel and expiry retain a valid draft and next handoff is fresh',
     () async {
       final fixture = _Fixture([_routePreview]);
@@ -198,6 +264,28 @@ void main() {
 
     expect(second.handoffId, isNot(first.handoffId));
     expect(fixture.controller.record!.handoff, second);
+  });
+
+  test('handoff rejects a draft replaced after car validation', () async {
+    final fixture = _Fixture([_routePreview, _routePreview]);
+    await fixture.validateCreate();
+    await fixture.controller.validateCreateDraft(
+      draftId: 'draft-2',
+      revision: 1,
+      payload: _createPayload,
+      selectedRoute: _route,
+      summary: _summary,
+    );
+
+    await expectLater(
+      fixture.controller.handoffToCar(
+        expectedDraftId: 'draft-1',
+        expectedRevision: 1,
+      ),
+      throwsA(isA<ApiFailure>()),
+    );
+    expect(fixture.controller.record?.draft?.draftId, 'draft-2');
+    expect(fixture.controller.record?.handoff, isNull);
   });
 
   test(
@@ -277,6 +365,66 @@ void main() {
     },
   );
 
+  test('prepared confirmation cannot replace an already active ride', () async {
+    final fixture = _Fixture([
+      _routePreview,
+      {
+        ..._waitingState,
+        'ride': {..._ride, 'status': 'active'},
+      },
+      _routePreview,
+      _created,
+    ]);
+    await fixture.validateCreate();
+    final handoff = await fixture.controller.handoffToCar();
+    await fixture.session.join('ABCD-1234', 'Rider');
+
+    final result = await fixture.controller.confirmPreparedOperation(
+      handoffId: handoff.handoffId,
+      draftRevision: handoff.draftRevision,
+      operationId: '123e4567-e89b-42d3-a456-426614174040',
+    );
+
+    expect(result, CarPreparedExecutionResult.invalidated);
+    expect(fixture.session.state.status, RideSessionStatus.activeRide);
+    expect(fixture.client.bodies.map((body) => body['action']), [
+      'route_preview',
+      'join',
+    ]);
+  });
+
+  test(
+    'prepared confirmation rejects a ride activated during revalidation',
+    () async {
+      final fixture = _Fixture([
+        _routePreview,
+        {
+          ..._waitingState,
+          'ride': {..._ride, 'status': 'active'},
+        },
+      ]);
+      await fixture.validateCreate();
+      final handoff = await fixture.controller.handoffToCar();
+      fixture.client.routeGate = Completer<Map<String, dynamic>>();
+      final pending = fixture.controller.confirmPreparedOperation(
+        handoffId: handoff.handoffId,
+        draftRevision: handoff.draftRevision,
+        operationId: '123e4567-e89b-42d3-a456-426614174040',
+      );
+      await Future<void>.delayed(Duration.zero);
+      await fixture.session.join('ABCD-1234', 'Rider');
+      fixture.client.routeGate!.complete(_routePreview);
+
+      expect(await pending, CarPreparedExecutionResult.invalidated);
+      expect(fixture.session.state.status, RideSessionStatus.activeRide);
+      expect(fixture.client.bodies.map((body) => body['action']), [
+        'route_preview',
+        'route_preview',
+        'join',
+      ]);
+    },
+  );
+
   test(
     'retryable Start recovery keeps operationType and the identical UUID',
     () async {
@@ -334,6 +482,90 @@ void main() {
       );
     },
   );
+
+  test('new drafts cannot overwrite an unresolved operation', () async {
+    for (final create in [true, false]) {
+      final store = MemoryCarPreparedOperationStore();
+      const execution = CarExecutionState(
+        operationId: '123e4567-e89b-42d3-a456-426614174041',
+        operationType: CarExecutionType.create,
+        requestHash:
+            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        status: CarExecutionStatus.retryableFailure,
+        errorCode: 'network_error',
+        retryable: true,
+      );
+      await store.write(const CarPreparedOperationRecord(execution: execution));
+      final fixture = _Fixture([
+        _routePreview,
+        {'ride': _ride},
+      ], store: store);
+      await fixture.controller.restore();
+
+      final attempt = create
+          ? fixture.validateCreate()
+          : fixture.controller.validateJoinDraft(
+              draftId: 'another-draft',
+              revision: 1,
+              payload: {'code': 'ABCD1234', 'displayName': 'Rider'},
+            );
+      await expectLater(
+        attempt,
+        throwsA(
+          isA<ApiFailure>().having(
+            (failure) => failure.code,
+            'code',
+            'operation_in_progress',
+          ),
+        ),
+      );
+      expect(fixture.controller.record?.execution, execution);
+      expect(fixture.client.bodies, isEmpty);
+    }
+  });
+
+  test(
+    'unresolved execution survives draft edits and repeated confirmation',
+    () async {
+      final fixture = _Fixture([_routePreview]);
+      await fixture.validateCreate();
+      final handoff = await fixture.controller.handoffToCar();
+      final ready = fixture.controller.record!;
+      const execution = CarExecutionState(
+        operationId: '123e4567-e89b-42d3-a456-426614174041',
+        operationType: CarExecutionType.create,
+        requestHash:
+            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        status: CarExecutionStatus.retryableFailure,
+        errorCode: 'network_error',
+        retryable: true,
+      );
+      await fixture.store.write(
+        CarPreparedOperationRecord(
+          draft: ready.draft,
+          handoff: ready.handoff,
+          execution: execution,
+        ),
+      );
+      final restored = _Fixture([], store: fixture.store);
+      await restored.controller.restore();
+
+      await restored.controller.markDraftEdited('draft-1', 2);
+      expect(restored.controller.record?.execution, execution);
+      await expectLater(
+        restored.controller.handoffToCar(),
+        throwsA(isA<ApiFailure>()),
+      );
+      final result = await restored.controller.confirmPreparedOperation(
+        handoffId: handoff.handoffId,
+        draftRevision: handoff.draftRevision,
+        operationId: '123e4567-e89b-42d3-a456-426614174042',
+      );
+      expect(result, CarPreparedExecutionResult.retryableFailure);
+      expect(restored.controller.record?.execution, execution);
+      expect(restored.client.bodies, isEmpty);
+    },
+  );
 }
 
 final class _Fixture {
@@ -379,10 +611,14 @@ final class _QueueClient implements RideApiClient {
 
   final List<Map<String, dynamic>> _responses;
   final List<Map<String, dynamic>> bodies = [];
+  Completer<Map<String, dynamic>>? routeGate;
 
   @override
   Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
     bodies.add(body);
+    if (body['action'] == 'route_preview' && routeGate != null) {
+      return routeGate!.future;
+    }
     return _responses.removeAt(0);
   }
 }

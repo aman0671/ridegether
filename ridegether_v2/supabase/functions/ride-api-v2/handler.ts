@@ -9,6 +9,7 @@ import {
   type PlaceSuggestion,
   type RouteCandidate,
   searchPlaces,
+  searchPlacesAlongRoute,
   type TravelMode,
 } from "./route_helpers.ts";
 import {
@@ -27,6 +28,71 @@ import { logSecurityEvent } from "./security_log.ts";
 
 export type RideStatus = "waiting" | "active" | "ended";
 export type MemberRole = "leader" | "rider";
+export type RouteProgressStatus = "en_route" | "waiting";
+
+export interface RouteStopPlan {
+  category: "fuel" | "food" | "rest" | "meetup" | "sightseeing" | "other";
+  dwellS: number;
+  notes: string;
+}
+
+export type RouteProposalPlace = PlaceDetails & Partial<RouteStopPlan>;
+
+export interface RouteProposalRecord {
+  proposalId: string;
+  rideId: string;
+  proposerMemberId: string;
+  proposerName: string;
+  baseRouteVersion: number;
+  kind: "destination" | "along_route_stop";
+  place: RouteProposalPlace;
+  status: "pending" | "approved" | "rejected" | "expired" | "cancelled";
+  createdAt: string;
+  expiresAt: string;
+  resolvedAt: string | null;
+  resolutionReason: string | null;
+  appliedRouteVersion: number | null;
+}
+export interface RouteProposalInput {
+  rideId: string;
+  userId: string;
+  proposalId: string;
+  expectedRouteVersion: number;
+  kind: RouteProposalRecord["kind"];
+  place: PlaceDetails;
+  stopPlan?: RouteStopPlan | null;
+}
+export type RouteProposalApprovalInput = ActiveRouteReplacementInput & {
+  proposalId: string;
+  waypointEtasS?: Array<number | null>;
+};
+
+export interface RideRouteProgressRecord {
+  routeVersion: number;
+  nextStopIndex: number;
+  status: RouteProgressStatus;
+  arrivedMemberIds: string[];
+  minimumDepartureAt?: string;
+  waitingSince?: string;
+  stopStates?: Array<
+    {
+      stopIndex: number;
+      status: string;
+      waitingStartedAt: string | null;
+      endedAt: string | null;
+    }
+  >;
+}
+
+export interface UpdateRouteProgressInput {
+  rideId: string;
+  userId: string;
+  routeVersion: number;
+  stopIndex: number;
+  action: "arrive" | "resume" | "skip";
+  operationId: string;
+  requestHash: string;
+}
 
 export interface RideRecord {
   id: string;
@@ -79,6 +145,7 @@ export interface RideRouteRecord {
   travelMode: TravelMode;
   createdBy: string;
   createdAt: string;
+  waypoints?: RouteStop[];
 }
 
 export interface LastLocationRecord {
@@ -257,12 +324,51 @@ export interface InsertRideRouteInput {
   destinationLng: number;
   travelMode: TravelMode;
   createdBy: string;
+  waypoints?: RouteStop[];
+  expectedRouteVersion?: number;
+}
+
+export interface ActiveRouteReplacementInput {
+  rideId: string;
+  userId: string;
+  expectedRouteVersion: number;
+  operationId: string;
+  requestHash: string;
+  origin: PlaceDetails;
+  destination: PlaceDetails;
+  travelMode: TravelMode;
+  waypoints: RouteStop[];
+  candidate: RouteCandidate;
+}
+
+export interface ActiveRouteReplacementRecord {
+  route: RideRouteRecord;
+  createdBy: string;
+  requestHash: string;
 }
 
 /** Backend-storage + Google-API contract the action handlers depend on. Real
  * production wiring lives in `createSupabaseRideApiDeps` below; tests inject an
  * in-memory fake implementing the same interface. */
 export interface RideApiDeps {
+  proposeRoute(input: RouteProposalInput): Promise<RouteProposalRecord>;
+  listRouteProposals(
+    rideId: string,
+    userId: string,
+  ): Promise<RouteProposalRecord[]>;
+  getRouteProposal(
+    rideId: string,
+    proposalId: string,
+  ): Promise<RouteProposalRecord | null>;
+  resolveRouteProposal(
+    rideId: string,
+    userId: string,
+    proposalId: string,
+    action: "reject" | "cancel",
+  ): Promise<RouteProposalRecord>;
+  approveRouteProposal(
+    input: RouteProposalApprovalInput,
+  ): Promise<{ proposal: RouteProposalRecord; activeRoute: RideRouteRecord }>;
   createRide(
     input: CreateRideInput,
   ): Promise<{
@@ -312,9 +418,26 @@ export interface RideApiDeps {
     acknowledgedAt: string,
   ): Promise<RideEventAcknowledgementRecord>;
   resolveEvent(eventId: string, memberId: string): Promise<RideEventRecord>;
-  getActiveRoute(rideId: string): Promise<RideRouteRecord | null>;
+  getActiveRoute(
+    rideId: string,
+    version?: number | null,
+  ): Promise<RideRouteRecord | null>;
+  getRouteProgress(
+    rideId: string,
+    routeVersion: number,
+  ): Promise<RideRouteProgressRecord>;
+  updateRouteProgress(
+    input: UpdateRouteProgressInput,
+  ): Promise<RideRouteProgressRecord>;
   selectRoute(
     input: Omit<InsertRideRouteInput, "version">,
+  ): Promise<RideRouteRecord>;
+  getActiveRouteReplacement(
+    rideId: string,
+    operationId: string,
+  ): Promise<ActiveRouteReplacementRecord | null>;
+  replaceActiveRoute(
+    input: ActiveRouteReplacementInput,
   ): Promise<RideRouteRecord>;
   setTravelMode(
     rideId: string,
@@ -341,10 +464,16 @@ export interface RideApiDeps {
     bias?: PlaceSearchBias,
   ): Promise<PlaceSuggestion[]>;
   getPlaceDetails(placeId: string, sessionToken: string): Promise<PlaceDetails>;
+  searchPlacesAlongRoute(
+    input: string,
+    encodedPolyline: string,
+    origin: LatLng,
+  ): Promise<PlaceDetails[]>;
   computeRouteCandidates(
     origin: PlaceDetails,
     destination: PlaceDetails,
     travelMode: TravelMode,
+    waypoints?: PlaceDetails[],
   ): Promise<RouteCandidate[]>;
   computeFastestRouteSummary(
     origin: LatLng,
@@ -380,14 +509,23 @@ type RateLimitWindow = { windowSeconds: number; maxCount: number };
  * client input. `ride_lookup` is shared by `preview` and `join` so a client
  * can't dodge the limit by alternating between them. */
 const RATE_LIMITS: Record<string, RateLimitWindow[]> = {
+  route_proposal: [{ windowSeconds: 60, maxCount: 6 }, {
+    windowSeconds: 3600,
+    maxCount: 20,
+  }],
   create: [{ windowSeconds: 3600, maxCount: 5 }],
   ride_lookup: [{ windowSeconds: 60, maxCount: 10 }],
   state: [{ windowSeconds: 60, maxCount: 30 }],
+  route_progress: [
+    { windowSeconds: 60, maxCount: 12 },
+    { windowSeconds: 3600, maxCount: 120 },
+  ],
   route_options: [
     { windowSeconds: 60, maxCount: 6 },
     { windowSeconds: 3600, maxCount: 30 },
   ],
   select_route: [{ windowSeconds: 60, maxCount: 10 }],
+  active_route_replace: [{ windowSeconds: 60, maxCount: 6 }],
   location: [{ windowSeconds: 60, maxCount: 30 }],
   chat_message: [{ windowSeconds: 60, maxCount: 20 }],
   acknowledge_event: [{ windowSeconds: 60, maxCount: 20 }],
@@ -395,6 +533,10 @@ const RATE_LIMITS: Record<string, RateLimitWindow[]> = {
   place_search: [
     { windowSeconds: 10, maxCount: 15 },
     { windowSeconds: 60, maxCount: 60 },
+  ],
+  along_route_search: [
+    { windowSeconds: 60, maxCount: 6 },
+    { windowSeconds: 3600, maxCount: 30 },
   ],
   place_details: [
     { windowSeconds: 10, maxCount: 5 },
@@ -516,6 +658,128 @@ function validCoordinate(
   return Number.isFinite(value) && value >= minimum && value <= maximum;
 }
 
+const MAX_ROUTE_WAYPOINTS = 8;
+const STOP_CATEGORIES = [
+  "fuel",
+  "food",
+  "rest",
+  "meetup",
+  "sightseeing",
+  "other",
+] as const;
+export type RouteStop = PlaceDetails & {
+  stopType?: "planned_stop" | "along_route_stop";
+  category?: typeof STOP_CATEGORIES[number];
+  dwellS?: number;
+  notes?: string;
+  etaS?: number;
+};
+
+export function deriveWaypointEtasS<T extends PlaceDetails>(
+  waypoints: readonly T[],
+  candidate: RouteCandidate,
+): Array<number | null> {
+  const legs = candidate.legDurationsS;
+  if (!legs || legs.length !== waypoints.length + 1) {
+    return waypoints.map(() => null);
+  }
+  let elapsedS = 0;
+  return waypoints.map((stop, index) => {
+    elapsedS += legs[index];
+    const arrivalS = elapsedS;
+    elapsedS += (stop as RouteStop).dwellS ?? 0;
+    return arrivalS <= 604800 ? arrivalS : null;
+  });
+}
+
+function withWaypointEtasS(
+  waypoints: RouteStop[],
+  candidate: RouteCandidate,
+): RouteStop[] {
+  const etas = deriveWaypointEtasS(waypoints, candidate);
+  return waypoints.map((waypoint, index) => {
+    const clean = { ...waypoint };
+    delete clean.etaS;
+    return etas[index] === null ? clean : { ...clean, etaS: etas[index]! };
+  });
+}
+
+function parseRouteWaypoints(value: unknown): RouteStop[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > MAX_ROUTE_WAYPOINTS) {
+    throw new RideApiError("invalid_waypoints");
+  }
+  return value.map((item) => {
+    if (!item || typeof item !== "object") {
+      throw new RideApiError("invalid_waypoints");
+    }
+    const waypoint = item as Record<string, unknown>;
+    const placeId = asNonEmptyString(waypoint.placeId);
+    const name = asNonEmptyString(waypoint.name);
+    const lat = waypoint.lat;
+    const lng = waypoint.lng;
+    if (
+      !placeId || [...placeId].length > 256 || !name ||
+      [...name].length > 120 ||
+      typeof lat !== "number" || typeof lng !== "number" ||
+      !validCoordinate(lat, -90, 90) || !validCoordinate(lng, -180, 180)
+    ) throw new RideApiError("invalid_waypoints");
+    const metadata: Omit<RouteStop, keyof PlaceDetails> = {};
+    if (
+      Object.keys(waypoint).some((key) =>
+        ![
+          "placeId",
+          "name",
+          "lat",
+          "lng",
+          "stopType",
+          "category",
+          "dwellS",
+          "notes",
+          "etaS",
+        ].includes(key)
+      )
+    ) throw new RideApiError("invalid_waypoints");
+    if (Object.hasOwn(waypoint, "stopType")) {
+      if (
+        waypoint.stopType !== "planned_stop" &&
+        waypoint.stopType !== "along_route_stop"
+      ) throw new RideApiError("invalid_waypoints");
+      metadata.stopType = waypoint.stopType;
+    }
+    if (Object.hasOwn(waypoint, "category")) {
+      if (
+        typeof waypoint.category !== "string" ||
+        !STOP_CATEGORIES.some((category) => category === waypoint.category)
+      ) throw new RideApiError("invalid_waypoints");
+      metadata.category = waypoint.category as RouteStop["category"];
+    }
+    if (Object.hasOwn(waypoint, "dwellS")) {
+      if (
+        typeof waypoint.dwellS !== "number" ||
+        !Number.isInteger(waypoint.dwellS) || waypoint.dwellS < 0 ||
+        waypoint.dwellS > 7200
+      ) throw new RideApiError("invalid_waypoints");
+      metadata.dwellS = waypoint.dwellS;
+    }
+    if (Object.hasOwn(waypoint, "notes")) {
+      if (
+        typeof waypoint.notes !== "string" || [...waypoint.notes].length > 160
+      ) throw new RideApiError("invalid_waypoints");
+      metadata.notes = waypoint.notes;
+    }
+    if (Object.hasOwn(waypoint, "etaS")) {
+      if (
+        typeof waypoint.etaS !== "number" ||
+        !Number.isInteger(waypoint.etaS) || waypoint.etaS < 0 ||
+        waypoint.etaS > 604800
+      ) throw new RideApiError("invalid_waypoints");
+      metadata.etaS = waypoint.etaS;
+    }
+    return { placeId, name, lat, lng, ...metadata };
+  });
+}
+
 function asRouteCandidate(value: unknown): RouteCandidate | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as Record<string, unknown>;
@@ -573,14 +837,25 @@ async function buildStatePayload(
   ride: RideRecord,
   member: RideMemberRecord,
 ) {
-  const [members, locations, events, acknowledgements, activeRoute] =
-    await Promise.all([
-      deps.listMembers(ride.id),
-      deps.listLatestLocations(ride.id),
-      deps.listEvents(ride.id),
-      deps.listEventAcknowledgements(ride.id),
-      deps.getActiveRoute(ride.id),
-    ]);
+  const [
+    members,
+    locations,
+    events,
+    acknowledgements,
+    activeRoute,
+    routeProgress,
+    routeProposals,
+  ] = await Promise.all([
+    deps.listMembers(ride.id),
+    deps.listLatestLocations(ride.id),
+    deps.listEvents(ride.id),
+    deps.listEventAcknowledgements(ride.id),
+    deps.getActiveRoute(ride.id, ride.activeRouteVersion),
+    ride.activeRouteVersion == null
+      ? Promise.resolve(null)
+      : deps.getRouteProgress(ride.id, ride.activeRouteVersion),
+    deps.listRouteProposals(ride.id, member.userId),
+  ]);
   const acknowledgementsByEvent = new Map<
     string,
     RideEventAcknowledgementRecord[]
@@ -592,8 +867,9 @@ async function buildStatePayload(
     acknowledgementsByEvent.set(acknowledgement.eventId, eventAcknowledgements);
   }
   return {
-    ride,
+    ride: { ...ride, ...(routeProposals.length ? { routeProposals } : {}) },
     activeRoute,
+    routeProgress,
     members,
     locations,
     events: events.map((event) => ({
@@ -862,6 +1138,50 @@ async function handleState(
   return buildStatePayload(deps, ride, member);
 }
 
+async function handleUpdateRouteProgress(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const rideId = asNonEmptyString(body.rideId);
+  const operationId = asOperationId(body.operationId);
+  const routeVersion = body.routeVersion;
+  const stopIndex = body.stopIndex;
+  const action = body.progressAction;
+  if (
+    !rideId || !operationId ||
+    !Number.isInteger(routeVersion) || (routeVersion as number) < 1 ||
+    !Number.isInteger(stopIndex) || (stopIndex as number) < 0 ||
+    (action !== "arrive" && action !== "resume" && action !== "skip")
+  ) throw new RideApiError("invalid_route_progress");
+
+  await enforceRateLimit(deps, auth.userId, "route_progress", rideId);
+  const ride = await requireRide(deps, rideId);
+  await requireMember(deps, rideId, auth.userId);
+  if (ride.status !== "active") throw new RideApiError("ride_not_active");
+  if (ride.activeRouteVersion !== routeVersion) {
+    throw new RideApiError("route_version_mismatch");
+  }
+
+  const requestHash = await sha256Hex(JSON.stringify({
+    action: "route_progress",
+    rideId,
+    routeVersion,
+    stopIndex,
+    progressAction: action,
+  }));
+  const progress = await deps.updateRouteProgress({
+    rideId,
+    userId: auth.userId,
+    routeVersion: routeVersion as number,
+    stopIndex: stopIndex as number,
+    action,
+    operationId,
+    requestHash,
+  });
+  return { progress };
+}
+
 async function handleRoutePreview(
   deps: RideApiDeps,
   auth: AuthContext,
@@ -888,6 +1208,7 @@ async function handleRoutePreview(
   if (travelMode !== "DRIVE" && travelMode !== "TWO_WHEELER") {
     throw new RideApiError("invalid_travel_mode");
   }
+  const waypoints = parseRouteWaypoints(body.waypoints);
   const candidates = await deps.computeRouteCandidates(
     {
       placeId: asNonEmptyString(body.originPlaceId) ?? "",
@@ -902,8 +1223,27 @@ async function handleRoutePreview(
       lng: destinationLng,
     },
     travelMode,
+    waypoints,
   );
-  return { candidates };
+  return { candidates, waypoints };
+}
+
+function waitingRouteRevision(
+  body: Record<string, unknown>,
+  ride: RideRecord,
+): number | undefined {
+  if (!Object.hasOwn(body, "expectedRouteVersion")) return undefined;
+  if (ride.status !== "waiting") {
+    throw new RideApiError("active_route_change_not_enabled");
+  }
+  const expected = body.expectedRouteVersion;
+  if (
+    typeof expected !== "number" || !Number.isInteger(expected) ||
+    expected < 1 || expected !== ride.activeRouteVersion
+  ) {
+    throw new RideApiError("route_version_mismatch");
+  }
+  return expected;
 }
 
 async function handleRouteOptions(
@@ -916,6 +1256,7 @@ async function handleRouteOptions(
   await enforceRateLimit(deps, auth.userId, "route_options", rideId);
   const ride = await requireRide(deps, rideId);
   requireLeader(ride, auth.userId);
+  const expectedRouteVersion = waitingRouteRevision(body, ride);
 
   const origin: PlaceDetails = {
     placeId: ride.originPlaceId ?? "",
@@ -930,12 +1271,26 @@ async function handleRouteOptions(
     lng: ride.destinationLng,
   };
 
+  const activeRoute = await deps.getActiveRoute(rideId);
+  const waypoints = Object.hasOwn(body, "waypoints")
+    ? parseRouteWaypoints(body.waypoints)
+    : activeRoute?.waypoints ?? [];
   const candidates = await deps.computeRouteCandidates(
     origin,
     destination,
     ride.travelMode,
+    waypoints,
   );
-  return { candidates };
+  if (expectedRouteVersion !== undefined) {
+    waitingRouteRevision(body, await requireRide(deps, rideId));
+  }
+  return {
+    candidates,
+    waypoints,
+    ...(expectedRouteVersion === undefined
+      ? {}
+      : { baseRouteVersion: expectedRouteVersion }),
+  };
 }
 
 async function handleActiveRouteOptions(
@@ -984,12 +1339,401 @@ async function handleActiveRouteOptions(
     if (!placeId || !sessionToken) throw new RideApiError("place_required");
     destination = await deps.getPlaceDetails(placeId, sessionToken);
   }
+  const currentRoute = await deps.getActiveRoute(rideId, baseRouteVersion);
+  const waypoints = Object.hasOwn(body, "waypoints")
+    ? parseRouteWaypoints(body.waypoints)
+    : currentRoute?.waypoints ?? [];
   const candidates = await deps.computeRouteCandidates(
     origin,
     destination,
     ride.travelMode,
+    waypoints,
   );
-  return { baseRouteVersion, origin, destination, candidates };
+  return { baseRouteVersion, origin, destination, waypoints, candidates };
+}
+
+async function handleReplaceActiveRoute(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const rideId = asNonEmptyString(body.rideId);
+  const operationId = asOperationId(body.operationId);
+  const expectedRouteVersion = body.expectedRouteVersion;
+  const originLat = body.originLat;
+  const originLng = body.originLng;
+  const rawCandidate = body.candidate as Record<string, unknown> | undefined;
+  if (
+    !rideId || !operationId || !Number.isInteger(expectedRouteVersion) ||
+    (expectedRouteVersion as number) < 1 ||
+    typeof originLat !== "number" || typeof originLng !== "number" ||
+    !validCoordinate(originLat, -90, 90) ||
+    !validCoordinate(originLng, -180, 180) || !rawCandidate
+  ) throw new RideApiError("invalid_ride_details");
+
+  const candidate: RouteCandidate = {
+    routeToken: asNonEmptyString(rawCandidate.routeToken) ?? "",
+    encodedPolyline: asNonEmptyString(rawCandidate.encodedPolyline) ?? "",
+    distanceM: rawCandidate.distanceM as number,
+    durationS: rawCandidate.durationS as number,
+  };
+  if (
+    !candidate.routeToken || !candidate.encodedPolyline ||
+    !Number.isInteger(candidate.distanceM) || candidate.distanceM <= 0 ||
+    !Number.isInteger(candidate.durationS) || candidate.durationS <= 0
+  ) throw new RideApiError("route_candidate_required");
+  const baseRoute = await deps.getActiveRoute(
+    rideId,
+    expectedRouteVersion as number,
+  );
+  const waypoints = body.waypoints === undefined
+    ? baseRoute?.waypoints ?? []
+    : parseRouteWaypoints(body.waypoints);
+
+  let destinationOverride: PlaceDetails | null = null;
+  if (body.destination != null) {
+    const rawDestination = body.destination as Record<string, unknown>;
+    const placeId = rawDestination.placeId;
+    const name = asNonEmptyString(rawDestination.name);
+    const lat = rawDestination.lat;
+    const lng = rawDestination.lng;
+    if (
+      typeof placeId !== "string" || !name ||
+      typeof lat !== "number" || typeof lng !== "number" ||
+      !validCoordinate(lat, -90, 90) || !validCoordinate(lng, -180, 180)
+    ) throw new RideApiError("invalid_ride_details");
+    destinationOverride = { placeId, name, lat, lng };
+  }
+
+  await enforceRateLimit(deps, auth.userId, "active_route_replace", rideId);
+  const ride = await requireRide(deps, rideId);
+  requireLeader(ride, auth.userId);
+  await requireMember(deps, rideId, auth.userId);
+  if (ride.status !== "active") throw new RideApiError("ride_not_active");
+  if (ride.activeRouteVersion == null) throw new RideApiError("route_required");
+
+  const requestHash = await sha256Hex(JSON.stringify({
+    action: "replace_active_route",
+    rideId,
+    expectedRouteVersion,
+    originLat: formatCoordinate(originLat),
+    originLng: formatCoordinate(originLng),
+    destination: destinationOverride ?? {
+      placeId: baseRoute
+        ? baseRoute.destinationPlaceId ?? ""
+        : ride.destinationPlaceId ?? "",
+      name: baseRoute?.destinationName ?? ride.destinationName,
+      lat: baseRoute?.destinationLat ?? ride.destinationLat,
+      lng: baseRoute?.destinationLng ?? ride.destinationLng,
+    },
+    waypoints,
+    candidate,
+  }));
+  const existing = await deps.getActiveRouteReplacement(rideId, operationId);
+  if (existing) {
+    if (
+      existing.createdBy !== auth.userId ||
+      existing.requestHash !== requestHash
+    ) throw new RideApiError("operation_id_conflict");
+    return { activeRoute: existing.route, replayed: true };
+  }
+
+  if (ride.activeRouteVersion !== expectedRouteVersion) {
+    throw new RideApiError("route_version_mismatch");
+  }
+  const destination = destinationOverride ?? {
+    placeId: ride.destinationPlaceId ?? "",
+    name: ride.destinationName,
+    lat: ride.destinationLat,
+    lng: ride.destinationLng,
+  };
+  const origin: PlaceDetails = {
+    placeId: "",
+    name: "Current location",
+    lat: originLat,
+    lng: originLng,
+  };
+  const candidates = await deps.computeRouteCandidates(
+    origin,
+    destination,
+    ride.travelMode,
+    waypoints,
+  );
+  const verified = candidates.find((option) =>
+    option.routeToken === candidate.routeToken &&
+    option.encodedPolyline === candidate.encodedPolyline &&
+    option.distanceM === candidate.distanceM &&
+    option.durationS === candidate.durationS
+  );
+  if (!verified) throw new RideApiError("route_candidate_required");
+
+  const activeRoute = await deps.replaceActiveRoute({
+    rideId,
+    userId: auth.userId,
+    expectedRouteVersion,
+    operationId,
+    requestHash,
+    origin,
+    destination,
+    travelMode: ride.travelMode,
+    waypoints: withWaypointEtasS(waypoints, verified),
+    candidate: verified,
+  });
+  return { activeRoute, replayed: false };
+}
+
+async function proposalRide(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const rideId = asNonEmptyString(body.rideId);
+  if (!rideId) throw new RideApiError("ride_not_found");
+  const ride = await requireRide(deps, rideId);
+  await requireMember(deps, rideId, auth.userId);
+  return ride;
+}
+async function handleProposeRoute(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const ride = await proposalRide(deps, auth, body);
+  if (ride.status !== "active") throw new RideApiError("ride_not_active");
+  const proposalId = asOperationId(body.proposalId);
+  const placeId = asNonEmptyString(body.placeId);
+  const sessionToken = asNonEmptyString(body.sessionToken);
+  const kind = body.kind;
+  const version = body.expectedRouteVersion;
+  if (
+    !proposalId || !placeId || placeId.length > 256 || !sessionToken ||
+    sessionToken.length > 100 ||
+    (kind !== "destination" && kind !== "along_route_stop") ||
+    !Number.isInteger(version) || (version as number) < 1
+  ) {
+    throw new RideApiError("invalid_proposal");
+  }
+  let stopPlan: RouteStopPlan | null = null;
+  if (kind === "along_route_stop") {
+    const rawPlan = body.stopPlan;
+    if (rawPlan === undefined) {
+      stopPlan = { category: "other", dwellS: 0, notes: "" };
+    } else if (
+      rawPlan && typeof rawPlan === "object" && !Array.isArray(rawPlan)
+    ) {
+      const plan = rawPlan as Record<string, unknown>;
+      const allowedCategories = new Set<RouteStopPlan["category"]>([
+        "fuel",
+        "food",
+        "rest",
+        "meetup",
+        "sightseeing",
+        "other",
+      ]);
+      if (
+        Object.keys(plan).sort().join(",") !== "category,dwellS,notes" ||
+        typeof plan.category !== "string" ||
+        !allowedCategories.has(plan.category as RouteStopPlan["category"]) ||
+        !Number.isInteger(plan.dwellS) || (plan.dwellS as number) < 0 ||
+        (plan.dwellS as number) > 7200 || typeof plan.notes !== "string" ||
+        plan.notes.length > 160
+      ) throw new RideApiError("invalid_proposal");
+      stopPlan = {
+        category: plan.category as RouteStopPlan["category"],
+        dwellS: plan.dwellS as number,
+        notes: plan.notes.trim(),
+      };
+    } else {
+      throw new RideApiError("invalid_proposal");
+    }
+  } else if (body.stopPlan !== undefined) {
+    throw new RideApiError("invalid_proposal");
+  }
+  const existing = await deps.getRouteProposal(ride.id, proposalId);
+  if (existing) {
+    const member = await requireMember(deps, ride.id, auth.userId);
+    if (
+      existing.proposerMemberId !== member.id ||
+      existing.baseRouteVersion !== version || existing.kind !== kind ||
+      existing.place.placeId !== placeId ||
+      (kind === "along_route_stop" && (
+        (existing.place.category ?? "other") !== stopPlan!.category ||
+        (existing.place.dwellS ?? 0) !== stopPlan!.dwellS ||
+        (existing.place.notes ?? "") !== stopPlan!.notes
+      ))
+    ) {
+      throw new RideApiError("operation_id_conflict");
+    }
+    return { proposal: existing };
+  }
+  if (version !== ride.activeRouteVersion) {
+    throw new RideApiError("route_version_mismatch");
+  }
+  await enforceRateLimit(deps, auth.userId, "route_proposal", ride.id);
+  const place = await deps.getPlaceDetails(placeId, sessionToken);
+  return {
+    proposal: await deps.proposeRoute({
+      rideId: ride.id,
+      userId: auth.userId,
+      proposalId,
+      expectedRouteVersion: version as number,
+      kind,
+      place,
+      stopPlan,
+    }),
+  };
+}
+async function proposalInputs(
+  deps: RideApiDeps,
+  ride: RideRecord,
+  proposal: RouteProposalRecord,
+) {
+  if (proposal.status !== "pending") {
+    throw new RideApiError("proposal_not_pending");
+  }
+  if (Date.parse(proposal.expiresAt) <= Date.parse(deps.currentTimeIso())) {
+    throw new RideApiError("proposal_expired");
+  }
+  if (proposal.baseRouteVersion !== ride.activeRouteVersion) {
+    throw new RideApiError("route_version_mismatch");
+  }
+  const base = await deps.getActiveRoute(ride.id, proposal.baseRouteVersion);
+  if (!base) throw new RideApiError("route_required");
+  const progress = await deps.getRouteProgress(
+    ride.id,
+    proposal.baseRouteVersion,
+  );
+  const waypoints = (base.waypoints ?? []).slice(progress.nextStopIndex);
+  const destination = proposal.kind === "destination" ? proposal.place : {
+    placeId: base.destinationPlaceId ?? "",
+    name: base.destinationName,
+    lat: base.destinationLat,
+    lng: base.destinationLng,
+  };
+  if (proposal.kind === "along_route_stop") {
+    if (
+      waypoints.length >= 8 ||
+      waypoints.some((stop) => stop.placeId === proposal.place.placeId)
+    ) throw new RideApiError("invalid_waypoints");
+    waypoints.push(proposal.place);
+  }
+  return { destination, waypoints };
+}
+async function handleProposalRoute(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+  approve: boolean,
+) {
+  const ride = await proposalRide(deps, auth, body);
+  requireLeader(ride, auth.userId);
+  if (ride.status !== "active") throw new RideApiError("ride_not_active");
+  const proposalId = asOperationId(body.proposalId);
+  if (!proposalId) throw new RideApiError("invalid_proposal");
+  const proposal = await deps.getRouteProposal(ride.id, proposalId);
+  if (!proposal) throw new RideApiError("proposal_not_found");
+  const lat = body.originLat;
+  const lng = body.originLng;
+  if (
+    typeof lat !== "number" || typeof lng !== "number" ||
+    !validCoordinate(lat, -90, 90) || !validCoordinate(lng, -180, 180)
+  ) throw new RideApiError("invalid_ride_details");
+  const origin: PlaceDetails = {
+    placeId: "",
+    name: "Current location",
+    lat,
+    lng,
+  };
+  const candidate = approve ? asRouteCandidate(body.candidate) : null;
+  if (approve && !candidate) throw new RideApiError("route_candidate_required");
+  const requestHash = approve
+    ? await sha256Hex(
+      JSON.stringify({
+        proposalId,
+        rideId: ride.id,
+        originLat: lat,
+        originLng: lng,
+        candidate,
+      }),
+    )
+    : "";
+  if (approve && proposal.status === "approved") {
+    return await deps.approveRouteProposal({
+      rideId: ride.id,
+      userId: auth.userId,
+      proposalId,
+      operationId: proposalId,
+      expectedRouteVersion: proposal.baseRouteVersion,
+      requestHash,
+      origin,
+      destination: proposal.place,
+      travelMode: ride.travelMode,
+      waypoints: [],
+      candidate: candidate!,
+    });
+  }
+  const { destination, waypoints } = await proposalInputs(deps, ride, proposal);
+  await enforceRateLimit(deps, auth.userId, "route_options", ride.id);
+  const candidates = await deps.computeRouteCandidates(
+    origin,
+    destination,
+    ride.travelMode,
+    waypoints,
+  );
+  if (!approve) {
+    if (
+      (await requireRide(deps, ride.id)).activeRouteVersion !==
+        proposal.baseRouteVersion
+    ) throw new RideApiError("route_version_mismatch");
+    return {
+      proposal,
+      origin,
+      destination,
+      waypoints,
+      candidates,
+      baseRouteVersion: proposal.baseRouteVersion,
+    };
+  }
+  const verified = candidates.find((option) =>
+    option.encodedPolyline === candidate!.encodedPolyline &&
+    option.distanceM === candidate!.distanceM
+  );
+  if (!verified) throw new RideApiError("route_candidate_required");
+  return await deps.approveRouteProposal({
+    rideId: ride.id,
+    userId: auth.userId,
+    proposalId,
+    operationId: proposalId,
+    expectedRouteVersion: proposal.baseRouteVersion,
+    requestHash,
+    origin,
+    destination,
+    travelMode: ride.travelMode,
+    waypoints,
+    waypointEtasS: deriveWaypointEtasS(waypoints, verified),
+    candidate: verified,
+  });
+}
+async function handleResolveProposal(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const ride = await proposalRide(deps, auth, body);
+  const proposalId = asOperationId(body.proposalId);
+  const action = body.resolution;
+  if (!proposalId || (action !== "reject" && action !== "cancel")) {
+    throw new RideApiError("invalid_proposal_action");
+  }
+  if (action === "reject") requireLeader(ride, auth.userId);
+  return {
+    proposal: await deps.resolveRouteProposal(
+      ride.id,
+      auth.userId,
+      proposalId,
+      action,
+    ),
+  };
 }
 
 async function handleSelectRoute(
@@ -1002,6 +1746,8 @@ async function handleSelectRoute(
   await enforceRateLimit(deps, auth.userId, "select_route", rideId);
   const ride = await requireRide(deps, rideId);
   requireLeader(ride, auth.userId);
+  await requireMember(deps, rideId, auth.userId);
+  const expectedRouteVersion = waitingRouteRevision(body, ride);
 
   if (ride.status === "active") {
     throw new RideApiError("active_route_change_not_enabled");
@@ -1021,12 +1767,37 @@ async function handleSelectRoute(
     throw new RideApiError("route_candidate_required");
   }
 
+  const waypoints = parseRouteWaypoints(body.waypoints);
+  const origin: PlaceDetails = {
+    placeId: ride.originPlaceId ?? "",
+    name: ride.originName,
+    lat: ride.originLat,
+    lng: ride.originLng,
+  };
+  const destination: PlaceDetails = {
+    placeId: ride.destinationPlaceId ?? "",
+    name: ride.destinationName,
+    lat: ride.destinationLat,
+    lng: ride.destinationLng,
+  };
+  const candidates = await deps.computeRouteCandidates(
+    origin,
+    destination,
+    ride.travelMode,
+    waypoints,
+  );
+  const verifiedCandidate = candidates.find((option) =>
+    option.encodedPolyline === candidate.encodedPolyline &&
+    option.distanceM === candidate.distanceM
+  );
+  if (!verifiedCandidate) throw new RideApiError("route_candidate_required");
+
   const activeRoute = await deps.selectRoute({
     rideId: ride.id,
-    routeToken: candidate.routeToken,
-    encodedPolyline: candidate.encodedPolyline,
-    distanceM: candidate.distanceM,
-    durationS: candidate.durationS,
+    routeToken: verifiedCandidate.routeToken,
+    encodedPolyline: verifiedCandidate.encodedPolyline,
+    distanceM: verifiedCandidate.distanceM,
+    durationS: verifiedCandidate.durationS,
     originPlaceId: ride.originPlaceId,
     originName: ride.originName,
     originLat: ride.originLat,
@@ -1037,6 +1808,8 @@ async function handleSelectRoute(
     destinationLng: ride.destinationLng,
     travelMode: ride.travelMode,
     createdBy: auth.userId,
+    waypoints: withWaypointEtasS(waypoints, verifiedCandidate),
+    ...(expectedRouteVersion === undefined ? {} : { expectedRouteVersion }),
   });
 
   return { activeRoute };
@@ -1570,6 +2343,47 @@ async function handlePlaceSearch(
   return { suggestions };
 }
 
+async function handleAlongRouteSearch(
+  deps: RideApiDeps,
+  auth: AuthContext,
+  body: Record<string, unknown>,
+) {
+  const rideId = asNonEmptyString(body.rideId);
+  if (!rideId) throw new RideApiError("ride_not_found");
+  await enforceRateLimit(deps, auth.userId, "along_route_search", rideId);
+  const ride = await requireRide(deps, rideId);
+  await requireMember(deps, rideId, auth.userId);
+  if (ride.status !== "active") throw new RideApiError("ride_not_active");
+  if (ride.activeRouteVersion == null) throw new RideApiError("route_required");
+  if (body.expectedRouteVersion !== ride.activeRouteVersion) {
+    throw new RideApiError("route_version_mismatch");
+  }
+  const input = asNonEmptyString(body.input);
+  const { originLat, originLng } = body;
+  if (
+    !input || input.length > 100 ||
+    typeof originLat !== "number" || typeof originLng !== "number" ||
+    !validCoordinate(originLat, -90, 90) ||
+    !validCoordinate(originLng, -180, 180)
+  ) {
+    throw new RideApiError("invalid_ride_details");
+  }
+  const route = await deps.getActiveRoute(rideId, ride.activeRouteVersion);
+  if (!route?.encodedPolyline) throw new RideApiError("route_required");
+  const places = await deps.searchPlacesAlongRoute(
+    input,
+    route.encodedPolyline,
+    { lat: originLat, lng: originLng },
+  );
+  const latest = await requireRide(deps, rideId);
+  if (
+    latest.activeRouteVersion !== route.version || latest.status !== "active"
+  ) {
+    throw new RideApiError("route_version_mismatch");
+  }
+  return { baseRouteVersion: route.version, places: places.slice(0, 5) };
+}
+
 async function handlePlaceDetails(
   deps: RideApiDeps,
   auth: AuthContext,
@@ -1631,10 +2445,14 @@ export async function handleRideApiAction(
         return await handleJoin(deps, auth, body);
       case "state":
         return await handleState(deps, auth, body);
+      case "route_progress":
+        return await handleUpdateRouteProgress(deps, auth, body);
       case "route_options":
         return await handleRouteOptions(deps, auth, body);
       case "active_route_options":
         return await handleActiveRouteOptions(deps, auth, body);
+      case "replace_active_route":
+        return await handleReplaceActiveRoute(deps, auth, body);
       case "route_preview":
         return await handleRoutePreview(deps, auth, body);
       case "set_travel_mode":
@@ -1643,6 +2461,21 @@ export async function handleRideApiAction(
         return await handleUpdateRideDetails(deps, auth, body);
       case "select_route":
         return await handleSelectRoute(deps, auth, body);
+      case "propose_route":
+        return await handleProposeRoute(deps, auth, body);
+      case "preview_route_proposal":
+        return await handleProposalRoute(deps, auth, body, false);
+      case "approve_route_proposal":
+        return await handleProposalRoute(deps, auth, body, true);
+      case "resolve_route_proposal":
+        return await handleResolveProposal(deps, auth, body);
+      case "list_route_proposals": {
+        const ride = await proposalRide(deps, auth, body);
+        await enforceRateLimit(deps, auth.userId, "state", ride.id);
+        return {
+          proposals: await deps.listRouteProposals(ride.id, auth.userId),
+        };
+      }
       case "start":
         return await handleStart(deps, auth, body);
       case "end":
@@ -1665,6 +2498,8 @@ export async function handleRideApiAction(
         return await handleSosRouteSummary(deps, auth, body);
       case "place_search":
         return await handlePlaceSearch(deps, auth, body);
+      case "along_route_search":
+        return await handleAlongRouteSearch(deps, auth, body);
       case "place_details":
         return await handlePlaceDetails(deps, auth, body);
       case "entitlement_state":
@@ -1674,6 +2509,14 @@ export async function handleRideApiAction(
     }
   } catch (error) {
     const knownCodes = new Set([
+      "invalid_proposal",
+      "invalid_proposal_action",
+      "proposal_not_found",
+      "proposal_not_pending",
+      "proposal_expired",
+      "proposal_owner_only",
+      "proposal_payload_mismatch",
+      "invalid_waypoints",
       "ride_not_found",
       "leader_only",
       "not_a_member",
@@ -1682,6 +2525,19 @@ export async function handleRideApiAction(
       "invalid_end_led_rides",
       "route_required",
       "active_route_change_not_enabled",
+      "ride_not_active",
+      "route_version_mismatch",
+      "route_candidate_required",
+      "operation_id_conflict",
+      "group_not_ready",
+      "stop_not_waiting",
+      "stop_dwell_not_complete",
+      "invalid_route_progress",
+      "invalid_route_progress_action",
+      "invalid_stop_index",
+      "stop_index_mismatch",
+      "invalid_operation_id",
+      "place_required",
       "invalid_travel_mode",
     ]);
     const authorizationCodes = new Set([
@@ -1762,6 +2618,22 @@ export function createSupabaseRideApiDeps(
     endedAt: (row.ended_at as string | null) ?? null,
   });
 
+  const mapProposal = (row: Record<string, unknown>): RouteProposalRecord => ({
+    proposalId: row.id as string,
+    rideId: row.ride_id as string,
+    proposerMemberId: row.proposer_member_id as string,
+    proposerName: row.proposer_name as string,
+    baseRouteVersion: row.base_route_version as number,
+    kind: row.kind as RouteProposalRecord["kind"],
+    place: row.place as PlaceDetails,
+    status: row.status as RouteProposalRecord["status"],
+    createdAt: row.created_at as string,
+    expiresAt: row.expires_at as string,
+    resolvedAt: row.resolved_at as string | null,
+    resolutionReason: row.resolution_reason as string | null,
+    appliedRouteVersion: row.applied_route_version as number | null,
+  });
+
   const mapMember = (row: Record<string, unknown>): RideMemberRecord => ({
     id: row.id as string,
     rideId: row.ride_id as string,
@@ -1792,6 +2664,29 @@ export function createSupabaseRideApiDeps(
     travelMode: (row.travel_mode as TravelMode) ?? "DRIVE",
     createdBy: row.created_by as string,
     createdAt: row.created_at as string,
+    waypoints: parseRouteWaypoints(row.waypoints),
+  });
+
+  const mapRouteProgress = (
+    value: Record<string, unknown>,
+  ): RideRouteProgressRecord => ({
+    routeVersion: value.routeVersion as number,
+    nextStopIndex: value.nextStopIndex as number,
+    status: value.status as RouteProgressStatus,
+    arrivedMemberIds: (value.arrivedMemberIds as string[] | null) ?? [],
+    ...(typeof value.minimumDepartureAt === "string"
+      ? { minimumDepartureAt: value.minimumDepartureAt }
+      : {}),
+    ...(typeof value.waitingSince === "string"
+      ? { waitingSince: value.waitingSince }
+      : {}),
+    ...(Array.isArray(value.stopStates)
+      ? {
+        stopStates: value.stopStates as NonNullable<
+          RideRouteProgressRecord["stopStates"]
+        >,
+      }
+      : {}),
   });
 
   const mapEvent = (row: Record<string, unknown>): RideEventRecord => ({
@@ -2129,17 +3024,89 @@ export function createSupabaseRideApiDeps(
       return mapEvent(data);
     },
 
-    async getActiveRoute(rideId) {
-      const ride = await this.getRideById(rideId);
-      if (!ride || ride.activeRouteVersion == null) return null;
+    async getActiveRoute(rideId, version) {
+      if (version === undefined) {
+        version = (await this.getRideById(rideId))?.activeRouteVersion ?? null;
+      }
+      if (version == null) return null;
       const { data, error } = await supabase
         .from("ride_routes")
         .select()
         .eq("ride_id", rideId)
-        .eq("version", ride.activeRouteVersion)
+        .eq("version", version)
         .maybeSingle();
       if (error) throw error;
       return data ? mapRoute(data) : null;
+    },
+
+    async getRouteProgress(rideId, routeVersion) {
+      const { data, error } = await supabase.rpc(
+        "ride_api_v2_get_route_progress",
+        { p_ride_id: rideId, p_route_version: routeVersion },
+      );
+      if (error) throw error;
+      if (!data) {
+        return {
+          routeVersion,
+          nextStopIndex: 0,
+          status: "en_route",
+          arrivedMemberIds: [],
+        };
+      }
+      return mapRouteProgress(data as Record<string, unknown>);
+    },
+
+    async updateRouteProgress(input) {
+      const { data, error } = await supabase.rpc(
+        "ride_api_v2_update_route_progress",
+        {
+          p_ride_id: input.rideId,
+          p_user_id: input.userId,
+          p_route_version: input.routeVersion,
+          p_stop_index: input.stopIndex,
+          p_action: input.action,
+          p_operation_id: input.operationId,
+          p_request_hash: input.requestHash,
+        },
+      );
+      if (error) {
+        const code = String(error.message);
+        if (
+          [
+            "ride_not_found",
+            "not_a_member",
+            "leader_only",
+            "ride_not_active",
+            "route_version_mismatch",
+            "invalid_stop_index",
+            "stop_index_mismatch",
+            "stop_not_waiting",
+            "group_not_ready",
+            "operation_id_conflict",
+          ].some((expected) => code.includes(expected))
+        ) {
+          throw new RideApiError(code);
+        }
+        throw error;
+      }
+      if (!data || typeof data !== "object") {
+        throw new RideApiError("route_progress_unavailable");
+      }
+      return mapRouteProgress(data as Record<string, unknown>);
+    },
+
+    async getActiveRouteReplacement(rideId, operationId) {
+      const { data, error } = await supabase.from("ride_routes").select()
+        .eq("ride_id", rideId)
+        .eq("replacement_operation_id", operationId)
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) return null;
+      return {
+        route: mapRoute(data),
+        createdBy: data.created_by as string,
+        requestHash: data.replacement_request_hash as string,
+      };
     },
 
     async selectRoute(input) {
@@ -2151,10 +3118,128 @@ export function createSupabaseRideApiDeps(
           p_encoded_polyline: input.encodedPolyline,
           p_distance_m: input.distanceM,
           p_duration_s: input.durationS,
+          p_waypoints: input.waypoints ?? [],
+          ...(input.expectedRouteVersion === undefined
+            ? {}
+            : { p_expected_route_version: input.expectedRouteVersion }),
         })
         .single();
       if (error) throw error;
       return mapRoute(data);
+    },
+
+    async replaceActiveRoute(input) {
+      const { data, error } = await supabase.rpc(
+        "ride_api_v2_replace_active_route",
+        {
+          p_ride_id: input.rideId,
+          p_user_id: input.userId,
+          p_expected_version: input.expectedRouteVersion,
+          p_operation_id: input.operationId,
+          p_request_hash: input.requestHash,
+          p_route: {
+            routeToken: input.candidate.routeToken,
+            encodedPolyline: input.candidate.encodedPolyline,
+            distanceM: input.candidate.distanceM,
+            durationS: input.candidate.durationS,
+            originLat: input.origin.lat,
+            originLng: input.origin.lng,
+            destinationPlaceId: input.destination.placeId,
+            destinationName: input.destination.name,
+            destinationLat: input.destination.lat,
+            destinationLng: input.destination.lng,
+            waypoints: parseRouteWaypoints(input.waypoints),
+          },
+        },
+      ).single();
+      if (error) {
+        const code = String(error.message);
+        if (
+          code.includes("route_version_mismatch") ||
+          code.includes("leader_only") ||
+          code.includes("not_a_member") ||
+          code.includes("ride_not_active") ||
+          code.includes("operation_id_conflict")
+        ) throw new RideApiError(code);
+        throw error;
+      }
+      if (!data) throw new RideApiError("operation_result_unavailable");
+      return mapRoute(data);
+    },
+
+    async proposeRoute(input) {
+      const { data, error } = await supabase.rpc(
+        "ride_api_v2_propose_route_with_stop_plan",
+        {
+          p_ride_id: input.rideId,
+          p_user_id: input.userId,
+          p_proposal_id: input.proposalId,
+          p_expected_version: input.expectedRouteVersion,
+          p_kind: input.kind,
+          p_place: input.place,
+          p_stop_plan: input.stopPlan ?? null,
+        },
+      );
+      if (error) throw error;
+      return data as RouteProposalRecord;
+    },
+    async listRouteProposals(rideId, userId) {
+      const { data, error } = await supabase.rpc(
+        "ride_api_v2_list_route_proposals",
+        { p_ride_id: rideId, p_user_id: userId },
+      );
+      if (error) throw error;
+      return data as RouteProposalRecord[];
+    },
+    async getRouteProposal(rideId, proposalId) {
+      const { data, error } = await supabase.from("ride_route_proposals")
+        .select("*").eq("ride_id", rideId).eq("id", proposalId).maybeSingle();
+      if (error) throw error;
+      return data ? mapProposal(data) : null;
+    },
+    async resolveRouteProposal(rideId, userId, proposalId, action) {
+      const { data, error } = await supabase.rpc(
+        "ride_api_v2_resolve_route_proposal",
+        {
+          p_ride_id: rideId,
+          p_user_id: userId,
+          p_proposal_id: proposalId,
+          p_action: action,
+        },
+      );
+      if (error) throw error;
+      return data as RouteProposalRecord;
+    },
+    async approveRouteProposal(input) {
+      const { data, error } = await supabase.rpc(
+        "ride_api_v2_approve_route_proposal_with_stop_etas",
+        {
+          p_ride_id: input.rideId,
+          p_user_id: input.userId,
+          p_proposal_id: input.proposalId,
+          p_request_hash: input.requestHash,
+          p_waypoint_etas_s: input.waypointEtasS ?? null,
+          p_route: {
+            routeToken: input.candidate.routeToken,
+            encodedPolyline: input.candidate.encodedPolyline,
+            distanceM: input.candidate.distanceM,
+            durationS: input.candidate.durationS,
+            originLat: input.origin.lat,
+            originLng: input.origin.lng,
+            destinationPlaceId: input.destination.placeId,
+            destinationName: input.destination.name,
+            destinationLat: input.destination.lat,
+            destinationLng: input.destination.lng,
+            waypoints: input.waypoints,
+          },
+        },
+      );
+      if (error) throw error;
+      if (data.error) throw new RideApiError(data.error);
+      return {
+        proposal: data.proposal as RouteProposalRecord,
+        activeRoute: mapRoute(data.activeRoute),
+      };
     },
 
     async setTravelMode(rideId, travelMode) {
@@ -2324,10 +3409,19 @@ export function createSupabaseRideApiDeps(
 
     searchPlaces: (input, sessionToken, bias) =>
       searchPlaces(input, sessionToken, bias, googleApiKey),
+    searchPlacesAlongRoute: (input, encodedPolyline, origin) =>
+      searchPlacesAlongRoute(input, encodedPolyline, origin, googleApiKey),
     getPlaceDetails: (placeId, sessionToken) =>
       getPlace(placeId, sessionToken, googleApiKey),
-    computeRouteCandidates: (origin, destination, travelMode) =>
-      computeRouteCandidates(origin, destination, travelMode, googleApiKey),
+    computeRouteCandidates: (origin, destination, travelMode, waypoints = []) =>
+      computeRouteCandidates(
+        origin,
+        destination,
+        travelMode,
+        googleApiKey,
+        fetch,
+        waypoints,
+      ),
     computeFastestRouteSummary: (origin, destination, travelMode) =>
       computeFastestRouteSummary(
         origin,
