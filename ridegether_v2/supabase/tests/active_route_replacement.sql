@@ -1,6 +1,6 @@
 begin;
 
-select plan(19);
+select no_plan();
 
 select has_column('public', 'ride_routes', 'waypoints', 'route versions store ordered waypoints');
 
@@ -117,6 +117,22 @@ select results_eq(
   'route pointer and destination change without changing original origin or ride status'
 );
 
+select throws_ok(
+  $$select * from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001',
+    2, '63000000-0000-0000-0000-000000000006', repeat('d', 64),
+    '{"expectedStopIndex":null,"waypoints":[]}'::jsonb
+  )$$, 'P0001', 'stop_progress_changed', 'a supplied snapshot must be valid even on a zero-stop route'
+);
+
+select throws_ok(
+  $$select * from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001',
+    2, '63000000-0000-0000-0000-000000000006', repeat('d', 64),
+    '{"waypoints":[{}]}'::jsonb
+  )$$, 'P0001', 'stop_progress_changed', 'a new stop requires preview progress evidence'
+);
+
 select results_eq(
   $$select version from public.ride_api_v2_replace_active_route(
     '63000000-0000-0000-0000-000000000003',
@@ -124,7 +140,7 @@ select results_eq(
     2,
     '63000000-0000-0000-0000-000000000006',
     repeat('d', 64),
-    '{"routeToken":"multi-token","encodedPolyline":"multi-polyline","distanceM":7000,"durationS":1000,"originLat":12.3,"originLng":77.3,"destinationPlaceId":"final-place","destinationName":"Final destination","destinationLat":15,"destinationLng":80,"waypoints":[{"placeId":"fuel-place","name":"Fuel stop","lat":13,"lng":78}]}'::jsonb
+    '{"routeToken":"multi-token","encodedPolyline":"multi-polyline","distanceM":7000,"durationS":1000,"originLat":12.3,"originLng":77.3,"destinationPlaceId":"final-place","destinationName":"Final destination","destinationLat":15,"destinationLng":80,"expectedStopIndex":0,"waypoints":[{"placeId":"fuel-place","name":"Fuel stop","lat":13,"lng":78}]}'::jsonb
   )$$,
   array[3], 'a route replacement stores the next itinerary version'
 );
@@ -142,7 +158,7 @@ select throws_ok(
     3,
     '63000000-0000-0000-0000-000000000007',
     repeat('e', 64),
-    '{"routeToken":"bad-token","encodedPolyline":"bad-polyline","distanceM":7000,"durationS":1000,"originLat":12.3,"originLng":77.3,"destinationPlaceId":"final-place","destinationName":"Final destination","destinationLat":15,"destinationLng":80,"waypoints":[{"placeId":"bad-place","name":"Bad stop","lat":91,"lng":78}]}'::jsonb
+    '{"routeToken":"bad-token","encodedPolyline":"bad-polyline","distanceM":7000,"durationS":1000,"originLat":12.3,"originLng":77.3,"destinationPlaceId":"final-place","destinationName":"Final destination","destinationLat":15,"destinationLng":80,"expectedStopIndex":0,"waypoints":[{"placeId":"bad-place","name":"Bad stop","lat":91,"lng":78}]}'::jsonb
   )$$,
   'P0001', 'invalid_waypoints', 'out-of-range waypoints are rejected'
 );
@@ -165,6 +181,113 @@ select ok(
   ),
   'the Edge Function server role can call the replacement RPC'
 );
+
+select throws_ok(
+  $$select * from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001',
+    3, '63000000-0000-0000-0000-000000000009', repeat('1', 64), '{"waypoints":[]}'
+  )$$, 'P0001', 'stop_progress_changed', 'removing existing stops requires progress evidence'
+);
+select throws_ok(
+  $$select * from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001',
+    3, '63000000-0000-0000-0000-000000000009', repeat('1', 64), '{"waypoints":[],"expectedStopIndex":"0"}'
+  )$$, 'P0001', 'stop_progress_changed', 'string progress evidence is invalid'
+);
+select throws_ok(
+  $$select * from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001',
+    3, '63000000-0000-0000-0000-000000000009', repeat('1', 64), '{"waypoints":[],"expectedStopIndex":0.5}'
+  )$$, 'P0001', 'stop_progress_changed', 'fractional progress evidence is invalid'
+);
+
+do $$
+begin
+  perform public.ride_api_v2_update_route_progress(
+    '63000000-0000-0000-0000-000000000003',
+    '63000000-0000-0000-0000-000000000001',
+    3, 0, 'skip', '63000000-0000-0000-0000-000000000008', repeat('f', 64)
+  );
+end
+$$;
+
+select is((
+  select next_stop_index from public.ride_route_progress
+  where ride_id = '63000000-0000-0000-0000-000000000003'
+), 1, 'stop progress advances without changing the route version');
+
+select throws_ok(
+  $$select * from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003',
+    '63000000-0000-0000-0000-000000000001',
+    3, '63000000-0000-0000-0000-000000000009', repeat('1', 64),
+    '{"routeToken":"stale-token","encodedPolyline":"stale-polyline","distanceM":7000,"durationS":1000,"originLat":12.3,"originLng":77.3,"destinationPlaceId":"final-place","destinationName":"Final destination","destinationLat":15,"destinationLng":80,"expectedStopIndex":0,"waypoints":[{"placeId":"fuel-place","name":"Fuel stop","lat":13,"lng":78}]}'::jsonb
+  )$$,
+  'P0001', 'stop_progress_changed',
+  'a preview made before the stop was skipped cannot restore it'
+);
+
+select is((
+  select active_route_version from public.rides
+  where id = '63000000-0000-0000-0000-000000000003'
+), 3, 'stale replacement leaves the active route unchanged');
+
+select results_eq(
+  $$select version from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001',
+    3, '63000000-0000-0000-0000-000000000010', repeat('2', 64),
+    '{"routeToken":"fresh","encodedPolyline":"fresh","distanceM":1000,"durationS":100,"originLat":12,"originLng":77,"destinationName":"Final destination","destinationLat":15,"destinationLng":80,"expectedStopIndex":1,"waypoints":[{"placeId":"next","name":"Next","lat":13,"lng":78}]}'
+  )$$, array[4], 'a fresh preview can replace the route after progress advances'
+);
+
+select public.ride_api_v2_update_route_progress(
+  '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001',
+  4, 0, 'arrive', '63000000-0000-0000-0000-000000000011', repeat('3', 64)
+);
+select throws_ok(
+  $$select * from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001',
+    4, '63000000-0000-0000-0000-000000000012', repeat('4', 64), '{"expectedStopIndex":0,"waypoints":[]}'
+  )$$, 'P0001', 'stop_waiting', 'a new replacement cannot discard waiting state'
+);
+select throws_ok(
+  $$select * from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000002',
+    4, '63000000-0000-0000-0000-000000000012', repeat('4', 64), '{}'
+  )$$, 'P0001', 'leader_only', 'authorization precedes the waiting guard'
+);
+select results_eq(
+  $$select version from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001',
+    3, '63000000-0000-0000-0000-000000000010', repeat('2', 64), '{}'
+  )$$, array[4], 'successful operation replays while the replacement route is waiting'
+);
+select throws_ok(
+  $$select * from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001',
+    3, '63000000-0000-0000-0000-000000000010', repeat('5', 64), '{}'
+  )$$, 'P0001', 'operation_id_conflict', 'waiting does not hide a replay conflict'
+);
+
+select public.ride_api_v2_update_route_progress(
+  '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001',
+  4, 0, 'skip', '63000000-0000-0000-0000-000000000013', repeat('6', 64)
+);
+set local role service_role;
+select results_eq(
+  $$select version from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001',
+    4, '63000000-0000-0000-0000-000000000014', repeat('7', 64),
+    '{"routeToken":"after-skip","encodedPolyline":"after-skip","distanceM":1000,"durationS":100,"originLat":12,"originLng":77,"destinationName":"Final destination","destinationLat":15,"destinationLng":80,"expectedStopIndex":1,"waypoints":[]}'
+  )$$, array[5], 'service role can replace after the leader skips with a fresh snapshot'
+);
+select results_eq(
+  $$select version from public.ride_api_v2_replace_active_route(
+    '63000000-0000-0000-0000-000000000003', '63000000-0000-0000-0000-000000000001',
+    3, '63000000-0000-0000-0000-000000000010', repeat('2', 64), '{}'
+  )$$, array[4], 'successful operation replays after stop progress and route version change'
+);
+reset role;
 
 update public.ride_members
 set left_at = now()

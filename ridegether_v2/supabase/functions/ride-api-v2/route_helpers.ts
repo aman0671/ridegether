@@ -275,7 +275,13 @@ export async function computeRouteCandidates(
         origin: routeWaypoint(origin),
         destination: routeWaypoint(destination),
         ...(intermediates.length > 0
-          ? { intermediates: intermediates.map(routeWaypoint) }
+          ? {
+            intermediates: intermediates.map((stop) => ({
+              location: {
+                latLng: { latitude: stop.lat, longitude: stop.lng },
+              },
+            })),
+          }
           : {}),
         travelMode,
         // Match the exhaustive live-traffic routing mode used by the Google

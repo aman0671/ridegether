@@ -9,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:zxing2/qrcode.dart' as zxing;
 import 'package:ridegether_v2/app.dart';
+import 'package:ridegether_v2/core/api/api_failure.dart';
 import 'package:ridegether_v2/core/navigation/app_router.dart';
 import 'package:ridegether_v2/core/widgets/brand_gradient_button.dart';
 import 'package:ridegether_v2/features/android_auto/application/car_phone_setup_gate.dart';
@@ -160,6 +161,97 @@ class PendingActiveRouteClient implements RideApiClient {
         return routePreview.future;
       case 'place_search':
         return {'suggestions': <Map<String, dynamic>>[]};
+    }
+    throw StateError('Unexpected action: ${body['action']}');
+  }
+}
+
+class RouteRetryClient implements RideApiClient {
+  RouteRetryClient(this.loseResponse);
+
+  final bool loseResponse;
+  final calls = <Map<String, dynamic>>[];
+  bool committed = false;
+  bool failRefresh = false;
+  int stateVersion = 1;
+  String progressStatus = 'en_route';
+  String rideId = 'ride-1';
+  bool memberIsLeader = true;
+  bool rejectOtherCandidate = false;
+  Map<String, dynamic>? committedRequest;
+
+  @override
+  Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
+    calls.add(body);
+    switch (body['action']) {
+      case 'join':
+      case 'state':
+        if (failRefresh) {
+          failRefresh = false;
+          throw const ApiFailure('Refresh failed');
+        }
+        final version = stateVersion;
+        return {
+          'ride': {
+            ...f.rideJson,
+            'id': rideId,
+            'status': 'active',
+            'activeRouteVersion': version,
+          },
+          'activeRoute': {...f.canonicalRouteJson, 'version': version},
+          'members': [
+            {...f.memberJson, 'role': memberIsLeader ? 'leader' : 'rider'},
+          ],
+          'myMemberId': 'member-1',
+          'routeProgress': {
+            'routeVersion': version,
+            'nextStopIndex': 0,
+            'status': progressStatus,
+            'arrivedMemberIds': <String>[],
+          },
+        };
+      case 'active_route_options':
+        return {
+          'baseRouteVersion': 1,
+          'origin': {'placeId': '', 'name': 'Current', 'lat': 1.0, 'lng': 2.0},
+          'destination': {
+            'placeId': 'dest',
+            'name': 'Destination',
+            'lat': 3.0,
+            'lng': 4.0,
+          },
+          'waypoints': <Object>[],
+          'candidates': [
+            {
+              'routeToken': 'token',
+              'encodedPolyline': 'encoded',
+              'distanceM': 1000,
+              'durationS': 600,
+            },
+            {
+              'routeToken': 'second',
+              'encodedPolyline': 'other',
+              'distanceM': 2000,
+              'durationS': 900,
+            },
+          ],
+        };
+      case 'replace_active_route':
+        if (!committed) {
+          committed = true;
+          committedRequest = body;
+          if (loseResponse) throw const ApiFailure('Response lost');
+          failRefresh = true;
+        } else if (rejectOtherCandidate &&
+            body['operationId'] != committedRequest!['operationId']) {
+          throw const ApiFailure(
+            'Route changed',
+            code: 'route_version_mismatch',
+          );
+        }
+        return {
+          'activeRoute': {...f.canonicalRouteJson, 'version': 2},
+        };
     }
     throw StateError('Unexpected action: ${body['action']}');
   }
@@ -945,9 +1037,286 @@ void main() {
     await tester.tap(find.text('Find alternatives to current destination'));
     await tester.pumpAndSettle();
     expect(client.bodies.last['waypoints'], [stops.last]);
+    expect(client.bodies.last['expectedStopIndex'], 1);
     await tester.pumpWidget(const SizedBox());
     controller.dispose();
   });
+
+  for (final loseResponse in [true, false]) {
+    testWidgets(
+      'phone replays committed route after ${loseResponse ? 'lost response' : 'failed refresh'}',
+      (tester) async {
+        final client = RouteRetryClient(loseResponse);
+        final api = RideApi(client);
+        final controller = RideSessionController(api);
+        await controller.join('ABCD-1234', 'Leader');
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ActiveRouteChangeSheet(
+                rideApi: api,
+                sessionController: controller,
+                phoneSetupGate: ReadyPhoneSetupGate(),
+                currentLocationProvider: FakeCurrentLocationProvider(),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Find alternatives to current destination'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('10 min - 1.0 km'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Use this route'));
+        await tester.pumpAndSettle();
+        client.stateVersion = 3;
+        client.progressStatus = 'waiting';
+        await controller.refresh();
+        await tester.tap(find.text('10 min - 1.0 km'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Use this route'));
+        await tester.pumpAndSettle();
+        final attempts = client.calls
+            .where((body) => body['action'] == 'replace_active_route')
+            .toList();
+        expect(attempts, hasLength(2));
+        expect(attempts[1], attempts[0]);
+        expect(controller.state.activeRoute?.version, 3);
+        await tester.pumpWidget(const SizedBox());
+        controller.dispose();
+      },
+    );
+  }
+
+  testWidgets(
+    'phone rejects stale unattempted candidate and invalid membership or ride',
+    (tester) async {
+      for (final change in ['stale', 'version', 'member', 'ride']) {
+        final client = RouteRetryClient(true);
+        final api = RideApi(client);
+        final controller = RideSessionController(api);
+        await controller.join('ABCD-1234', 'Leader');
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ActiveRouteChangeSheet(
+                rideApi: api,
+                sessionController: controller,
+                phoneSetupGate: ReadyPhoneSetupGate(),
+                currentLocationProvider: FakeCurrentLocationProvider(),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Find alternatives to current destination'));
+        await tester.pumpAndSettle();
+        if (change != 'stale' && change != 'version') {
+          await tester.tap(find.text('10 min - 1.0 km'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Use this route'));
+          await tester.pumpAndSettle();
+        }
+        if (change == 'stale') client.progressStatus = 'waiting';
+        if (change == 'version') client.stateVersion = 2;
+        if (change == 'member') client.memberIsLeader = false;
+        if (change == 'ride') client.rideId = 'ride-2';
+        await controller.refresh();
+        await tester.tap(find.text('10 min - 1.0 km'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Use this route'));
+        await tester.pumpAndSettle();
+        expect(
+          client.calls.where(
+            (body) => body['action'] == 'replace_active_route',
+          ),
+          hasLength(change == 'stale' || change == 'version' ? 0 : 1),
+          reason: change,
+        );
+        await tester.pumpWidget(const SizedBox());
+        controller.dispose();
+      }
+    },
+  );
+
+  testWidgets('phone assigns a new operation ID to a different candidate', (
+    tester,
+  ) async {
+    final client = RouteRetryClient(true);
+    final api = RideApi(client);
+    final controller = RideSessionController(api);
+    await controller.join('ABCD-1234', 'Leader');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ActiveRouteChangeSheet(
+            rideApi: api,
+            sessionController: controller,
+            phoneSetupGate: ReadyPhoneSetupGate(),
+            currentLocationProvider: FakeCurrentLocationProvider(),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Find alternatives to current destination'));
+    await tester.pumpAndSettle();
+    for (final label in ['10 min - 1.0 km', '15 min - 2.0 km']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Use this route'));
+      await tester.pumpAndSettle();
+    }
+    final attempts = client.calls
+        .where((body) => body['action'] == 'replace_active_route')
+        .toList();
+    expect(attempts, hasLength(2));
+    expect(attempts[1]['operationId'], isNot(attempts[0]['operationId']));
+    expect(attempts[1]['candidate'], isNot(attempts[0]['candidate']));
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
+  testWidgets('phone preserves original replay after another candidate fails', (
+    tester,
+  ) async {
+    final client = RouteRetryClient(true)..rejectOtherCandidate = true;
+    final api = RideApi(client);
+    final controller = RideSessionController(api);
+    await controller.join('ABCD-1234', 'Leader');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ActiveRouteChangeSheet(
+            rideApi: api,
+            sessionController: controller,
+            phoneSetupGate: ReadyPhoneSetupGate(),
+            currentLocationProvider: FakeCurrentLocationProvider(),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Find alternatives to current destination'));
+    await tester.pumpAndSettle();
+    for (final label in ['10 min - 1.0 km', '15 min - 2.0 km']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Use this route'));
+      await tester.pumpAndSettle();
+    }
+    client.stateVersion = 3;
+    client.progressStatus = 'waiting';
+    await controller.refresh();
+    await tester.tap(find.text('10 min - 1.0 km'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use this route'));
+    await tester.pumpAndSettle();
+    final attempts = client.calls
+        .where((body) => body['action'] == 'replace_active_route')
+        .toList();
+    expect(attempts, hasLength(3));
+    expect(attempts[1]['operationId'], isNot(attempts[0]['operationId']));
+    expect(attempts[2], attempts[0]);
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
+  testWidgets('phone editor fails closed without stop progress', (
+    tester,
+  ) async {
+    final client = f.FakeRideApiClient([
+      {
+        'ride': {...f.rideJson, 'status': 'active'},
+        'activeRoute': {
+          ...f.canonicalRouteJson,
+          'waypoints': [
+            {'placeId': 'fuel', 'name': 'Fuel', 'lat': 1.0, 'lng': 2.0},
+          ],
+        },
+        'members': [f.memberJson],
+        'myMemberId': 'member-1',
+      },
+    ]);
+    final api = RideApi(client);
+    final controller = RideSessionController(api);
+    await controller.join('ABCD-1234', 'Leader');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ActiveRouteChangeSheet(
+            rideApi: api,
+            sessionController: controller,
+            phoneSetupGate: ReadyPhoneSetupGate(),
+            currentLocationProvider: FakeCurrentLocationProvider(),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Find alternatives to current destination'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Stop progress changed.'), findsOneWidget);
+    expect(client.bodies.map((body) => body['action']), ['join']);
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
+  testWidgets(
+    'phone editor rejects progress changed since opening and waiting',
+    (tester) async {
+      Map<String, dynamic> state(int index, String status) => {
+        'ride': {...f.rideJson, 'status': 'active'},
+        'activeRoute': {
+          ...f.canonicalRouteJson,
+          'waypoints': [
+            {'placeId': 'fuel', 'name': 'Fuel', 'lat': 1.0, 'lng': 2.0},
+          ],
+        },
+        'members': [f.memberJson],
+        'myMemberId': 'member-1',
+        'routeProgress': {
+          'routeVersion': 1,
+          'nextStopIndex': index,
+          'status': status,
+          'arrivedMemberIds': <String>[],
+        },
+      };
+      final client = f.FakeRideApiClient([
+        state(0, 'en_route'),
+        state(1, 'en_route'),
+        state(1, 'waiting'),
+      ]);
+      final api = RideApi(client);
+      final controller = RideSessionController(api);
+      await controller.join('ABCD-1234', 'Leader');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ActiveRouteChangeSheet(
+              rideApi: api,
+              sessionController: controller,
+              phoneSetupGate: ReadyPhoneSetupGate(),
+              currentLocationProvider: FakeCurrentLocationProvider(),
+            ),
+          ),
+        ),
+      );
+      await controller.refresh();
+      await tester.tap(find.text('Find alternatives to current destination'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Stop progress changed.'), findsOneWidget);
+      await controller.refresh();
+      await tester.tap(find.text('Find alternatives to current destination'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Resume or skip the current stop'),
+        findsOneWidget,
+      );
+      expect(client.bodies.map((body) => body['action']), [
+        'join',
+        'state',
+        'state',
+      ]);
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+    },
+  );
 
   testWidgets('editing stops retains the selected new destination', (
     tester,
@@ -979,6 +1348,12 @@ void main() {
         },
         'members': [f.memberJson],
         'myMemberId': 'member-1',
+        'routeProgress': {
+          'routeVersion': 1,
+          'nextStopIndex': 0,
+          'status': 'en_route',
+          'arrivedMemberIds': <String>[],
+        },
       },
       {
         'suggestions': [
@@ -1178,7 +1553,11 @@ void main() {
         bytes.offsetInBytes,
         bytes.lengthInBytes ~/ 4,
       );
-      final source = zxing.RGBLuminanceSource(image.width, image.height, pixels);
+      final source = zxing.RGBLuminanceSource(
+        image.width,
+        image.height,
+        pixels,
+      );
       final bitmap = zxing.BinaryBitmap(zxing.HybridBinarizer(source));
       final result = zxing.QRCodeReader().decode(bitmap).text;
       image.dispose();

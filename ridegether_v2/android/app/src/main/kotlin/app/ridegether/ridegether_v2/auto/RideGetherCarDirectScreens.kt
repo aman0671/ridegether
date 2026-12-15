@@ -148,6 +148,9 @@ internal object RideGetherCarInputPolicy {
             "proposal_owner_only", "leader_only" -> "This action is not available for your role."
             "route_version_mismatch" -> "The group route changed. Preview routes again."
             "route_candidate_required" -> "The route changed. Preview routes again."
+            "route_proof_unavailable" -> "Route changes with stops are temporarily unavailable."
+            "stop_progress_changed" -> "Stop progress changed. Preview routes again."
+            "stop_waiting" -> "Resume or skip the stop before changing the route."
             "group_not_ready" -> "Wait for every rider to arrive, or skip the stop."
             "stop_dwell_not_complete" -> "The planned wait is not complete yet."
             "route_unavailable", "route_invalid" ->

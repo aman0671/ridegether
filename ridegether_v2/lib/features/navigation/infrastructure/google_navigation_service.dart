@@ -40,6 +40,40 @@ google.NavigationTravelMode googleNavigationTravelModeFor(String travelMode) =>
     ? google.NavigationTravelMode.twoWheeler
     : google.NavigationTravelMode.driving;
 
+NavigationException? googleRouteStatusException(
+  google.NavigationRouteStatus status,
+) => switch (status) {
+  google.NavigationRouteStatus.statusOk => null,
+  google.NavigationRouteStatus.apiKeyNotAuthorized => const NavigationException(
+    NavigationErrorCode.initializationFailed,
+    'The Google Navigation key is not authorized for '
+    'app.ridegether.mobile. Check the package, SHA-1, and Navigation SDK restriction.',
+  ),
+  google.NavigationRouteStatus.locationUnavailable ||
+  google.NavigationRouteStatus.locationUnknown => const NavigationException(
+    NavigationErrorCode.locationUnavailable,
+    'Waiting for your location?',
+  ),
+  _ => NavigationException(NavigationErrorCode.routeRejected, switch (status) {
+    google.NavigationRouteStatus.networkError =>
+      'Could not reach Google Navigation. Check your connection and try again.',
+    google.NavigationRouteStatus.routeNotFound =>
+      'Google Navigation could not find a route to this destination.',
+    google.NavigationRouteStatus.quotaExceeded ||
+    google.NavigationRouteStatus.quotaCheckFailed =>
+      'Google Navigation could not verify the available routing quota.',
+    google.NavigationRouteStatus.duplicateWaypointsError ||
+    google.NavigationRouteStatus.noWaypointsError ||
+    google.NavigationRouteStatus.waypointError =>
+      'Google Navigation could not use the route stops or destination.',
+    google.NavigationRouteStatus.travelModeUnsupported =>
+      'Google Navigation does not support this travel mode for the route.',
+    google.NavigationRouteStatus.statusCanceled =>
+      'The navigation route request was canceled. Try again.',
+    _ => 'Google Navigation could not start this route (${status.name}).',
+  }),
+};
+
 bool isGoogleFinalDestinationArrival(
   google.NavigationWaypoint arrived,
   CanonicalRoute? route,
@@ -365,26 +399,8 @@ class GoogleNavigationService
     final result = await google.GoogleMapsNavigator.setDestinations(
       destinations,
     );
-    if (result != google.NavigationRouteStatus.statusOk) {
-      if (result == google.NavigationRouteStatus.apiKeyNotAuthorized) {
-        throw const NavigationException(
-          NavigationErrorCode.initializationFailed,
-          'The Google Navigation key is not authorized for '
-          'app.ridegether.mobile. Check the package, SHA-1, and Navigation SDK restriction.',
-        );
-      }
-      if (result == google.NavigationRouteStatus.locationUnavailable ||
-          result == google.NavigationRouteStatus.locationUnknown) {
-        throw const NavigationException(
-          NavigationErrorCode.locationUnavailable,
-          'Waiting for your location?',
-        );
-      }
-      throw const NavigationException(
-        NavigationErrorCode.routeRejected,
-        'Could not start this route. Check your connection and try again.',
-      );
-    }
+    final failure = googleRouteStatusException(result);
+    if (failure != null) throw failure;
   }
 
   @override

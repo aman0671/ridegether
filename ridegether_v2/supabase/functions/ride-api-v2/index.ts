@@ -102,7 +102,11 @@ Deno.serve(async (req) => {
       }
     }
     const result = await handleRideApiAction(
-      createSupabaseRideApiDeps(client, googleKey),
+      createSupabaseRideApiDeps(
+        client,
+        googleKey,
+        Deno.env.get("ACTIVE_ROUTE_CANDIDATE_PROOF_SECRET"),
+      ),
       { userId: data.user.id },
       body,
     );

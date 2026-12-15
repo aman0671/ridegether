@@ -279,7 +279,7 @@ Deno.test("computeRouteCandidates returns per-leg durations only when all stop l
   assertEquals(incomplete[0].legDurationsS, undefined);
 });
 
-Deno.test("computeRouteCandidates sends ordered intermediate places", async () => {
+Deno.test("computeRouteCandidates routes through the stored intermediate coordinates", async () => {
   let requestBody: Record<string, unknown> = {};
   let routeFieldMask = "";
   const fetchImpl = ((_input, init) => {
@@ -302,8 +302,8 @@ Deno.test("computeRouteCandidates sends ordered intermediate places", async () =
   );
 
   assertEquals(requestBody.intermediates, [
-    { placeId: "fuel-place" },
-    { placeId: "rest-place" },
+    { location: { latLng: { latitude: 1.5, longitude: 2.5 } } },
+    { location: { latLng: { latitude: 2.5, longitude: 3.5 } } },
   ]);
   assertEquals(routeFieldMask.includes("routes.legs.duration"), true);
 });

@@ -143,7 +143,7 @@ select * from public.ride_api_v2_replace_active_route(
   1,
   '65000000-0000-0000-0000-000000000015',
   repeat('f', 64),
-  '{"routeToken":"next-token","encodedPolyline":"next-polyline","distanceM":6000,"durationS":700,"originLat":12,"originLng":77,"destinationPlaceId":"next-destination","destinationName":"Next destination","destinationLat":15,"destinationLng":80,"waypoints":[{"placeId":"new-stop","name":"New stop","lat":13,"lng":78}]}'::jsonb
+  '{"routeToken":"next-token","encodedPolyline":"next-polyline","distanceM":6000,"durationS":700,"originLat":12,"originLng":77,"destinationPlaceId":"next-destination","destinationName":"Next destination","destinationLat":15,"destinationLng":80,"expectedStopIndex":2,"waypoints":[{"placeId":"new-stop","name":"New stop","lat":13,"lng":78}]}'::jsonb
 );
 
 select results_eq(

@@ -130,6 +130,19 @@ class _DiagnosticNavigationService extends _TermsRequiredNavigationService {
   }
 }
 
+class _RetryTermsNavigationService extends _TermsRequiredNavigationService {
+  int initializationCount = 0;
+
+  @override
+  Future<void> initialize() async {
+    initializationCount++;
+    await super.initialize();
+  }
+
+  @override
+  Future<void> dispose() async {}
+}
+
 class _ControllableChannel implements RealtimeRideChannel {
   _ControllableChannel({this.lifecycleEvents});
 
@@ -266,16 +279,18 @@ class _RecordingOverlay extends GoogleGroupOverlayController {
     required super.myMemberId,
     required this.events,
     this.appliedStates,
+    this.applyBehavior,
   });
 
   final List<String> events;
   final List<List<RiderMarkerState>>? appliedStates;
+  final Future<void> Function()? applyBehavior;
 
   @override
   Future<void> apply(List<RiderMarkerState> states) {
     events.add('overlay.apply:${states.length}');
     appliedStates?.add(states);
-    return super.apply(states);
+    return applyBehavior?.call() ?? super.apply(states);
   }
 
   @override
@@ -763,6 +778,58 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets('landscape ride chat keeps Send reachable', (tester) async {
+    tester.view.physicalSize = const Size(2340, 1080);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetViewInsets);
+    final client = _EventClient();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LiveNavigationScreen(
+          route: _route,
+          rideId: 'ride-1',
+          rideApi: RideApi(client),
+          currentMemberId: 'member-1',
+          navigationService: _ActiveNavigationService(),
+          permissionService: LocationPermissionService(_GrantedPermissions()),
+          navigationHostBuilder: (_, _) => const SizedBox(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('messageButton')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('customMessageField')),
+      'Landscape test',
+    );
+    await tester.pumpAndSettle();
+    final send = find.byKey(const Key('sendCustomMessageButton'));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 480);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(send);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.getRect(send).bottom, lessThanOrEqualTo(200));
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(send);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.getRect(send).bottom, lessThanOrEqualTo(360));
+    expect(send.hitTestable(), findsOneWidget);
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    expect(
+      client.calls.where((call) => call['action'] == 'create_event'),
+      hasLength(1),
+    );
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
 
   testWidgets(
     'new remote message disappears after five seconds but remains in history',
@@ -1632,6 +1699,69 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('retry starts navigation after the group is connected', (
+    tester,
+  ) async {
+    final response = {
+      'ride': {...ride_fixtures.rideJson, 'status': 'active'},
+      'activeRoute': ride_fixtures.canonicalRouteJson,
+      'members': [ride_fixtures.memberJson],
+      'locations': const [],
+      'myMemberId': 'member-1',
+    };
+    final api = RideApi(ride_fixtures.FakeRideApiClient([response, response]));
+    final session = RideSessionController(api);
+    await session.join('ABCD-1234', 'Leader');
+    final channel = _ControllableChannel();
+    final navigation = _RetryTermsNavigationService();
+    final events = <String>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LiveNavigationScreen(
+          route: _route,
+          sessionController: session,
+          rideApi: api,
+          channelFactory: ({required rideId, required memberId}) => channel,
+          publisherFactory: ({
+            required rideId,
+            required memberId,
+            required channel,
+            required snapshots,
+          }) => _RecordingPublisher(events, channel),
+          navigationService: navigation,
+          permissionService: LocationPermissionService(_GrantedPermissions()),
+        ),
+      ),
+    );
+    await tester.pump();
+    channel.emit(RideChannelConnectionState.subscribed);
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(events, contains('publisher.start'));
+    expect(navigation.initializationCount, 1);
+
+    await tester.tap(find.text('Review navigation terms'));
+    for (
+      var attempt = 0;
+      attempt < 10 && navigation.initializationCount < 2;
+      attempt++
+    ) {
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      });
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(navigation.initializationCount, 2);
+    expect(find.text('Review navigation terms'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    await navigation.locations.close();
+    await navigation.statuses.close();
+  });
+
   testWidgets('waiting rides do not start live sharing', (tester) async {
     final session = RideSessionController(
       RideApi(
@@ -1760,6 +1890,11 @@ void main() {
     await session.join('ABCD-1234', 'Leader');
     final channel = _ControllableChannel();
     final applied = <List<RiderMarkerState>>[];
+    final overlayEvents = <String>[];
+    final oldOverlayFailure = Completer<void>();
+    ValueChanged<GoogleNavigationViewController>? onMapCreated;
+    var initializedMap = false;
+    var overlayCount = 0;
     await tester.pumpWidget(
       MaterialApp(
         home: LiveNavigationScreen(
@@ -1791,16 +1926,25 @@ void main() {
                 events: <String>[],
               ),
           overlayFactory:
-              ({required map, required render, required myMemberId}) =>
-                  _RecordingOverlay(
-                    map: map,
-                    render: render,
-                    myMemberId: myMemberId,
-                    events: <String>[],
-                    appliedStates: applied,
-                  ),
+              ({required map, required render, required myMemberId}) {
+                overlayCount++;
+                return _RecordingOverlay(
+                  map: map,
+                  render: render,
+                  myMemberId: myMemberId,
+                  events: overlayEvents,
+                  appliedStates: applied,
+                  applyBehavior: overlayCount == 1
+                      ? () => oldOverlayFailure.future
+                      : () async {},
+                );
+              },
           navigationHostBuilder: (mapId, onViewCreated) {
-            onViewCreated(GoogleNavigationViewController(4));
+            onMapCreated = onViewCreated;
+            if (!initializedMap) {
+              initializedMap = true;
+              onViewCreated(GoogleNavigationViewController(4));
+            }
             return const SizedBox();
           },
         ),
@@ -1858,6 +2002,19 @@ void main() {
       applied.expand((states) => states).map((state) => state.memberId),
       isNot(contains('unknown')),
     );
+    onMapCreated!(GoogleNavigationViewController(4));
+    await tester.pump();
+    expect(overlayCount, 1);
+    final previousApplications = applied.length;
+    onMapCreated!(GoogleNavigationViewController(5));
+    await tester.pump();
+    expect(overlayCount, 2);
+    expect(overlayEvents, contains('overlay.clear'));
+    expect(applied.length, greaterThan(previousApplications));
+    expect(applied.last.map((state) => state.memberId), contains('member-2'));
+    oldOverlayFailure.completeError(StateError('old map was disposed'));
+    await tester.pump();
+    expect(find.text('Live rider markers are unavailable.'), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });

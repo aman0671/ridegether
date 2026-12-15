@@ -73,6 +73,43 @@ void main() {
     controller.dispose();
   });
 
+  testWidgets('an ended linked ride shows an error and cannot be joined', (
+    tester,
+  ) async {
+    final client = _DeferredPreviewClient();
+    final api = RideApi(client);
+    final controller = RideSessionController(api);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: JoinRideScreen(
+          sessionController: controller,
+          rideApi: api,
+          initialCode: 'ABCD1234',
+        ),
+      ),
+    );
+    await tester.enterText(
+      find.byKey(const Key('joinDisplayNameField')),
+      'Rider',
+    );
+    client.preview.complete({'ride': rideJson('ended')});
+    await tester.pumpAndSettle();
+
+    expect(find.text('This ride has ended.'), findsOneWidget);
+    expect(find.text('Origin to Destination - Waiting to start'), findsNothing);
+    expect(find.text('Origin to Destination - Ride in progress'), findsNothing);
+    final joinButton = find.widgetWithText(BrandGradientButton, 'Join');
+    expect(tester.widget<BrandGradientButton>(joinButton).onPressed, isNull);
+    await tester.ensureVisible(joinButton);
+    await tester.tap(joinButton);
+    await tester.pumpAndSettle();
+    expect(client.bodies, [
+      {'action': 'preview', 'code': 'ABCD-1234'},
+    ]);
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+  });
+
   testWidgets('editing rider name preserves a valid linked-ride preview', (
     tester,
   ) async {

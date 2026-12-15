@@ -36,12 +36,27 @@ class ApiFailure implements Exception {
           'Wait for every active rider to arrive, or skip this stop.',
           code: 'group_not_ready',
         );
+      case 'stop_progress_changed':
+        return const ApiFailure(
+          'Stop progress changed. Refresh the ride and reopen the route editor.',
+          code: 'stop_progress_changed',
+        );
+      case 'stop_waiting':
+        return const ApiFailure(
+          'Resume or skip the current stop before changing the route.',
+          code: 'stop_waiting',
+        );
       case 'invalid_travel_mode':
         return const ApiFailure('Choose Motorcycle or Car to continue.');
       case 'route_candidate_required':
         return const ApiFailure(
           'The route changed. Preview routes again.',
           code: 'route_candidate_required',
+        );
+      case 'route_proof_unavailable':
+        return const ApiFailure(
+          'Route changes with stops are temporarily unavailable.',
+          code: 'route_proof_unavailable',
         );
       case 'place_required':
         return const ApiFailure(

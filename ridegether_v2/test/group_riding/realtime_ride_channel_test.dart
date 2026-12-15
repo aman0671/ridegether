@@ -198,6 +198,54 @@ void main() {
   });
 
   test(
+    'ignores malformed events and still receives the next valid event',
+    () async {
+      final adapters = FakeAdapters();
+      final channel = SupabaseRealtimeRideChannel(
+        rideId: 'ride-1',
+        memberId: 'member-1',
+        adapterFactory: adapters.create,
+        timerFactory: FakePeriodicTimers().create,
+        now: () => now,
+      );
+      final received = <RideEvent>[];
+      final subscription = channel.events.listen(received.add);
+      await channel.connect();
+
+      adapters.adapters.single.emitEvent({
+        'id': 'bad-event',
+        'rideId': 'ride-1',
+        'memberId': 'member-2',
+        'type': 'sos',
+        'status': 'open',
+        'createdAt': 123,
+      });
+      adapters.adapters.single.emitEvent({
+        'id': 'bad-message',
+        'rideId': 'ride-1',
+        'memberId': 'member-2',
+        'type': 'talk',
+        'status': 'open',
+        'createdAt': '2026-09-18T12:00:00Z',
+        'payload': {'text': 123},
+      });
+      adapters.adapters.single.emitEvent({
+        'id': 'valid-event',
+        'rideId': 'ride-1',
+        'memberId': 'member-2',
+        'type': 'sos',
+        'status': 'open',
+        'createdAt': '2026-09-18T12:00:00Z',
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      expect(received.map((event) => event.id), ['valid-event']);
+      await subscription.cancel();
+      await channel.dispose();
+    },
+  );
+
+  test(
     'unwraps the SDK broadcast envelope before parsing ride events',
     () async {
       final adapters = FakeAdapters();

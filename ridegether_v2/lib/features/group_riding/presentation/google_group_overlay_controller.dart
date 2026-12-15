@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:google_navigation_flutter/google_navigation_flutter.dart';
 import 'package:google_navigation_flutter/google_navigation_flutter.dart'
     as navigation;
@@ -33,8 +34,13 @@ class GoogleNavigationGroupMarkerMap implements GroupMarkerMap {
       (await _controller.updateMarkers(markers)).whereType<Marker>().toList();
 
   @override
-  Future<void> removeMarkers(List<Marker> markers) =>
-      _controller.removeMarkers(markers);
+  Future<void> removeMarkers(List<Marker> markers) async {
+    try {
+      await _controller.removeMarkers(markers);
+    } on PlatformException catch (error) {
+      if (error.code != 'viewNotFound') rethrow;
+    }
+  }
 
   @override
   Future<ImageDescriptor> registerImage(

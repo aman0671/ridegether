@@ -94,6 +94,40 @@ void main() {
     );
   });
 
+  test('reports route failure categories without blaming every failure on internet', () {
+    expect(googleRouteStatusException(NavigationRouteStatus.statusOk), isNull);
+    expect(
+      googleRouteStatusException(NavigationRouteStatus.networkError)!
+          .userMessage,
+      contains('connection'),
+    );
+    expect(
+      googleRouteStatusException(NavigationRouteStatus.routeNotFound)!
+          .userMessage,
+      contains('could not find a route'),
+    );
+    expect(
+      googleRouteStatusException(NavigationRouteStatus.quotaExceeded)!
+          .userMessage,
+      contains('quota'),
+    );
+    expect(
+      googleRouteStatusException(NavigationRouteStatus.duplicateWaypointsError)!
+          .userMessage,
+      contains('stops'),
+    );
+    expect(
+      googleRouteStatusException(NavigationRouteStatus.travelModeUnsupported)!
+          .userMessage,
+      contains('travel mode'),
+    );
+    expect(
+      googleRouteStatusException(NavigationRouteStatus.internalError)!
+          .userMessage,
+      contains('internalError'),
+    );
+  });
+
   test('waits until Android persists navigation terms acceptance', () async {
     var checks = 0;
 

@@ -179,6 +179,256 @@ void main() {
     expect(denied.errorCode, 'leader_only');
   });
 
+  for (final loseResponse in [true, false]) {
+    test(
+      'car replays committed proposal after ${loseResponse ? 'lost response' : 'failed refresh'}',
+      () async {
+        final fixture = _Fixture();
+        fixture.apiClient.proposalRetryFailure = loseResponse
+            ? 'response'
+            : 'refresh';
+        await fixture.session.restoreActiveRide('ride-1', 'member-1');
+        final selectionId = _items(
+          await fixture.execute('previewRouteProposal', {
+            'proposalId': '80000000-0000-4000-8000-000000000005',
+          }),
+        ).single['id'];
+        final command = _command('approveRouteProposal', {
+          'selectionId': selectionId,
+        }, 900);
+        expect((await fixture.controller.execute(command)).success, isFalse);
+        expect(fixture.apiClient.proposalCommitted, isTrue);
+        fixture.apiClient.initialRouteProgress = {
+          'routeVersion': 2,
+          'nextStopIndex': 0,
+          'status': 'waiting',
+          'arrivedMemberIds': <String>[],
+        };
+        await fixture.session.refresh();
+        expect(fixture.session.state.activeRoute?.version, 2);
+        final other = await fixture.controller.execute(
+          _command('approveRouteProposal', {'selectionId': selectionId}, 901),
+        );
+        expect(other.success, isFalse);
+        expect((await fixture.controller.execute(command)).success, isTrue);
+        final attempts = fixture.apiClient.bodies
+            .where((body) => body['action'] == 'approve_route_proposal')
+            .toList();
+        expect(attempts, hasLength(2));
+        expect(attempts[1], attempts[0]);
+        expect(
+          attempts[0]['proposalId'],
+          '80000000-0000-4000-8000-000000000005',
+        );
+        expect(attempts[0]['originLat'], 1.0);
+        expect(attempts[0]['originLng'], 2.0);
+        expect(attempts[0]['candidate'], {
+          ..._route.toJson(),
+          'candidateProof': 'opaque-proof',
+        });
+      },
+    );
+  }
+
+  test(
+    'car rejects new proposal approvals when route or stop state changes',
+    () async {
+      for (final change in ['version', 'waiting', 'progress']) {
+        final fixture = _Fixture();
+        fixture.apiClient.stableState = change != 'version';
+        await fixture.session.restoreActiveRide('ride-1', 'member-1');
+        final selectionId = _items(
+          await fixture.execute('previewRouteProposal', {
+            'proposalId': '80000000-0000-4000-8000-000000000005',
+          }),
+        ).single['id'];
+        if (change != 'version') {
+          fixture.apiClient.initialRouteProgress = {
+            'routeVersion': 1,
+            'nextStopIndex': change == 'progress' ? 1 : 0,
+            'status': change == 'waiting' ? 'waiting' : 'en_route',
+            'arrivedMemberIds': <String>[],
+          };
+        }
+        await fixture.session.refresh();
+        final result = await fixture.execute('approveRouteProposal', {
+          'selectionId': selectionId,
+        });
+        expect(
+          result.errorCode,
+          change == 'version'
+              ? 'selection_expired'
+              : change == 'waiting'
+              ? 'stop_waiting'
+              : 'stop_progress_changed',
+          reason: change,
+        );
+        expect(result.retryable, isFalse, reason: change);
+        expect(
+          fixture.apiClient.bodies.where(
+            (body) => body['action'] == 'approve_route_proposal',
+          ),
+          isEmpty,
+          reason: change,
+        );
+      }
+    },
+  );
+
+  test('car blocks proposal previews while waiting at a stop', () async {
+    final fixture = _Fixture();
+    fixture.apiClient.initialRouteProgress = {
+      'routeVersion': 1,
+      'nextStopIndex': 0,
+      'status': 'waiting',
+      'arrivedMemberIds': <String>[],
+    };
+    await fixture.session.restoreActiveRide('ride-1', 'member-1');
+    final result = await fixture.execute('previewRouteProposal', {
+      'proposalId': '80000000-0000-4000-8000-000000000005',
+    });
+    expect(result.errorCode, 'stop_waiting');
+    expect(
+      fixture.apiClient.bodies.where(
+        (body) => body['action'] == 'preview_route_proposal',
+      ),
+      isEmpty,
+    );
+  });
+
+  test('car refuses proposal replay after leadership, membership, user or ride changes', () async {
+    for (final change in ['leader', 'member', 'memberUser', 'user', 'ride']) {
+      final fixture = _Fixture();
+      fixture.apiClient.proposalRetryFailure = 'response';
+      fixture.apiClient.stableState = true;
+      await fixture.session.restoreActiveRide('ride-1', 'member-1');
+      final selectionId = _items(
+        await fixture.execute('previewRouteProposal', {
+          'proposalId': '80000000-0000-4000-8000-000000000005',
+        }),
+      ).single['id'];
+      final command = _command('approveRouteProposal', {
+        'selectionId': selectionId,
+      }, 900);
+      expect((await fixture.controller.execute(command)).success, isFalse);
+      if (change == 'leader') fixture.apiClient.memberIsLeader = false;
+      if (change == 'member') fixture.apiClient.memberId = 'member-2';
+      if (change == 'memberUser') fixture.apiClient.memberUserId = 'user-2';
+      if (change == 'user') fixture.authenticatedUserId = 'user-2';
+      if (change == 'ride') fixture.apiClient.rideId = 'ride-2';
+      await fixture.session.refresh();
+      expect(
+        (await fixture.controller.execute(command)).success,
+        isFalse,
+        reason: change,
+      );
+      expect(
+        fixture.apiClient.bodies.where(
+          (body) => body['action'] == 'approve_route_proposal',
+        ),
+        hasLength(1),
+        reason: change,
+      );
+    }
+  });
+
+  test('car retries transient proposal failure and expires used or cleared selections', () async {
+    final fixture = _Fixture();
+    fixture.apiClient.stableState = true;
+    fixture.apiClient.proposalTransientFailure = true;
+    await fixture.session.restoreActiveRide('ride-1', 'member-1');
+    final selectionId = _items(
+      await fixture.execute('previewRouteProposal', {
+        'proposalId': '80000000-0000-4000-8000-000000000005',
+      }),
+    ).single['id'];
+    final command = _command('approveRouteProposal', {
+      'selectionId': selectionId,
+    }, 900);
+    final failed = await fixture.controller.execute(command);
+    expect(failed.success, isFalse);
+    expect(failed.retryable, isTrue);
+    expect(
+      (await fixture.controller.execute(
+        _command('approveRouteProposal', {'selectionId': selectionId}, 901),
+      )).errorCode,
+      'selection_expired',
+    );
+    expect(
+      fixture.apiClient.bodies.where(
+        (body) => body['action'] == 'approve_route_proposal',
+      ),
+      hasLength(1),
+    );
+    fixture.apiClient.stableState = false;
+    expect((await fixture.controller.execute(command)).success, isTrue);
+    expect(
+      (await fixture.controller.execute(command)).errorCode,
+      'selection_expired',
+    );
+    expect(
+      fixture.apiClient.bodies.where(
+        (body) => body['action'] == 'approve_route_proposal',
+      ),
+      hasLength(2),
+    );
+
+    final otherFixture = _Fixture();
+    otherFixture.apiClient.proposalRetryFailure = 'response';
+    await otherFixture.session.restoreActiveRide('ride-1', 'member-1');
+    final otherSelection = _items(
+      await otherFixture.execute('previewRouteProposal', {
+        'proposalId': '80000000-0000-4000-8000-000000000005',
+      }),
+    ).single['id'];
+    final otherCommand = _command('approveRouteProposal', {
+      'selectionId': otherSelection,
+    }, 902);
+    expect(
+      (await otherFixture.controller.execute(otherCommand)).success,
+      isFalse,
+    );
+    otherFixture.controller.handleAuthStateChanged();
+    expect(
+      (await otherFixture.controller.execute(otherCommand)).errorCode,
+      'selection_expired',
+    );
+    expect(
+      otherFixture.apiClient.bodies.where(
+        (body) => body['action'] == 'approve_route_proposal',
+      ),
+      hasLength(1),
+    );
+  });
+
+  test('a new proposal preview expires an earlier selection', () async {
+    final fixture = _Fixture();
+    await fixture.session.restoreActiveRide('ride-1', 'member-1');
+    final first = _items(
+      await fixture.execute('previewRouteProposal', {
+        'proposalId': '80000000-0000-4000-8000-000000000005',
+      }),
+    ).single['id'];
+    expect(
+      (await fixture.execute('previewRouteProposal', {
+        'proposalId': '80000000-0000-4000-8000-000000000006',
+      })).success,
+      isTrue,
+    );
+    expect(
+      (await fixture.execute('approveRouteProposal', {
+        'selectionId': first,
+      })).errorCode,
+      'selection_expired',
+    );
+    expect(
+      fixture.apiClient.bodies.where(
+        (body) => body['action'] == 'approve_route_proposal',
+      ),
+      isEmpty,
+    );
+  });
+
   test(
     'search results expose summaries and route results add map geometry only',
     () async {
@@ -850,6 +1100,7 @@ void main() {
       'selectionId': places.single['id'],
     });
     expect(result.success, isTrue);
+    expect(fixture.apiClient.bodies.last['expectedStopIndex'], 1);
     expect(
       (fixture.apiClient.bodies.last['waypoints'] as List).map(
         (value) => value['placeId'],
@@ -857,6 +1108,253 @@ void main() {
       ['remaining', 'fuel-stop'],
     );
   });
+
+  test('car rejects missing progress for base or proposed stops', () async {
+    for (final hasBaseStop in [false, true]) {
+      final fixture = _Fixture();
+      fixture.apiClient.initialRouteProgress = null;
+      if (hasBaseStop) {
+        fixture.apiClient.initialWaypoints = [
+          {'placeId': 'planned', 'name': 'Planned', 'lat': 1.0, 'lng': 2.0},
+        ];
+      }
+      await fixture.session.restoreActiveRide('ride-1', 'member-1');
+      final result = hasBaseStop
+          ? await fixture.execute('previewActiveRoute', {})
+          : await fixture.execute('previewActiveRouteForStop', {
+              'selectionId': _items(
+                await fixture.execute('searchAlongRoutePlaces', {
+                  'query': 'fuel',
+                }),
+              ).single['id'],
+            });
+      expect(result.errorCode, 'stop_progress_changed');
+      expect(result.retryable, isFalse);
+      expect(
+        fixture.apiClient.bodies.where(
+          (body) => body['action'] == 'active_route_options',
+        ),
+        isEmpty,
+      );
+    }
+  });
+
+  test(
+    'car destination selection expires when stop progress changes',
+    () async {
+      final fixture = _Fixture();
+      fixture.apiClient.stableState = true;
+      fixture.apiClient.initialWaypoints = [
+        {'placeId': 'planned', 'name': 'Planned', 'lat': 1.0, 'lng': 2.0},
+      ];
+      await fixture.session.restoreActiveRide('ride-1', 'member-1');
+      final places = _items(
+        await fixture.execute('searchActiveRoutePlaces', {
+          'query': 'Destination',
+        }),
+      );
+      fixture.apiClient.initialRouteProgress = {
+        'routeVersion': 1,
+        'nextStopIndex': 1,
+        'status': 'en_route',
+        'arrivedMemberIds': <String>[],
+      };
+      await fixture.session.refresh();
+      final result = await fixture.execute('previewActiveRouteForDestination', {
+        'selectionId': places.single['id'],
+      });
+      expect(result.errorCode, 'stop_progress_changed');
+      expect(
+        fixture.apiClient.bodies.where(
+          (body) => body['action'] == 'active_route_options',
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'car blocks previews while waiting and preserves backend stop errors',
+    () async {
+      final fixture = _Fixture();
+      fixture.apiClient.initialRouteProgress = {
+        'routeVersion': 1,
+        'nextStopIndex': 0,
+        'status': 'waiting',
+        'arrivedMemberIds': <String>[],
+      };
+      await fixture.session.restoreActiveRide('ride-1', 'member-1');
+      final waiting = await fixture.execute('previewActiveRoute', {});
+      expect(waiting.errorCode, 'stop_waiting');
+      expect(waiting.retryable, isFalse);
+
+      for (final code in ['stop_waiting', 'stop_progress_changed']) {
+        final backendFixture = _Fixture();
+        backendFixture.apiClient.activeRouteError = code;
+        await backendFixture.session.restoreActiveRide('ride-1', 'member-1');
+        final response = await backendFixture.execute('previewActiveRoute', {});
+        expect(response.errorCode, code);
+        expect(response.retryable, isFalse);
+      }
+    },
+  );
+
+  test(
+    'car discards an in-flight preview after stop progress changes',
+    () async {
+      final fixture = _Fixture();
+      fixture.apiClient.stableState = true;
+      fixture.apiClient.initialWaypoints = [
+        {'placeId': 'planned', 'name': 'Planned', 'lat': 1.0, 'lng': 2.0},
+      ];
+      fixture.apiClient.activeRoutePreviewGate =
+          Completer<Map<String, dynamic>>();
+      await fixture.session.restoreActiveRide('ride-1', 'member-1');
+      final pending = fixture.execute('previewActiveRoute', {});
+      await Future<void>.delayed(Duration.zero);
+      expect(fixture.apiClient.bodies.last['expectedStopIndex'], 0);
+      fixture.apiClient.initialRouteProgress = {
+        'routeVersion': 1,
+        'nextStopIndex': 1,
+        'status': 'en_route',
+        'arrivedMemberIds': <String>[],
+      };
+      await fixture.session.refresh();
+      fixture.apiClient.activeRoutePreviewGate!.complete({
+        'baseRouteVersion': 1,
+        'origin': {'placeId': '', 'name': 'Origin', 'lat': 1.0, 'lng': 2.0},
+        'destination': {
+          'placeId': 'destination',
+          'name': 'Destination',
+          'lat': 3.0,
+          'lng': 4.0,
+        },
+        'candidates': [_route.toJson()],
+      });
+      expect((await pending).errorCode, 'stop_progress_changed');
+    },
+  );
+
+  for (final loseResponse in [true, false]) {
+    test(
+      'car replays committed route after ${loseResponse ? 'lost response' : 'failed refresh'}',
+      () async {
+        final fixture = _Fixture();
+        fixture.apiClient.retryFailure = loseResponse ? 'response' : 'refresh';
+        await fixture.session.restoreActiveRide('ride-1', 'member-1');
+        final selectionId = _items(
+          await fixture.execute('previewActiveRoute', {}),
+        ).single['id'];
+        final command = _command('replaceActiveRoute', {
+          'selectionId': selectionId,
+        }, 900);
+        expect((await fixture.controller.execute(command)).success, isFalse);
+        fixture.apiClient.initialRouteProgress = {
+          'routeVersion': 2,
+          'nextStopIndex': 0,
+          'status': 'waiting',
+          'arrivedMemberIds': <String>[],
+        };
+        await fixture.session.refresh();
+        final other = await fixture.controller.execute(
+          _command('replaceActiveRoute', {'selectionId': selectionId}, 901),
+        );
+        expect(other.success, isFalse);
+        final result = await fixture.controller.execute(command);
+        expect(result.success, isTrue);
+        final attempts = fixture.apiClient.bodies
+            .where((body) => body['action'] == 'replace_active_route')
+            .toList();
+        expect(attempts, hasLength(2));
+        expect(attempts[1], attempts[0]);
+      },
+    );
+  }
+
+  test('car rejects confirmation after stop progress changes', () async {
+    final fixture = _Fixture();
+    fixture.apiClient.stableState = true;
+    fixture.apiClient.initialWaypoints = [
+      {'placeId': 'planned', 'name': 'Planned', 'lat': 1.0, 'lng': 2.0},
+    ];
+    await fixture.session.restoreActiveRide('ride-1', 'member-1');
+    final preview = await fixture.execute('previewActiveRoute', {});
+    final selectionId = _items(preview).single['id'];
+    fixture.apiClient.initialRouteProgress = {
+      'routeVersion': 1,
+      'nextStopIndex': 1,
+      'status': 'en_route',
+      'arrivedMemberIds': <String>[],
+    };
+    await fixture.session.refresh();
+    final result = await fixture.execute('replaceActiveRoute', {
+      'selectionId': selectionId,
+    });
+    expect(result.errorCode, 'stop_progress_changed');
+    expect(
+      fixture.apiClient.bodies.where(
+        (body) => body['action'] == 'replace_active_route',
+      ),
+      isEmpty,
+    );
+  });
+
+  test(
+    'car rejects an unattempted preview after route version changes',
+    () async {
+      final fixture = _Fixture();
+      await fixture.session.restoreActiveRide('ride-1', 'member-1');
+      final selectionId = _items(
+        await fixture.execute('previewActiveRoute', {}),
+      ).single['id'];
+      await fixture.session.refresh();
+      final result = await fixture.execute('replaceActiveRoute', {
+        'selectionId': selectionId,
+      });
+      expect(result.success, isFalse);
+      expect(
+        fixture.apiClient.bodies.where(
+          (body) => body['action'] == 'replace_active_route',
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'car refuses replay after membership, identity or ride changes',
+    () async {
+      for (final change in ['member', 'user', 'ride']) {
+        final fixture = _Fixture();
+        fixture.apiClient.retryFailure = 'response';
+        fixture.apiClient.stableState = true;
+        await fixture.session.restoreActiveRide('ride-1', 'member-1');
+        final selectionId = _items(
+          await fixture.execute('previewActiveRoute', {}),
+        ).single['id'];
+        final command = _command('replaceActiveRoute', {
+          'selectionId': selectionId,
+        }, 900);
+        expect((await fixture.controller.execute(command)).success, isFalse);
+        if (change == 'member') fixture.apiClient.memberIsLeader = false;
+        if (change == 'ride') fixture.apiClient.rideId = 'ride-2';
+        if (change == 'user') fixture.authenticatedUserId = 'user-2';
+        await fixture.session.refresh();
+        expect(
+          (await fixture.controller.execute(command)).success,
+          isFalse,
+          reason: change,
+        );
+        expect(
+          fixture.apiClient.bodies.where(
+            (body) => body['action'] == 'replace_active_route',
+          ),
+          hasLength(1),
+          reason: change,
+        );
+      }
+    },
+  );
 
   test('active stop plan edit previews only remaining stops and applies on confirmation', () async {
     final fixture = _Fixture();
@@ -882,7 +1380,7 @@ void main() {
     final preview = await fixture.execute('previewActiveStopPlanEdit', {
       'action': 'plan',
       'routeVersion': 1,
-      'stopIndex': 2,
+      'stopIndex': 1,
       'category': 'rest',
       'dwellS': 900,
       'notes': 'Meet at exit',
@@ -893,9 +1391,9 @@ void main() {
     final waypoints = request['waypoints'] as List;
     expect(waypoints.map((stop) => stop['placeId']), ['fuel', 'rest']);
     expect(waypoints.first['placeId'], 'fuel');
-    expect(waypoints.last['dwellS'], 900);
-    expect(waypoints.last['notes'], 'Meet at exit');
-    expect(fixture.session.state.activeRoute!.waypoints.last.dwellS, 0);
+    expect(waypoints.first['dwellS'], 900);
+    expect(waypoints.first['notes'], 'Meet at exit');
+    expect(fixture.session.state.activeRoute!.waypoints[1].dwellS, 0);
     expect(
       fixture.apiClient.bodies.where(
         (body) => body['action'] == 'replace_active_route',
@@ -910,7 +1408,41 @@ void main() {
       (body) => body['action'] == 'replace_active_route',
     );
     expect(replacementRequest['waypoints'], waypoints);
+    expect(
+      (replacementRequest['candidate'] as Map)['candidateProof'],
+      'opaque-proof',
+    );
   });
+
+  test(
+    'car stop editor rejects an index from before progress changed',
+    () async {
+      final fixture = _Fixture();
+      fixture.apiClient.initialWaypoints = [
+        {'placeId': 'one', 'name': 'One', 'lat': 1.0, 'lng': 2.0},
+        {'placeId': 'two', 'name': 'Two', 'lat': 1.5, 'lng': 2.5},
+      ];
+      fixture.apiClient.initialRouteProgress = {
+        'routeVersion': 1,
+        'nextStopIndex': 1,
+        'status': 'en_route',
+        'arrivedMemberIds': <String>[],
+      };
+      await fixture.session.restoreActiveRide('ride-1', 'member-1');
+      final response = await fixture.execute('previewActiveStopPlanEdit', {
+        'action': 'remove',
+        'routeVersion': 1,
+        'stopIndex': 0,
+      });
+      expect(response.errorCode, 'stop_progress_changed');
+      expect(
+        fixture.apiClient.bodies.where(
+          (body) => body['action'] == 'active_route_options',
+        ),
+        isEmpty,
+      );
+    },
+  );
 
   test(
     'active stop removal is leader-only and route-version guarded',
@@ -1047,9 +1579,17 @@ final class _Fixture {
 final class _FakeRideApiClient implements RideApiClient {
   final List<Map<String, dynamic>> bodies = [];
   List<Map<String, Object?>> initialWaypoints = [];
-  Map<String, Object?>? initialRouteProgress;
+  Map<String, Object?>? initialRouteProgress = {
+    'routeVersion': 1,
+    'nextStopIndex': 0,
+    'status': 'en_route',
+    'arrivedMemberIds': <String>[],
+  };
   String rideStatus = 'active';
+  String rideId = 'ride-1';
   bool memberIsLeader = true;
+  String memberId = 'member-1';
+  String memberUserId = 'user-1';
   bool stableState = false;
   final List<Map<String, dynamic>> proposals = [];
   int _stateReads = 0;
@@ -1057,11 +1597,53 @@ final class _FakeRideApiClient implements RideApiClient {
   Completer<Map<String, dynamic>>? routePreviewGate;
   Completer<Map<String, dynamic>>? placeSearchGate;
   Completer<Map<String, dynamic>>? activeRoutePreviewGate;
+  String? activeRouteError;
+  String? retryFailure;
+  String? proposalRetryFailure;
+  bool proposalCommitted = false;
+  String? committedProposalRequest;
+  bool proposalTransientFailure = false;
+  bool replacementCommitted = false;
+  bool failNextState = false;
   Completer<Map<String, dynamic>>? waitingSelectGate;
 
   @override
   Future<Map<String, dynamic>> invoke(Map<String, dynamic> body) async {
     bodies.add(body);
+    if (body['action'] == 'state' && failNextState) {
+      failNextState = false;
+      throw const ApiFailure('Refresh failed');
+    }
+    if (body['action'] == 'replace_active_route' &&
+        retryFailure != null &&
+        !replacementCommitted) {
+      replacementCommitted = true;
+      if (retryFailure == 'response') throw const ApiFailure('Response lost');
+      failNextState = true;
+    }
+    if (body['action'] == 'approve_route_proposal' &&
+        proposalTransientFailure) {
+      proposalTransientFailure = false;
+      throw const ApiFailure('Transient failure');
+    }
+    if (body['action'] == 'approve_route_proposal' &&
+        proposalRetryFailure != null &&
+        !proposalCommitted) {
+      proposalCommitted = true;
+      committedProposalRequest = jsonEncode(body);
+      if (proposalRetryFailure == 'response') {
+        throw const ApiFailure('Response lost');
+      }
+      failNextState = true;
+    }
+    if (body['action'] == 'approve_route_proposal' &&
+        proposalCommitted &&
+        jsonEncode(body) != committedProposalRequest) {
+      throw ApiFailure.fromBackendCode('proposal_payload_mismatch');
+    }
+    if (body['action'] == 'active_route_options' && activeRouteError != null) {
+      throw ApiFailure.fromBackendCode(activeRouteError!);
+    }
     if (body['action'] == 'select_route' && waitingSelectGate != null) {
       return waitingSelectGate!.future;
     }
@@ -1083,6 +1665,23 @@ final class _FakeRideApiClient implements RideApiClient {
     return switch (body['action']) {
       'propose_route' => _proposalResponse(body),
       'list_route_proposals' => {'proposals': proposals},
+      'preview_route_proposal' => {
+        'baseRouteVersion': 1,
+        'origin': {'placeId': '', 'name': 'Origin', 'lat': 1.0, 'lng': 2.0},
+        'destination': {
+          'placeId': 'destination',
+          'name': 'Destination',
+          'lat': 3.0,
+          'lng': 4.0,
+        },
+        'waypoints': <Object?>[],
+        'candidates': [
+          {..._route.toJson(), 'candidateProof': 'opaque-proof'},
+        ],
+      },
+      'approve_route_proposal' => {
+        'activeRoute': {..._activeRouteJson, 'version': 2},
+      },
       'along_route_search' => {
         'baseRouteVersion': 1,
         'places': [
@@ -1139,7 +1738,9 @@ final class _FakeRideApiClient implements RideApiClient {
           'lng': 4.0,
         },
         'waypoints': body['waypoints'],
-        'candidates': [_route.toJson()],
+        'candidates': [
+          {..._route.toJson(), 'candidateProof': 'opaque-proof'},
+        ],
       },
       'replace_active_route' => {
         'activeRoute': {..._activeRouteJson, 'version': 2},
@@ -1147,6 +1748,7 @@ final class _FakeRideApiClient implements RideApiClient {
       'state' || 'join' => {
         'ride': {
           ..._ride,
+          'id': rideId,
           'status': rideStatus,
           'routeProposals': proposals,
           'destinationName':
@@ -1163,11 +1765,16 @@ final class _FakeRideApiClient implements RideApiClient {
                 'waypoints': initialWaypoints,
               },
         'members': [
-          {..._leaderMemberJson, 'role': memberIsLeader ? 'leader' : 'rider'},
+          {
+            ..._leaderMemberJson,
+            'id': memberId,
+            'userId': memberUserId,
+            'role': memberIsLeader ? 'leader' : 'rider',
+          },
         ],
         'locations': <Object?>[],
         'events': <Object?>[],
-        'myMemberId': 'member-1',
+        'myMemberId': memberId,
         'routeProgress': initialRouteProgress,
       },
       'preview' => {'ride': _ride},

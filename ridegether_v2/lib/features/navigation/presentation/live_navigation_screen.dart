@@ -398,11 +398,18 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         );
       }
     });
-    if (_groupReady && _groupIsConfigured && await controller.permissionReady) {
-      _publisher?.start(controller.progressSamples);
-    }
     try {
-      await controller.start();
+      await Future.wait<void>([
+        controller.start(),
+        if (_groupReady && _groupIsConfigured)
+          () async {
+            if (await controller.permissionReady &&
+                mounted &&
+                identical(_controller, controller)) {
+              _publisher?.start(controller.progressSamples);
+            }
+          }(),
+      ], eagerError: true);
       if (await controller.permissionReady) _showRouteSafetyNotice();
     } catch (error) {
       if (mounted) {
@@ -908,9 +915,21 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
         .toList();
     if (overlay != null) {
       unawaited(
-        overlay.apply(decorated).catchError((Object error) {
-          _setGroupError('Live rider markers are unavailable.');
-        }),
+        overlay
+            .apply(decorated)
+            .then(
+              (_) {
+                if (identical(_overlay, overlay) &&
+                    _groupError == 'Live rider markers are unavailable.') {
+                  _setGroupError(null);
+                }
+              },
+              onError: (Object error, StackTrace stackTrace) {
+                if (!identical(_overlay, overlay)) return;
+                _debugLog('Live rider marker update failed: $error');
+                _setGroupError('Live rider markers are unavailable.');
+              },
+            ),
       );
     }
     unawaited(_autoProjection?.updateMarkers(decorated));
@@ -973,6 +992,17 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
 
   void _onViewCreated(GoogleNavigationViewController controller) {
     if (_disposed) return;
+    if (_mapController?.getViewId() != controller.getViewId()) {
+      final previousOverlay = _overlay;
+      _overlay = null;
+      if (previousOverlay != null) {
+        unawaited(
+          previousOverlay.clear().catchError((Object error) {
+            _debugLog('Previous live rider overlay clear failed: $error');
+          }),
+        );
+      }
+    }
     _mapController = controller;
     _attachOverlayIfPossible();
   }
@@ -997,10 +1027,11 @@ class _LiveNavigationScreenState extends State<LiveNavigationScreen> {
           render: _renderMarker,
         );
     _overlay = overlay;
-    _markerSubscription = groupController.markers.listen((states) {
+    _markerSubscription ??= groupController.markers.listen((states) {
       _lastMarkerStates = states;
       _applyDecoratedMarkers();
     });
+    _applyDecoratedMarkers();
   }
 
   Future<ByteData> _renderMarker(RiderMarkerState state) async {
@@ -2159,134 +2190,146 @@ class _RideChatSheetState extends State<_RideChatSheet> {
             16,
             16 + MediaQuery.viewInsetsOf(context).bottom,
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+          child: LayoutBuilder(
+            builder: (context, constraints) => SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: Text(
-                      'Ride chat',
-                      style: Theme.of(context).textTheme.titleLarge,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Ride chat',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Close chat',
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                  const Text(
+                    'Only type while stopped, or let a passenger use the phone.',
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    key: const Key('rideChatSheet'),
+                    height: (constraints.maxHeight * 0.35).clamp(72.0, 360.0),
+                    child: ValueListenableBuilder<List<RideEvent>>(
+                      valueListenable: widget.messages,
+                      builder: (context, messages, _) {
+                        if (messages.isEmpty) {
+                          return const Center(child: Text('No messages yet.'));
+                        }
+                        return ListView.builder(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          itemCount: messages.length,
+                          itemBuilder: (context, index) {
+                            final event = messages[index];
+                            final mine =
+                                event.memberId == widget.currentMemberId;
+                            final sender = mine
+                                ? 'You'
+                                : (event.senderName?.trim().isNotEmpty ?? false)
+                                ? event.senderName!.trim()
+                                : widget.memberNames[event.memberId] ?? 'Rider';
+                            final time = TimeOfDay.fromDateTime(
+                              event.createdAt.toLocal(),
+                            ).format(context);
+                            return Align(
+                              alignment: mine
+                                  ? Alignment.centerRight
+                                  : Alignment.centerLeft,
+                              child: Container(
+                                key: Key('rideChatMessage_${event.id}'),
+                                constraints: const BoxConstraints(
+                                  maxWidth: 360,
+                                ),
+                                margin: const EdgeInsets.symmetric(vertical: 4),
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: mine
+                                      ? Theme.of(context)
+                                            .colorScheme
+                                            .primaryContainer
+                                      : Theme.of(context)
+                                            .colorScheme
+                                            .surfaceContainerHigh,
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      sender,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelMedium,
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(rideEventDisplayText(event)),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      time,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelSmall,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        );
+                      },
                     ),
                   ),
-                  IconButton(
-                    tooltip: 'Close chat',
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close),
+                  SizedBox(
+                    height: 44,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: rideMessagePresets.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (context, index) {
+                        final preset = rideMessagePresets[index];
+                        return ActionChip(
+                          key: Key('messagePreset_${preset.code}'),
+                          avatar: preset.isBreak
+                              ? const Icon(Icons.coffee, size: 18)
+                              : null,
+                          label: Text(preset.label),
+                          onPressed: _sending
+                              ? null
+                              : () => _send(presetCode: preset.code),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    key: const Key('customMessageField'),
+                    controller: _controller,
+                    maxLength: _customMessageMaxLength,
+                    maxLines: 3,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: const InputDecoration(
+                      labelText: 'Custom message',
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                  BrandGradientButton(
+                    key: const Key('sendCustomMessageButton'),
+                    label: 'Send',
+                    icon: Icons.send,
+                    onPressed: _sending || _controller.text.trim().isEmpty
+                        ? null
+                        : () => _send(text: _controller.text.trim()),
                   ),
                 ],
               ),
-              const Text(
-                'Only type while stopped, or let a passenger use the phone.',
-              ),
-              const SizedBox(height: 12),
-              Expanded(
-                key: const Key('rideChatSheet'),
-                child: ValueListenableBuilder<List<RideEvent>>(
-                  valueListenable: widget.messages,
-                  builder: (context, messages, _) {
-                    if (messages.isEmpty) {
-                      return const Center(child: Text('No messages yet.'));
-                    }
-                    return ListView.builder(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      itemCount: messages.length,
-                      itemBuilder: (context, index) {
-                        final event = messages[index];
-                        final mine = event.memberId == widget.currentMemberId;
-                        final sender = mine
-                            ? 'You'
-                            : (event.senderName?.trim().isNotEmpty ?? false)
-                            ? event.senderName!.trim()
-                            : widget.memberNames[event.memberId] ?? 'Rider';
-                        final time = TimeOfDay.fromDateTime(
-                          event.createdAt.toLocal(),
-                        ).format(context);
-                        return Align(
-                          alignment: mine
-                              ? Alignment.centerRight
-                              : Alignment.centerLeft,
-                          child: Container(
-                            key: Key('rideChatMessage_${event.id}'),
-                            constraints: const BoxConstraints(maxWidth: 360),
-                            margin: const EdgeInsets.symmetric(vertical: 4),
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: mine
-                                  ? Theme.of(context)
-                                        .colorScheme
-                                        .primaryContainer
-                                  : Theme.of(context)
-                                        .colorScheme
-                                        .surfaceContainerHigh,
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  sender,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .labelMedium,
-                                ),
-                                const SizedBox(height: 2),
-                                Text(rideEventDisplayText(event)),
-                                const SizedBox(height: 2),
-                                Text(
-                                  time,
-                                  style: Theme.of(context).textTheme.labelSmall,
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    );
-                  },
-                ),
-              ),
-              SizedBox(
-                height: 44,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: rideMessagePresets.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (context, index) {
-                    final preset = rideMessagePresets[index];
-                    return ActionChip(
-                      key: Key('messagePreset_${preset.code}'),
-                      avatar: preset.isBreak
-                          ? const Icon(Icons.coffee, size: 18)
-                          : null,
-                      label: Text(preset.label),
-                      onPressed: _sending
-                          ? null
-                          : () => _send(presetCode: preset.code),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                key: const Key('customMessageField'),
-                controller: _controller,
-                maxLength: _customMessageMaxLength,
-                maxLines: 3,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: const InputDecoration(labelText: 'Custom message'),
-                onChanged: (_) => setState(() {}),
-              ),
-              BrandGradientButton(
-                key: const Key('sendCustomMessageButton'),
-                label: 'Send',
-                icon: Icons.send,
-                onPressed: _sending || _controller.text.trim().isEmpty
-                    ? null
-                    : () => _send(text: _controller.text.trim()),
-              ),
-            ],
+            ),
           ),
         ),
       ),

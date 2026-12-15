@@ -158,6 +158,55 @@ Deno.test("production route progress adapter binds every RPC argument", async ()
   ]);
 });
 
+Deno.test("production progress snapshot reads the actual ride row and sanitizes database errors", async () => {
+  const calls: Array<[string, unknown]> = [];
+  let data: Record<string, unknown> | null = {
+    route_version: 2,
+    next_stop_index: 1,
+    status: "waiting",
+  };
+  let error: { message: string } | null = null;
+  const query = {
+    select(fields: string) {
+      calls.push(["select", fields]);
+      return this;
+    },
+    eq(field: string, value: unknown) {
+      calls.push([field, value]);
+      return this;
+    },
+    maybeSingle() {
+      return Promise.resolve({ data, error });
+    },
+  };
+  const deps = createSupabaseRideApiDeps({
+    from(table: string) {
+      calls.push(["table", table]);
+      return query;
+    },
+  }, "");
+  assertEquals(await deps.getRouteProgressSnapshot("ride-1"), {
+    routeVersion: 2,
+    nextStopIndex: 1,
+    status: "waiting",
+    arrivedMemberIds: [],
+  });
+  assertEquals(calls, [
+    ["table", "ride_route_progress"],
+    ["select", "route_version,next_stop_index,status"],
+    ["ride_id", "ride-1"],
+  ]);
+  data = null;
+  assertEquals(await deps.getRouteProgressSnapshot("ride-1"), null);
+  error = { message: "sensitive database details" };
+  try {
+    await deps.getRouteProgressSnapshot("ride-1");
+    throw new Error("expected query failure");
+  } catch (caught) {
+    assertEquals((caught as Error).message, "server_error");
+  }
+});
+
 Deno.test("end ride SQL deletes the complete ride after queuing identities", async () => {
   const source = await Deno.readTextFile(
     new URL(
@@ -203,6 +252,7 @@ Deno.test("create operation SQL remains independent of ride deletion", async () 
 });
 
 class FakeRideApiDeps implements RideApiDeps {
+  routeCandidateProofSecret?: string;
   readonly nowIso = "2026-09-21T03:01:00.000Z";
   rejectTravelModeUpdate = false;
   rides = new Map<string, RideRecord>();
@@ -268,6 +318,7 @@ class FakeRideApiDeps implements RideApiDeps {
   clientOperations = new Map<string, ClientOperationRecord>();
   routeReplacements = new Map<string, ActiveRouteReplacementRecord>();
   atomicRouteReplacementCalls = 0;
+  lastReplacementInput?: ActiveRouteReplacementInput;
   routeProgress = new Map<string, RideRouteProgressRecord>();
   routeProgressOperations = new Map<
     string,
@@ -422,6 +473,12 @@ class FakeRideApiDeps implements RideApiDeps {
         createdAt: this.nowIso,
       };
       this.routesByRide.get(ride.id)!.push(activeRoute);
+      this.routeProgress.set(ride.id, {
+        routeVersion: 1,
+        nextStopIndex: 0,
+        status: "en_route",
+        arrivedMemberIds: [],
+      });
       ride.activeRouteVersion = 1;
     }
     this.createOperations.set(key, {
@@ -749,6 +806,12 @@ class FakeRideApiDeps implements RideApiDeps {
     return Promise.resolve({ ...progress, arrivedMemberIds });
   }
 
+  getRouteProgressSnapshot(
+    rideId: string,
+  ): Promise<RideRouteProgressRecord | null> {
+    return Promise.resolve(this.routeProgress.get(rideId) ?? null);
+  }
+
   async updateRouteProgress(
     input: UpdateRouteProgressInput,
   ): Promise<RideRouteProgressRecord> {
@@ -861,6 +924,12 @@ class FakeRideApiDeps implements RideApiDeps {
       ...input,
     };
     this.routesByRide.get(input.rideId)!.push(route);
+    this.routeProgress.set(input.rideId, {
+      routeVersion: input.version,
+      nextStopIndex: 0,
+      status: "en_route",
+      arrivedMemberIds: [],
+    });
     return Promise.resolve(route);
   }
 
@@ -881,7 +950,6 @@ class FakeRideApiDeps implements RideApiDeps {
   async replaceActiveRoute(
     input: ActiveRouteReplacementInput,
   ): Promise<RideRouteRecord> {
-    this.atomicRouteReplacementCalls++;
     const ride = this.rides.get(input.rideId);
     if (!ride || ride.status !== "active") {
       throw new RideApiError("ride_not_active");
@@ -892,6 +960,20 @@ class FakeRideApiDeps implements RideApiDeps {
     if (ride.activeRouteVersion !== input.expectedRouteVersion) {
       throw new RideApiError("route_version_mismatch");
     }
+    const progress = await this.getRouteProgressSnapshot(input.rideId);
+    if (progress?.status === "waiting") throw new RideApiError("stop_waiting");
+    const base = await this.getActiveRoute(
+      input.rideId,
+      input.expectedRouteVersion,
+    );
+    if (
+      ((base?.waypoints?.length ?? 0) > 0 || input.waypoints.length > 0 ||
+        input.expectedStopIndex !== undefined) &&
+      (progress?.routeVersion !== input.expectedRouteVersion ||
+        input.expectedStopIndex !== progress?.nextStopIndex)
+    ) throw new RideApiError("stop_progress_changed");
+    this.atomicRouteReplacementCalls++;
+    this.lastReplacementInput = input;
     const route = await this.insertRideRoute({
       rideId: input.rideId,
       version: input.expectedRouteVersion + 1,
@@ -1111,6 +1193,12 @@ class FakeRideApiDeps implements RideApiDeps {
   ): Promise<{ proposal: RouteProposalRecord; activeRoute: RideRouteRecord }> {
     const proposal = this.proposals.get(input.proposalId)!;
     if (proposal.status === "approved") {
+      const existing = this.routeReplacements.get(
+        `${input.rideId}:${input.operationId}`,
+      );
+      if (!existing || existing.requestHash !== input.requestHash) {
+        throw new RideApiError("operation_id_conflict");
+      }
       return {
         proposal,
         activeRoute: (await this.getActiveRoute(
@@ -1788,12 +1876,7 @@ Deno.test("proposal approval uses the stored target and replays without a second
   const approval = {
     ...previewBody,
     action: "approve_route_proposal",
-    candidate: {
-      routeToken: "stale",
-      encodedPolyline: "poly-1",
-      distanceM: 1000,
-      durationS: 999,
-    },
+    candidate: (preview.candidates as RouteCandidate[])[0],
   };
   const applied = await handleRideApiAction(
     deps,
@@ -2030,9 +2113,8 @@ Deno.test("active_route_options previews the current or replacement destination 
 });
 
 Deno.test("active_route_options preserves ordered waypoints during route preview", async () => {
-  const deps = new FakeRideApiDeps();
-  const ride = deps.seedRide({ status: "active", activeRouteVersion: 3 });
-  deps.seedMember(ride.id, "leader-1", "leader");
+  const { deps, ride } = await activeRouteReplacementFixture();
+  deps.routeCandidateProofSecret = btoa("a".repeat(32)).replaceAll("=", "");
   const waypoints = [
     { placeId: "fuel-stop", name: "Fuel stop", lat: 12.5, lng: 77.5 },
     { placeId: "rest-stop", name: "Rest stop", lat: 12.8, lng: 77.8 },
@@ -2045,6 +2127,7 @@ Deno.test("active_route_options preserves ordered waypoints during route preview
       ...activeRoutePreviewInput,
       rideId: ride.id,
       waypoints,
+      expectedStopIndex: 0,
     },
   );
 
@@ -2132,6 +2215,1006 @@ async function activeRouteReplacementFixture() {
   return { deps, ride };
 }
 
+async function signedActiveRouteFixture() {
+  const { deps, ride } = await activeRouteReplacementFixture();
+  deps.routeCandidateProofSecret = btoa(String.fromCharCode(
+    ...crypto.getRandomValues(new Uint8Array(32)),
+  )).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  deps.routeLegDurationsS = [120, 300, 480];
+  const waypoints = [
+    {
+      placeId: "fuel",
+      name: "Fuel",
+      lat: 1,
+      lng: 2,
+      stopType: "planned_stop",
+      category: "fuel",
+      dwellS: 300,
+      notes: "Pump",
+    },
+    { placeId: "rest", name: "Rest", lat: 2, lng: 3 },
+  ];
+  const preview = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    ...activeRoutePreviewInput,
+    rideId: ride.id,
+    waypoints,
+    expectedStopIndex: 0,
+  });
+  const candidate = (preview.candidates as Array<Record<string, unknown>>)[0];
+  const request = {
+    ...activeRouteReplacementInput,
+    destination: preview.destination,
+    waypoints,
+    candidate,
+  };
+  return { deps, ride, request };
+}
+
+Deno.test("signed route preview accepts provider destination names with surrounding whitespace", async () => {
+  const { deps, ride } = await activeRouteReplacementFixture();
+  deps.routeCandidateProofSecret = btoa(String.fromCharCode(
+    ...crypto.getRandomValues(new Uint8Array(32)),
+  )).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  deps.getPlaceDetails = (placeId: string) =>
+    Promise.resolve({ placeId, name: "  Destination  ", lat: 3, lng: 4 });
+  const preview = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    ...activeRoutePreviewInput,
+    rideId: ride.id,
+    destinationPlaceId: "new-place",
+    destinationSessionToken: "places-session",
+  });
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    ...activeRouteReplacementInput,
+    destination: preview.destination,
+    candidate: (preview.candidates as unknown[])[0],
+  });
+  assertEquals(result.replayed, false);
+  assertEquals(
+    (result.activeRoute as RideRouteRecord).destinationName,
+    "Destination",
+  );
+});
+
+Deno.test("signed active route accepts preview despite provider drift and replays after expiry", async () => {
+  const { deps, request } = await signedActiveRouteFixture();
+  const clientCandidate = { ...request.candidate };
+  delete clientCandidate.legDurationsS;
+  request.candidate = clientCandidate;
+  let recomputations = 0;
+  deps.computeRouteCandidates = () => {
+    recomputations++;
+    return Promise.resolve([{
+      routeToken: "changed",
+      encodedPolyline: "changed",
+      distanceM: 2,
+      durationS: 3,
+    }]);
+  };
+  const execute = (body: Record<string, unknown>) =>
+    handleRideApiAction(deps, { userId: "leader-1" }, body);
+  const result = await execute(request);
+  assertEquals(result.replayed, false);
+  assertEquals(
+    (result.activeRoute as RideRouteRecord).waypoints?.map((stop) => stop.etaS),
+    [120, 720],
+  );
+  assertEquals(deps.atomicRouteReplacementCalls, 1);
+  assertEquals(recomputations, 0);
+  deps.currentTimeIso = () => "2026-09-21T03:07:00.000Z";
+  deps.routeCandidateProofSecret = undefined;
+  assertEquals((await execute(request)).replayed, true);
+  assertEquals(
+    (await execute({ ...request, originLat: 13 })).error,
+    "operation_id_conflict",
+  );
+  assertEquals(
+    (await execute({ ...request, originLat: 12.00000001 })).error,
+    "operation_id_conflict",
+  );
+  assertEquals(
+    (await execute({
+      ...request,
+      candidate: { ...request.candidate, candidateProof: "altered" },
+    })).error,
+    "operation_id_conflict",
+  );
+  assertEquals(deps.atomicRouteReplacementCalls, 1);
+  assertEquals(recomputations, 0);
+});
+
+Deno.test("signed active route rejects tampering, cross-context reuse, expiry and missing key", async () => {
+  const cases = [
+    "routeToken",
+    "encodedPolyline",
+    "distanceM",
+    "durationS",
+    "legDurationsS",
+    "proof",
+    "payload",
+    "origin",
+    "destination",
+    "waypoint-order",
+    "waypoint-type",
+    "waypoint-category",
+    "waypoint-dwell",
+    "waypoint-notes",
+    "waypoint-eta",
+    "mode",
+    "user",
+    "ride",
+    "version",
+    "expiry",
+    "missing-key",
+    "invalid-key",
+    "null-proof",
+  ];
+  for (const testCase of cases) {
+    const { deps, ride, request } = await signedActiveRouteFixture();
+    const candidate = { ...request.candidate };
+    const body: Record<string, unknown> = { ...request, candidate };
+    let userId = "leader-1";
+    switch (testCase) {
+      case "routeToken":
+        candidate.routeToken = "changed";
+        break;
+      case "encodedPolyline":
+        candidate.encodedPolyline = "changed";
+        break;
+      case "distanceM":
+        candidate.distanceM = 1001;
+        break;
+      case "durationS":
+        candidate.durationS = 601;
+        break;
+      case "legDurationsS":
+        candidate.legDurationsS = [121, 300, 480];
+        break;
+      case "proof": {
+        const [payload, signature] = (candidate.candidateProof as string).split(
+          ".",
+        );
+        candidate.candidateProof = `${payload}.${
+          signature[0] === "A" ? "B" : "A"
+        }${signature.slice(1)}`;
+        break;
+      }
+      case "payload": {
+        const [payload, signature] = (candidate.candidateProof as string).split(
+          ".",
+        );
+        candidate.candidateProof = `${payload[0] === "A" ? "B" : "A"}${
+          payload.slice(1)
+        }.${signature}`;
+        break;
+      }
+      case "origin":
+        body.originLat = 12.1;
+        break;
+      case "destination":
+        body.destination = { ...(request.destination as object), lat: 3.1 };
+        break;
+      case "waypoint-order":
+        body.waypoints = [...request.waypoints].reverse();
+        break;
+      case "waypoint-type":
+        body.waypoints = [{
+          ...request.waypoints[0],
+          stopType: "along_route_stop",
+        }, request.waypoints[1]];
+        break;
+      case "waypoint-category":
+        body.waypoints = [
+          { ...request.waypoints[0], category: "food" },
+          request.waypoints[1],
+        ];
+        break;
+      case "waypoint-dwell":
+        body.waypoints = [
+          { ...request.waypoints[0], dwellS: 301 },
+          request.waypoints[1],
+        ];
+        break;
+      case "waypoint-notes":
+        body.waypoints = [
+          { ...request.waypoints[0], notes: "Changed" },
+          request.waypoints[1],
+        ];
+        break;
+      case "waypoint-eta":
+        body.waypoints = [
+          { ...request.waypoints[0], etaS: 1 },
+          request.waypoints[1],
+        ];
+        break;
+      case "mode":
+        deps.rides.set(ride.id, { ...ride, travelMode: "TWO_WHEELER" });
+        break;
+      case "user":
+        userId = "leader-2";
+        deps.rides.set(ride.id, { ...ride, leaderUserId: userId });
+        deps.seedMember(ride.id, userId, "leader");
+        break;
+      case "ride": {
+        const other = deps.seedRide({
+          id: "other-ride",
+          status: "active",
+          activeRouteVersion: 3,
+        });
+        deps.seedMember(other.id, "leader-1", "leader");
+        body.rideId = other.id;
+        break;
+      }
+      case "version":
+        deps.rides.set(ride.id, { ...ride, activeRouteVersion: 4 });
+        body.expectedRouteVersion = 4;
+        break;
+      case "expiry":
+        deps.currentTimeIso = () => "2026-09-21T03:06:00.000Z";
+        break;
+      case "missing-key":
+        deps.routeCandidateProofSecret = undefined;
+        break;
+      case "invalid-key":
+        deps.routeCandidateProofSecret = "invalid";
+        break;
+      case "null-proof":
+        candidate.candidateProof = null;
+        break;
+    }
+    const result = await handleRideApiAction(deps, { userId }, body);
+    assertEquals(result.error, "stop_progress_changed", testCase);
+    assertEquals(deps.atomicRouteReplacementCalls, 0, testCase);
+    assertEquals(deps.routeCandidateCalls.length, 1, testCase);
+  }
+});
+
+Deno.test("stop-bearing route preview fails before provider calls without a valid proof key", async () => {
+  const { deps, ride } = await activeRouteReplacementFixture();
+  for (const secret of [undefined, "invalid"]) {
+    deps.routeCandidateProofSecret = secret;
+    const preview = await handleRideApiAction(deps, { userId: "leader-1" }, {
+      ...activeRoutePreviewInput,
+      rideId: ride.id,
+      expectedStopIndex: 0,
+      waypoints: [{ placeId: "stop", name: "Stop", lat: 1, lng: 2 }],
+    });
+    assertEquals(preview.error, "route_proof_unavailable");
+    assertEquals(deps.routeCandidateCalls.length, 0);
+  }
+});
+
+Deno.test("active preview without a valid proof key preserves legacy verification", async () => {
+  const { deps, ride } = await activeRouteReplacementFixture();
+  for (const secret of [undefined, "invalid"]) {
+    deps.routeCandidateProofSecret = secret;
+    const preview = await handleRideApiAction(deps, { userId: "leader-1" }, {
+      ...activeRoutePreviewInput,
+      rideId: ride.id,
+    });
+    assertEquals(
+      Object.hasOwn((preview.candidates as object[])[0], "candidateProof"),
+      false,
+    );
+  }
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    activeRouteReplacementInput,
+  );
+  assertEquals(result.replayed, false);
+  assertEquals(deps.routeCandidateCalls.length, 3);
+});
+
+Deno.test("active preview validates stop progress before and after the provider", async () => {
+  const { deps, ride } = await activeRouteReplacementFixture();
+  deps.routeCandidateProofSecret = btoa(String.fromCharCode(
+    ...crypto.getRandomValues(new Uint8Array(32)),
+  )).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  const stop = { placeId: "fuel", name: "Fuel", lat: 1, lng: 2 };
+  const preview = (extra: Record<string, unknown> = {}) =>
+    handleRideApiAction(deps, { userId: "leader-1" }, {
+      ...activeRoutePreviewInput,
+      rideId: ride.id,
+      waypoints: [stop],
+      ...extra,
+    });
+  assertEquals((await preview()).error, "stop_progress_changed");
+  assertEquals(
+    (await preview({ expectedStopIndex: 1 })).error,
+    "stop_progress_changed",
+  );
+  assertEquals(
+    (await preview({ expectedStopIndex: 0.5 })).error,
+    "stop_progress_changed",
+  );
+  deps.routeProgress.set(ride.id, {
+    routeVersion: 3,
+    nextStopIndex: 0,
+    status: "waiting",
+    arrivedMemberIds: [],
+  });
+  assertEquals((await preview({ expectedStopIndex: 0 })).error, "stop_waiting");
+  assertEquals(deps.routeCandidateCalls.length, 0);
+
+  deps.routeProgress.set(ride.id, {
+    routeVersion: 3,
+    nextStopIndex: 0,
+    status: "en_route",
+    arrivedMemberIds: [],
+  });
+  const compute = deps.computeRouteCandidates.bind(deps);
+  deps.computeRouteCandidates = async (...args) => {
+    const result = await compute(...args);
+    deps.routeProgress.set(ride.id, {
+      routeVersion: 3,
+      nextStopIndex: 1,
+      status: "en_route",
+      arrivedMemberIds: [],
+    });
+    return result;
+  };
+  assertEquals(
+    (await preview({ expectedStopIndex: 0 })).error,
+    "stop_progress_changed",
+  );
+
+  Object.assign(deps, {
+    getRouteProgressSnapshot: () => Promise.resolve(null),
+  });
+  assertEquals(
+    (await preview({ expectedStopIndex: 0 })).error,
+    "stop_progress_changed",
+  );
+  deps.routesByRide.get(ride.id)![0].waypoints = [stop];
+  assertEquals(
+    (await preview({ waypoints: [], expectedStopIndex: 0 })).error,
+    "stop_progress_changed",
+  );
+});
+
+Deno.test("direct previews reject missing and wrong-version progress without provider calls", async () => {
+  for (const kind of ["missing", "wrong-version", "waiting"] as const) {
+    const { deps, ride } = await activeRouteReplacementFixture();
+    deps.routeCandidateProofSecret = btoa("a".repeat(32)).replaceAll("=", "");
+    if (kind === "missing") {
+      deps.routeProgress.delete(ride.id);
+    } else {
+      deps.routeProgress.set(ride.id, {
+        routeVersion: 2,
+        nextStopIndex: 0,
+        status: kind === "waiting" ? "waiting" : "en_route",
+        arrivedMemberIds: [],
+      });
+    }
+    const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+      ...activeRoutePreviewInput,
+      rideId: ride.id,
+      expectedStopIndex: 0,
+      waypoints: [{ placeId: "fuel", name: "Fuel", lat: 1, lng: 2 }],
+      destinationPlaceId: "new-place",
+      destinationSessionToken: "session",
+    });
+    assertEquals(
+      result.error,
+      kind === "waiting" ? "stop_waiting" : "stop_progress_changed",
+      kind,
+    );
+    assertEquals(deps.placeDetailsCalls.length, 0, kind);
+    assertEquals(deps.routeCandidateCalls.length, 0, kind);
+  }
+});
+
+Deno.test("direct approval rejects missing and wrong-version progress without provider calls", async () => {
+  for (const kind of ["missing", "wrong-version", "waiting"] as const) {
+    const { deps, ride, request } = await signedActiveRouteFixture();
+    if (kind === "missing") {
+      deps.routeProgress.delete(ride.id);
+    } else {
+      deps.routeProgress.set(ride.id, {
+        routeVersion: 2,
+        nextStopIndex: 0,
+        status: kind === "waiting" ? "waiting" : "en_route",
+        arrivedMemberIds: [],
+      });
+    }
+    const calls = deps.routeCandidateCalls.length;
+    const result = await handleRideApiAction(
+      deps,
+      { userId: "leader-1" },
+      request,
+    );
+    assertEquals(
+      result.error,
+      kind === "waiting" ? "stop_waiting" : "stop_progress_changed",
+      kind,
+    );
+    assertEquals(deps.routeCandidateCalls.length, calls, kind);
+    assertEquals(deps.atomicRouteReplacementCalls, 0, kind);
+  }
+});
+
+Deno.test("fake route insert resets stored progress while the state RPC keeps its legacy fallback", async () => {
+  const { deps, ride } = await activeRouteReplacementFixture();
+  deps.routeProgress.delete(ride.id);
+  assertEquals(await deps.getRouteProgressSnapshot(ride.id), null);
+  assertEquals(await deps.getRouteProgress(ride.id, 3), {
+    routeVersion: 3,
+    nextStopIndex: 0,
+    status: "en_route",
+    arrivedMemberIds: [],
+  });
+  const route = deps.routesByRide.get(ride.id)![0];
+  deps.routeProgress.set(ride.id, {
+    routeVersion: 2,
+    nextStopIndex: 1,
+    status: "waiting",
+    arrivedMemberIds: [],
+  });
+  await deps.insertRideRoute({ ...route, version: 4 });
+  assertEquals(await deps.getRouteProgressSnapshot(ride.id), {
+    routeVersion: 4,
+    nextStopIndex: 0,
+    status: "en_route",
+    arrivedMemberIds: [],
+  });
+});
+
+Deno.test("zero-stop direct preview and replacement work without a matching progress row", async () => {
+  for (const kind of ["missing", "wrong-version"] as const) {
+    const { deps, ride } = await activeRouteReplacementFixture();
+    deps.routeCandidateProofSecret = btoa("a".repeat(32)).replaceAll("=", "");
+    if (kind === "missing") {
+      deps.routeProgress.delete(ride.id);
+    } else {
+      deps.routeProgress.set(ride.id, {
+        routeVersion: 2,
+        nextStopIndex: 1,
+        status: "en_route",
+        arrivedMemberIds: [],
+      });
+    }
+    const preview = await handleRideApiAction(deps, { userId: "leader-1" }, {
+      ...activeRoutePreviewInput,
+      rideId: ride.id,
+    });
+    const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+      ...activeRouteReplacementInput,
+      candidate: (preview.candidates as unknown[])[0],
+    });
+    assertEquals(result.replayed, false, kind);
+    assertEquals(deps.lastReplacementInput?.expectedStopIndex, undefined, kind);
+  }
+});
+
+function alterProofIndex(proof: string, index: number): string {
+  const [encoded, signature] = proof.split(".");
+  const payload = JSON.parse(
+    atob(
+      encoded.replaceAll("-", "+").replaceAll("_", "/") +
+        "=".repeat((4 - encoded.length % 4) % 4),
+    ),
+  );
+  payload.expectedStopIndex = index;
+  return `${
+    btoa(JSON.stringify(payload)).replaceAll("+", "-").replaceAll("/", "_")
+      .replaceAll("=", "")
+  }.${signature}`;
+}
+
+Deno.test("direct stop proof rejects unsigned indices and survives exact replay", async () => {
+  const { deps, ride, request } = await signedActiveRouteFixture();
+  const execute = (body: Record<string, unknown>) =>
+    handleRideApiAction(deps, { userId: "leader-1" }, body);
+  const candidate = request.candidate as Record<string, unknown>;
+  assertEquals(
+    (await execute({
+      ...request,
+      expectedStopIndex: 1,
+      candidate: {
+        ...candidate,
+        candidateProof: alterProofIndex(candidate.candidateProof as string, 1),
+      },
+    })).error,
+    "stop_progress_changed",
+  );
+  const unsigned = { ...candidate };
+  delete unsigned.candidateProof;
+  assertEquals(
+    (await execute({ ...request, candidate: unsigned, expectedStopIndex: 0 }))
+      .error,
+    "stop_progress_changed",
+  );
+  deps.routeProgress.set(ride.id, {
+    routeVersion: 3,
+    nextStopIndex: 1,
+    status: "en_route",
+    arrivedMemberIds: [],
+  });
+  assertEquals(
+    (await execute({ ...request, expectedStopIndex: 1 })).error,
+    "stop_progress_changed",
+  );
+  deps.routeProgress.set(ride.id, {
+    routeVersion: 3,
+    nextStopIndex: 0,
+    status: "en_route",
+    arrivedMemberIds: [],
+  });
+  assertEquals(
+    (await execute({ ...request, expectedStopIndex: 7 })).replayed,
+    false,
+  );
+  assertEquals(deps.lastReplacementInput?.expectedStopIndex, 0);
+  deps.routeProgress.delete(ride.id);
+  deps.currentTimeIso = () => "2026-09-21T03:07:00.000Z";
+  assertEquals((await execute(request)).replayed, true);
+  assertEquals(
+    (await handleRideApiAction(deps, { userId: "rider-1" }, request)).error,
+    "leader_only",
+  );
+});
+
+Deno.test("direct replacement carries the validated nonzero stop index", async () => {
+  const { deps, ride } = await activeRouteReplacementFixture();
+  deps.routeCandidateProofSecret = btoa(String.fromCharCode(
+    ...crypto.getRandomValues(new Uint8Array(32)),
+  )).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  deps.routesByRide.get(ride.id)![0].waypoints = [
+    { placeId: "fuel", name: "Fuel", lat: 1, lng: 2 },
+  ];
+  deps.routeProgress.set(ride.id, {
+    routeVersion: 3,
+    nextStopIndex: 1,
+    status: "en_route",
+    arrivedMemberIds: [],
+  });
+  const preview = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    ...activeRoutePreviewInput,
+    rideId: ride.id,
+    waypoints: [],
+    expectedStopIndex: 1,
+  });
+  const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    ...activeRouteReplacementInput,
+    waypoints: [],
+    candidate: (preview.candidates as unknown[])[0],
+    expectedStopIndex: 0,
+  });
+  assertEquals(result.replayed, false);
+  assertEquals(deps.lastReplacementInput?.expectedStopIndex, 1);
+});
+
+async function signedProposalFixture() {
+  const { deps, ride } = await activeRouteReplacementFixture();
+  deps.routeCandidateProofSecret = btoa(String.fromCharCode(
+    ...crypto.getRandomValues(new Uint8Array(32)),
+  )).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  deps.seedMember(ride.id, "rider-1");
+  deps.routesByRide.get(ride.id)![0].waypoints = [
+    { placeId: "fuel", name: "Fuel", lat: 1, lng: 2 },
+  ];
+  const proposalId = "80000000-0000-4000-8000-000000000095";
+  await handleRideApiAction(deps, { userId: "rider-1" }, {
+    action: "propose_route",
+    rideId: ride.id,
+    proposalId,
+    expectedRouteVersion: 3,
+    kind: "destination",
+    placeId: "new-place",
+    sessionToken: "session",
+  });
+  const previewRequest = {
+    action: "preview_route_proposal",
+    rideId: ride.id,
+    proposalId,
+    originLat: 12,
+    originLng: 77,
+  };
+  const preview = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    previewRequest,
+  );
+  const request = {
+    ...previewRequest,
+    action: "approve_route_proposal",
+    candidate: (preview.candidates as Array<Record<string, unknown>>)[0],
+  };
+  return { deps, ride, request, previewRequest };
+}
+
+Deno.test("stop-bearing proposal preview fails before provider calls without a proof key", async () => {
+  const { deps, previewRequest } = await signedProposalFixture();
+  deps.routeCandidateProofSecret = undefined;
+  const providerCalls = deps.routeCandidateCalls.length;
+  const result = await handleRideApiAction(
+    deps,
+    { userId: "leader-1" },
+    previewRequest,
+  );
+  assertEquals(result.error, "route_proof_unavailable");
+  assertEquals(deps.routeCandidateCalls.length, providerCalls);
+});
+
+Deno.test("proposal previews and approvals reject missing or wrong-version progress without provider calls", async () => {
+  for (const kind of ["missing", "wrong-version", "waiting"] as const) {
+    const { deps, ride, request, previewRequest } =
+      await signedProposalFixture();
+    if (kind === "missing") {
+      deps.routeProgress.delete(ride.id);
+    } else {
+      deps.routeProgress.set(ride.id, {
+        routeVersion: 2,
+        nextStopIndex: 0,
+        status: kind === "waiting" ? "waiting" : "en_route",
+        arrivedMemberIds: [],
+      });
+    }
+    const calls = deps.routeCandidateCalls.length;
+    const expected = kind === "waiting"
+      ? "stop_waiting"
+      : "stop_progress_changed";
+    assertEquals(
+      (await handleRideApiAction(deps, { userId: "leader-1" }, previewRequest))
+        .error,
+      expected,
+      kind,
+    );
+    assertEquals(
+      (await handleRideApiAction(deps, { userId: "leader-1" }, request)).error,
+      expected,
+      kind,
+    );
+    assertEquals(deps.routeCandidateCalls.length, calls, kind);
+    assertEquals(deps.atomicRouteReplacementCalls, 0, kind);
+  }
+});
+
+Deno.test("direct and proposal previews reject lost progress during route computation", async () => {
+  for (const kind of ["missing", "wrong-version"] as const) {
+    const { deps, ride, previewRequest } = await signedProposalFixture();
+    const compute = deps.computeRouteCandidates.bind(deps);
+    deps.computeRouteCandidates = async (...args) => {
+      const candidates = await compute(...args);
+      if (kind === "missing") {
+        deps.routeProgress.delete(ride.id);
+      } else {
+        deps.routeProgress.set(ride.id, {
+          routeVersion: 2,
+          nextStopIndex: 0,
+          status: "en_route",
+          arrivedMemberIds: [],
+        });
+      }
+      return candidates;
+    };
+    for (
+      const request of [
+        { ...activeRoutePreviewInput, rideId: ride.id, expectedStopIndex: 0 },
+        previewRequest,
+      ]
+    ) {
+      deps.routeProgress.set(ride.id, {
+        routeVersion: 3,
+        nextStopIndex: 0,
+        status: "en_route",
+        arrivedMemberIds: [],
+      });
+      const calls = deps.routeCandidateCalls.length;
+      assertEquals(
+        (await handleRideApiAction(deps, { userId: "leader-1" }, request))
+          .error,
+        "stop_progress_changed",
+        kind,
+      );
+      assertEquals(deps.routeCandidateCalls.length, calls + 1, kind);
+    }
+  }
+});
+
+Deno.test("snapshot database errors are sanitized for direct and proposal previews", async () => {
+  const { deps, ride, previewRequest } = await signedProposalFixture();
+  const adapter = createSupabaseRideApiDeps({
+    from() {
+      return {
+        select() {
+          return this;
+        },
+        eq() {
+          return this;
+        },
+        maybeSingle() {
+          return Promise.resolve({
+            data: null,
+            error: { message: "sensitive database details" },
+          });
+        },
+      };
+    },
+  }, "");
+  deps.getRouteProgressSnapshot = adapter.getRouteProgressSnapshot;
+  const calls = deps.routeCandidateCalls.length;
+  for (
+    const request of [
+      { ...activeRoutePreviewInput, rideId: ride.id, expectedStopIndex: 0 },
+      previewRequest,
+    ]
+  ) {
+    assertEquals(
+      await handleRideApiAction(deps, { userId: "leader-1" }, request),
+      {
+        error: "server_error",
+      },
+    );
+  }
+  assertEquals(deps.routeCandidateCalls.length, calls);
+});
+
+Deno.test("zero-stop proposal preview and approval work without a matching progress row", async () => {
+  for (const kind of ["missing", "wrong-version"] as const) {
+    const { deps, ride, previewRequest } = await signedProposalFixture();
+    deps.routesByRide.get(ride.id)![0].waypoints = [];
+    if (kind === "missing") {
+      deps.routeProgress.delete(ride.id);
+    } else {
+      deps.routeProgress.set(ride.id, {
+        routeVersion: 2,
+        nextStopIndex: 1,
+        status: "en_route",
+        arrivedMemberIds: [],
+      });
+    }
+    const preview = await handleRideApiAction(
+      deps,
+      { userId: "leader-1" },
+      previewRequest,
+    );
+    const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
+      ...previewRequest,
+      action: "approve_route_proposal",
+      candidate: (preview.candidates as unknown[])[0],
+    });
+    assertEquals(
+      (result.proposal as RouteProposalRecord).status,
+      "approved",
+      kind,
+    );
+    assertEquals(deps.lastReplacementInput?.expectedStopIndex, undefined, kind);
+  }
+});
+
+Deno.test("proposal proofs bind stop progress and preserve exact replay", async () => {
+  const { deps, ride, request } = await signedProposalFixture();
+  const execute = (body: Record<string, unknown>) =>
+    handleRideApiAction(deps, { userId: "leader-1" }, body);
+  const candidate = request.candidate;
+  const otherProposalId = "80000000-0000-4000-8000-000000000096";
+  deps.proposals.set(otherProposalId, {
+    ...deps.proposals.get(request.proposalId)!,
+    proposalId: otherProposalId,
+  });
+  assertEquals(
+    (await execute({ ...request, proposalId: otherProposalId })).error,
+    "stop_progress_changed",
+  );
+  assertEquals(
+    (await execute({
+      ...request,
+      candidate: {
+        ...candidate,
+        candidateProof: alterProofIndex(candidate.candidateProof as string, 1),
+      },
+    })).error,
+    "stop_progress_changed",
+  );
+  assertEquals(
+    (await execute({ ...request, candidate: { ...candidate, durationS: 999 } }))
+      .error,
+    "stop_progress_changed",
+  );
+  const unsigned = { ...candidate };
+  delete unsigned.candidateProof;
+  assertEquals(
+    (await execute({ ...request, candidate: unsigned, expectedStopIndex: 0 }))
+      .error,
+    "stop_progress_changed",
+  );
+  for (
+    const [status, index, error] of [
+      ["waiting", 0, "stop_waiting"],
+      ["en_route", 1, "stop_progress_changed"],
+    ] as const
+  ) {
+    deps.routeProgress.set(ride.id, {
+      routeVersion: 3,
+      nextStopIndex: index,
+      status,
+      arrivedMemberIds: [],
+    });
+    assertEquals((await execute(request)).error, error);
+  }
+  deps.routeProgress.set(ride.id, {
+    routeVersion: 3,
+    nextStopIndex: 0,
+    status: "en_route",
+    arrivedMemberIds: [],
+  });
+  deps.computeRouteCandidates = () => Promise.resolve([]);
+  assertEquals(
+    ((await execute({ ...request, expectedStopIndex: 8 }))
+      .proposal as RouteProposalRecord).status,
+    "approved",
+  );
+  assertEquals(deps.lastReplacementInput?.expectedStopIndex, 0);
+  deps.routeProgress.delete(ride.id);
+  deps.currentTimeIso = () => "2026-09-21T03:07:00.000Z";
+  assertEquals(
+    ((await execute(request)).proposal as RouteProposalRecord).status,
+    "approved",
+  );
+  assertEquals(
+    (await handleRideApiAction(deps, { userId: "rider-1" }, request)).error,
+    "leader_only",
+  );
+  assertEquals(
+    (await execute({
+      ...request,
+      candidate: { ...candidate, candidateProof: "forged" },
+    })).error,
+    "operation_id_conflict",
+  );
+});
+
+Deno.test("proposal preview and SQL approval reject progress races", async () => {
+  for (const status of ["waiting", "en_route"] as const) {
+    const { deps, ride, request, previewRequest } =
+      await signedProposalFixture();
+    const nextStopIndex = status === "waiting" ? 0 : 1;
+    const expected = status === "waiting"
+      ? "stop_waiting"
+      : "stop_progress_changed";
+    const compute = deps.computeRouteCandidates.bind(deps);
+    deps.computeRouteCandidates = async (...args) => {
+      const result = await compute(...args);
+      deps.routeProgress.set(ride.id, {
+        routeVersion: 3,
+        nextStopIndex,
+        status,
+        arrivedMemberIds: [],
+      });
+      return result;
+    };
+    assertEquals(
+      (await handleRideApiAction(deps, { userId: "leader-1" }, previewRequest))
+        .error,
+      expected,
+    );
+    deps.routeProgress.set(ride.id, {
+      routeVersion: 3,
+      nextStopIndex: 0,
+      status: "en_route",
+      arrivedMemberIds: [],
+    });
+    const approve = deps.approveRouteProposal.bind(deps);
+    deps.approveRouteProposal = (input) => {
+      deps.routeProgress.set(ride.id, {
+        routeVersion: 3,
+        nextStopIndex,
+        status,
+        arrivedMemberIds: [],
+      });
+      return approve(input);
+    };
+    assertEquals(
+      (await handleRideApiAction(deps, { userId: "leader-1" }, request)).error,
+      expected,
+    );
+  }
+});
+
+Deno.test("replacement and proposal adapters bind signed stop index and sanitize errors", async () => {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  let message = "database details: stop_waiting private data";
+  const deps = createSupabaseRideApiDeps({
+    rpc(name: string, args: Record<string, unknown>) {
+      calls.push({ name, args });
+      const result = Promise.resolve({ data: null, error: { message } });
+      return Object.assign(result, { single: () => result });
+    },
+  }, "");
+  const input: RouteProposalApprovalInput = {
+    rideId: "ride",
+    userId: "user",
+    proposalId: "proposal",
+    operationId: "operation",
+    expectedRouteVersion: 3,
+    expectedStopIndex: 2,
+    requestHash: "hash",
+    origin: { placeId: "", name: "Origin", lat: 1, lng: 2 },
+    destination: { placeId: "dest", name: "Destination", lat: 3, lng: 4 },
+    travelMode: "DRIVE",
+    waypoints: [],
+    candidate: {
+      routeToken: "token",
+      encodedPolyline: "poly",
+      distanceM: 1,
+      durationS: 2,
+    },
+  };
+  for (const operation of ["direct", "proposal"] as const) {
+    for (const code of ["stop_waiting", "stop_progress_changed"]) {
+      message = `database details: ${code} private data`;
+      let actual = "";
+      try {
+        if (operation === "direct") await deps.replaceActiveRoute(input);
+        else await deps.approveRouteProposal(input);
+      } catch (error) {
+        actual = error instanceof RideApiError ? error.code : "unexpected";
+      }
+      assertEquals(actual, code);
+      assertEquals(
+        (calls.at(-1)!.args.p_route as Record<string, unknown>)
+          .expectedStopIndex,
+        2,
+      );
+    }
+  }
+  for (
+    const code of [
+      "route_version_mismatch",
+      "leader_only",
+      "not_a_member",
+      "ride_not_active",
+      "operation_id_conflict",
+    ]
+  ) {
+    message = `database details: ${code} private data`;
+    let actual = "";
+    try {
+      await deps.replaceActiveRoute(input);
+    } catch (error) {
+      actual = error instanceof RideApiError ? error.code : "unexpected";
+    }
+    assertEquals(actual, code);
+  }
+  const { expectedStopIndex: _ignored, ...legacy } = input;
+  await deps.replaceActiveRoute(legacy).catch(() => {});
+  assertEquals(
+    Object.hasOwn(calls.at(-1)!.args.p_route as object, "expectedStopIndex"),
+    false,
+  );
+});
+
+Deno.test("active route proof normalizes default waypoint metadata and legacy drift still fails", async () => {
+  const { deps, request } = await signedActiveRouteFixture();
+  const defaultStop = {
+    ...request.waypoints[1],
+    stopType: "planned_stop",
+    category: "other",
+    dwellS: 0,
+    notes: "",
+  };
+  const normalized = await handleRideApiAction(deps, { userId: "leader-1" }, {
+    ...request,
+    waypoints: [request.waypoints[0], defaultStop],
+  });
+  assertEquals(normalized.replayed, false);
+
+  const legacy = await activeRouteReplacementFixture();
+  legacy.deps.computeRouteCandidates = () =>
+    Promise.resolve([{
+      routeToken: "changed",
+      encodedPolyline: "changed",
+      distanceM: 2,
+      durationS: 3,
+    }]);
+  const rejected = await handleRideApiAction(legacy.deps, {
+    userId: "leader-1",
+  }, activeRouteReplacementInput);
+  assertEquals(rejected.error, "route_candidate_required");
+  assertEquals(legacy.deps.atomicRouteReplacementCalls, 0);
+});
+
 Deno.test("replace_active_route verifies the candidate and replays without provider calls", async () => {
   const { deps, ride } = await activeRouteReplacementFixture();
   const execute = (extra: Record<string, unknown> = {}) =>
@@ -2168,18 +3251,11 @@ Deno.test("replace_active_route verifies the candidate and replays without provi
 });
 
 Deno.test("replace_active_route refreshes stop ETAs from verified traffic legs", async () => {
-  const { deps } = await activeRouteReplacementFixture();
-  deps.routeLegDurationsS = [120, 300, 480];
+  const { deps, request } = await signedActiveRouteFixture();
   const result = await handleRideApiAction(
     deps,
     { userId: "leader-1" },
-    {
-      ...activeRouteReplacementInput,
-      waypoints: [
-        { placeId: "fuel", name: "Fuel", lat: 1, lng: 2, dwellS: 300 },
-        { placeId: "rest", name: "Rest", lat: 2, lng: 3, dwellS: 0 },
-      ],
-    },
+    request,
   );
   const route = result.activeRoute as RideRouteRecord;
   assertEquals(route.waypoints?.map((stop) => stop.etaS), [120, 720]);
@@ -2229,6 +3305,7 @@ Deno.test("route replacement replay retains its original base after another rout
 
 Deno.test("active route preview uses waypoints from its stated base version", async () => {
   const { deps, ride } = await activeRouteReplacementFixture();
+  deps.routeCandidateProofSecret = btoa("a".repeat(32)).replaceAll("=", "");
   const routes = deps.routesByRide.get(ride.id)!;
   const oldStops = [{ placeId: "old-stop", name: "Old stop", lat: 6, lng: 7 }];
   const newStops = [{ placeId: "new-stop", name: "New stop", lat: 8, lng: 9 }];
@@ -2250,10 +3327,10 @@ Deno.test("active route preview uses waypoints from its stated base version", as
   const result = await handleRideApiAction(deps, { userId: "leader-1" }, {
     ...activeRoutePreviewInput,
     rideId: ride.id,
+    expectedStopIndex: 0,
   });
 
-  assertEquals(result.baseRouteVersion, 3);
-  assertEquals(result.waypoints, oldStops);
+  assertEquals(result.error, "route_version_mismatch");
   assertEquals(deps.routeCandidateCalls[0].waypoints, oldStops);
 });
 

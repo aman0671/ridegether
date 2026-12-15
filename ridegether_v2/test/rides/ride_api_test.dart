@@ -92,6 +92,17 @@ void main() {
     );
     expect(ApiFailure.fromBackendCode('place_required').code, 'place_required');
   });
+  test('stop-aware route failures have actionable messages', () {
+    final stale = ApiFailure.fromBackendCode('stop_progress_changed');
+    expect(stale.code, 'stop_progress_changed');
+    expect(stale.message, contains('reopen the route editor'));
+    final waiting = ApiFailure.fromBackendCode('stop_waiting');
+    expect(waiting.code, 'stop_waiting');
+    expect(waiting.message, contains('Resume or skip'));
+    final unavailable = ApiFailure.fromBackendCode('route_proof_unavailable');
+    expect(unavailable.code, 'route_proof_unavailable');
+    expect(unavailable.message, contains('temporarily unavailable'));
+  });
   test(
     'server departure timing and distinct stop lifecycle states are preserved',
     () {
@@ -834,6 +845,7 @@ void main() {
             'encodedPolyline': 'poly-1',
             'distanceM': 1000,
             'durationS': 600,
+            'candidateProof': 'opaque-proof',
           },
         ],
       });
@@ -842,6 +854,7 @@ void main() {
       final preview = await api.previewActiveRoute(
         rideId: 'ride-1',
         expectedRouteVersion: 3,
+        expectedStopIndex: 2,
         originLat: 12.0,
         originLng: 77.0,
         destinationPlaceId: 'new-place',
@@ -860,6 +873,7 @@ void main() {
         'action': 'active_route_options',
         'rideId': 'ride-1',
         'expectedRouteVersion': 3,
+        'expectedStopIndex': 2,
         'originLat': 12.0,
         'originLng': 77.0,
         'destinationPlaceId': 'new-place',
@@ -877,6 +891,18 @@ void main() {
       expect(preview.destination.name, 'New destination');
       expect(preview.waypoints.single.name, 'Fuel stop');
       expect(preview.candidates.single.routeToken, 'token-1');
+      expect(preview.candidates.single.candidateProof, 'opaque-proof');
+      expect(
+        preview.candidates.single.toJson()['candidateProof'],
+        'opaque-proof',
+      );
+      await api.previewActiveRoute(
+        rideId: 'ride-1',
+        expectedRouteVersion: 3,
+        originLat: 12.0,
+        originLng: 77.0,
+      );
+      expect(client.lastBody!.containsKey('expectedStopIndex'), isFalse);
     },
   );
 
@@ -929,6 +955,7 @@ void main() {
       encodedPolyline: 'encoded-1',
       distanceM: 1000,
       durationS: 600,
+      candidateProof: 'opaque-proof',
     );
 
     final route = await api.replaceActiveRoute(

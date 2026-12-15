@@ -529,6 +529,7 @@ class RideApi implements LiveStateSnapshotPublisher {
   Future<ActiveRoutePreview> previewActiveRoute({
     required String rideId,
     required int expectedRouteVersion,
+    int? expectedStopIndex,
     required double originLat,
     required double originLng,
     String? destinationPlaceId,
@@ -542,6 +543,7 @@ class RideApi implements LiveStateSnapshotPublisher {
       'action': 'active_route_options',
       'rideId': rideId,
       'expectedRouteVersion': expectedRouteVersion,
+      'expectedStopIndex': ?expectedStopIndex,
       'originLat': originLat,
       'originLng': originLng,
       'destinationPlaceId': ?destinationPlaceId,

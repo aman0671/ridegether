@@ -1,12 +1,28 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_navigation_flutter/google_navigation_flutter.dart';
 import 'package:ridegether_v2/features/group_riding/domain/rider_marker_state.dart';
 import 'package:ridegether_v2/features/group_riding/presentation/google_group_overlay_controller.dart';
 
 void main() {
+  test('phone map cleanup ignores only a disposed native view', () async {
+    final disposedMap = GoogleNavigationGroupMarkerMap(
+      _FailingNavigationViewController('viewNotFound'),
+    );
+    await disposedMap.removeMarkers([]);
+
+    final failingMap = GoogleNavigationGroupMarkerMap(
+      _FailingNavigationViewController('otherFailure'),
+    );
+    await expectLater(
+      failingMap.removeMarkers([]),
+      throwsA(isA<PlatformException>()),
+    );
+  });
+
   RiderMarkerState marker(
     String memberId,
     double latitude, {
@@ -532,6 +548,17 @@ void main() {
     expect(autoMap.activeMarkers, isEmpty);
     expect(phoneMap.activeMarkers, hasLength(1));
   });
+}
+
+class _FailingNavigationViewController extends GoogleNavigationViewController {
+  _FailingNavigationViewController(this.errorCode) : super(1);
+
+  final String errorCode;
+
+  @override
+  Future<void> removeMarkers(List<Marker> markers) async {
+    throw PlatformException(code: errorCode);
+  }
 }
 
 class _FakeMap implements GroupMarkerMap {

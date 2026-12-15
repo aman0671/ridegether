@@ -150,6 +150,18 @@ class RideGetherCarDirectInputTest {
             RideGetherCarInputPolicy.failureMessage("route_version_mismatch"),
         )
         assertEquals(
+            "Stop progress changed. Preview routes again.",
+            RideGetherCarInputPolicy.failureMessage("stop_progress_changed"),
+        )
+        assertEquals(
+            "Route changes with stops are temporarily unavailable.",
+            RideGetherCarInputPolicy.failureMessage("route_proof_unavailable"),
+        )
+        assertEquals(
+            "Resume or skip the stop before changing the route.",
+            RideGetherCarInputPolicy.failureMessage("stop_waiting"),
+        )
+        assertEquals(
             "Finish the previous ride setup first.",
             RideGetherCarInputPolicy.failureMessage("operation_in_progress"),
         )

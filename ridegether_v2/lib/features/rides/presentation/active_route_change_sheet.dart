@@ -9,6 +9,7 @@ import '../application/ride_session_controller.dart';
 import '../data/ride_api.dart';
 import '../domain/canonical_route.dart';
 import '../domain/ride.dart';
+import '../domain/ride_route_progress.dart';
 import '../domain/route_candidate.dart';
 import 'route_waypoint_picker_sheet.dart';
 
@@ -36,9 +37,15 @@ class _ActiveRouteChangeSheetState extends State<ActiveRouteChangeSheet> {
   List<PlaceSuggestion> _suggestions = const [];
   List<RouteCandidate> _candidates = const [];
   late List<RouteWaypoint> _waypoints;
+  String? _editingRideId;
+  String? _editingMemberId;
+  String? _editingUserId;
   int? _editingRouteVersion;
+  int? _editingStopIndex;
+  bool _baseHasStops = false;
+  bool _hasBaseRoute = false;
   String? _placesSessionToken;
-  String? _replacementOperationId;
+  final Map<RouteCandidate, String> _replacementOperationIds = Map.identity();
   String? _destinationName;
   String? _selectedDestinationPlaceId;
   PlaceDetails? _previewDestination;
@@ -53,14 +60,46 @@ class _ActiveRouteChangeSheetState extends State<ActiveRouteChangeSheet> {
   @override
   void initState() {
     super.initState();
+    final state = widget.sessionController.state;
+    final route = state.activeRoute;
+    _editingRideId = state.ride?.id;
+    _editingMemberId = state.myMemberId;
+    for (final member in state.members) {
+      if (member.id == _editingMemberId && member.isLeader) {
+        _editingUserId = member.userId;
+        break;
+      }
+    }
     _editingRouteVersion = _ride?.activeRouteVersion;
-    _waypoints = List.of(
-      (widget.sessionController.state.activeRoute?.waypoints ??
-              const <RouteWaypoint>[])
-          .skip(
-            widget.sessionController.state.routeProgress?.nextStopIndex ?? 0,
-          ),
-    );
+    _hasBaseRoute = route != null && route.version == _editingRouteVersion;
+    _baseHasStops = route?.waypoints.isNotEmpty ?? false;
+    final progress = state.routeProgress;
+    _editingStopIndex = progress?.routeVersion == _editingRouteVersion
+        ? progress?.nextStopIndex
+        : null;
+    _waypoints = _editingStopIndex == null && _baseHasStops
+        ? []
+        : List.of(
+            (route?.waypoints ?? const <RouteWaypoint>[]).skip(
+              _editingStopIndex ?? 0,
+            ),
+          );
+  }
+
+  String? _stopSnapshotError() {
+    final progress = widget.sessionController.state.routeProgress;
+    if (progress?.status == RideRouteProgressStatus.waiting) {
+      return 'stop_waiting';
+    }
+    if (!_hasBaseRoute ||
+        (_editingStopIndex == null &&
+            (_baseHasStops || _waypoints.isNotEmpty)) ||
+        progress?.routeVersion !=
+            (_editingStopIndex == null ? null : _editingRouteVersion) ||
+        progress?.nextStopIndex != _editingStopIndex) {
+      return 'stop_progress_changed';
+    }
+    return null;
   }
 
   @override
@@ -83,7 +122,7 @@ class _ActiveRouteChangeSheetState extends State<ActiveRouteChangeSheet> {
       _error = null;
       _suggestions = const [];
       _candidates = const [];
-      _replacementOperationId = null;
+      _replacementOperationIds.clear();
     });
     try {
       final suggestions = await widget.rideApi.searchPlaces(
@@ -123,6 +162,11 @@ class _ActiveRouteChangeSheetState extends State<ActiveRouteChangeSheet> {
       setState(() => _error = 'Refresh the ride before changing its route.');
       return;
     }
+    final stopError = _stopSnapshotError();
+    if (stopError != null) {
+      setState(() => _error = ApiFailure.fromBackendCode(stopError).message);
+      return;
+    }
     final destinationPlaceId =
         selection?.placeId ??
         (preserveSelectedDestination ? _selectedDestinationPlaceId : null);
@@ -135,7 +179,7 @@ class _ActiveRouteChangeSheetState extends State<ActiveRouteChangeSheet> {
       _busy = true;
       _error = null;
       _candidates = const [];
-      _replacementOperationId = null;
+      _replacementOperationIds.clear();
     });
     try {
       final readiness =
@@ -151,6 +195,7 @@ class _ActiveRouteChangeSheetState extends State<ActiveRouteChangeSheet> {
       final preview = await widget.rideApi.previewActiveRoute(
         rideId: ride.id,
         expectedRouteVersion: routeVersion,
+        expectedStopIndex: _editingStopIndex,
         originLat: location.latitude,
         originLng: location.longitude,
         destinationPlaceId: destinationPlaceId,
@@ -158,6 +203,13 @@ class _ActiveRouteChangeSheetState extends State<ActiveRouteChangeSheet> {
         waypoints: _waypoints,
       );
       if (!mounted) return;
+      final currentStopError = _stopSnapshotError();
+      if (currentStopError != null) {
+        setState(
+          () => _error = ApiFailure.fromBackendCode(currentStopError).message,
+        );
+        return;
+      }
       setState(() {
         _baseRouteVersion = preview.baseRouteVersion;
         _destinationName = preview.destination.name;
@@ -221,7 +273,6 @@ class _ActiveRouteChangeSheetState extends State<ActiveRouteChangeSheet> {
   void _updateWaypoints(List<RouteWaypoint> waypoints) {
     setState(() {
       _waypoints = waypoints;
-      _replacementOperationId = null;
       _error = null;
     });
     _preview(preserveSelectedDestination: true);
@@ -291,15 +342,43 @@ class _ActiveRouteChangeSheetState extends State<ActiveRouteChangeSheet> {
     );
     if (!mounted || confirmed != true) return;
 
+    final state = widget.sessionController.state;
+    final currentRide = state.ride;
+    final leaders = state.members.where(
+      (member) => member.id == state.myMemberId && member.isLeader,
+    );
+    if (state.status != RideSessionStatus.activeRide ||
+        currentRide?.id != _editingRideId ||
+        state.myMemberId != _editingMemberId ||
+        leaders.isEmpty ||
+        leaders.first.userId != _editingUserId) {
+      setState(() => _error = 'The ride or your membership changed.');
+      return;
+    }
+    final isRetry = _replacementOperationIds.containsKey(candidate);
+    if (!isRetry) {
+      if (currentRide!.activeRouteVersion != routeVersion) {
+        setState(
+          () => _error = 'The group route changed. Reopen the route editor.',
+        );
+        return;
+      }
+      final stopError = _stopSnapshotError();
+      if (stopError != null) {
+        setState(() => _error = ApiFailure.fromBackendCode(stopError).message);
+        return;
+      }
+    }
+
     setState(() {
       _busy = true;
       _error = null;
-      _replacementOperationId ??= _newUuid();
+      _replacementOperationIds.putIfAbsent(candidate, _newUuid);
     });
     try {
       await widget.sessionController.replaceActiveRoute(
         expectedRouteVersion: routeVersion,
-        operationId: _replacementOperationId!,
+        operationId: _replacementOperationIds[candidate]!,
         originLat: origin.latitude,
         originLng: origin.longitude,
         destination: destination,

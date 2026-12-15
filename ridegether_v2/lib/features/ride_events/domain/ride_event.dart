@@ -82,48 +82,60 @@ class RideEvent {
       acknowledgements.any((item) => item.memberId == memberId);
 
   factory RideEvent.fromJson(Map<String, dynamic> json) {
-    final rawType = json['type'];
-    final type = switch (rawType) {
-      'sos' => RideEventType.sos,
-      'talk' || 'break' || 'groupMessage' => RideEventType.groupMessage,
-      _ => throw FormatException('Unknown ride event type: $rawType'),
-    };
-    final rawStatus = json['status'];
-    final status = switch (rawStatus) {
-      'open' => RideEventStatus.open,
-      'acknowledged' => RideEventStatus.acknowledged,
-      'resolved' => RideEventStatus.resolved,
-      _ => throw FormatException('Unknown ride event status: $rawStatus'),
-    };
-    final createdAt = DateTime.parse(json['createdAt'] as String).toUtc();
-    final updatedAt = json['updatedAt'] == null
-        ? createdAt
-        : DateTime.parse(json['updatedAt'] as String).toUtc();
-    final eventId = json['id'] as String;
-    final acknowledgements = (json['acknowledgements'] as List? ?? const [])
-        .map(
-          (item) => RideEventAcknowledgement.fromJson(
-            item as Map<String, dynamic>,
-            defaultEventId: eventId,
-          ),
-        )
-        .toList(growable: false);
-    return RideEvent(
-      id: eventId,
-      rideId: json['rideId'] as String,
-      memberId: json['memberId'] as String,
-      type: type,
-      status: status,
-      payload: Map<String, dynamic>.from(json['payload'] as Map? ?? const {}),
-      createdAt: createdAt,
-      updatedAt: updatedAt,
-      latitude: (json['latitude'] as num?)?.toDouble(),
-      longitude: (json['longitude'] as num?)?.toDouble(),
-      accuracyM: (json['accuracyM'] as num?)?.toDouble(),
-      acknowledgements: acknowledgements,
-      acknowledgedByMemberId: json['acknowledgedByMemberId'] as String?,
-      resolvedByMemberId: json['resolvedByMemberId'] as String?,
-    );
+    try {
+      final rawType = json['type'];
+      final type = switch (rawType) {
+        'sos' => RideEventType.sos,
+        'talk' || 'break' || 'groupMessage' => RideEventType.groupMessage,
+        _ => throw FormatException('Unknown ride event type: $rawType'),
+      };
+      final rawStatus = json['status'];
+      final status = switch (rawStatus) {
+        'open' => RideEventStatus.open,
+        'acknowledged' => RideEventStatus.acknowledged,
+        'resolved' => RideEventStatus.resolved,
+        _ => throw FormatException('Unknown ride event status: $rawStatus'),
+      };
+      final createdAt = DateTime.parse(json['createdAt'] as String).toUtc();
+      final updatedAt = json['updatedAt'] == null
+          ? createdAt
+          : DateTime.parse(json['updatedAt'] as String).toUtc();
+      final eventId = json['id'] as String;
+      final acknowledgements = (json['acknowledgements'] as List? ?? const [])
+          .map(
+            (item) => RideEventAcknowledgement.fromJson(
+              item as Map<String, dynamic>,
+              defaultEventId: eventId,
+            ),
+          )
+          .toList(growable: false);
+      final payload = Map<String, dynamic>.from(
+        json['payload'] as Map? ?? const {},
+      );
+      for (final field in ['text', 'senderName', 'presetCode']) {
+        if (payload[field] != null && payload[field] is! String) {
+          throw const FormatException('Invalid ride event payload.');
+        }
+      }
+      return RideEvent(
+        id: eventId,
+        rideId: json['rideId'] as String,
+        memberId: json['memberId'] as String,
+        type: type,
+        status: status,
+        payload: payload,
+        createdAt: createdAt,
+        updatedAt: updatedAt,
+        latitude: (json['latitude'] as num?)?.toDouble(),
+        longitude: (json['longitude'] as num?)?.toDouble(),
+        accuracyM: (json['accuracyM'] as num?)?.toDouble(),
+        acknowledgements: acknowledgements,
+        acknowledgedByMemberId: json['acknowledgedByMemberId'] as String?,
+        resolvedByMemberId: json['resolvedByMemberId'] as String?,
+      );
+    } on TypeError {
+      throw const FormatException('Invalid ride event payload.');
+    }
   }
 }
 

@@ -8,19 +8,77 @@ import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 
 data class RideGetherCarMessage(val eventId: String, val sender: String, val text: String)
+
+class RideGetherMessageHistory {
+    private var messages: List<RideGetherCarMessage> = emptyList()
+    private val observers = mutableSetOf<() -> Unit>()
+
+    fun snapshot(): List<RideGetherCarMessage> = messages.toList()
+
+    fun replace(messages: List<RideGetherCarMessage>) {
+        val next = messages.toList()
+        if (this.messages == next) return
+        this.messages = next
+        observers.toList().forEach { it() }
+    }
+
+    fun addObserver(observer: () -> Unit) {
+        observers.add(observer)
+    }
+
+    fun removeObserver(observer: () -> Unit) {
+        observers.remove(observer)
+    }
+}
+
+internal class RideGetherMessageHistoryRefresh(
+    private val history: RideGetherMessageHistory,
+    private val invalidate: () -> Unit,
+) {
+    fun start() {
+        history.addObserver(invalidate)
+        invalidate()
+    }
+
+    fun stop() {
+        history.removeObserver(invalidate)
+    }
+}
 
 /** Driver-safe recent ride history with a separate path to presets and voice reply. */
 class RideGetherMessageScreen(
     carContext: CarContext,
-    private val messages: List<RideGetherCarMessage>,
+    private val history: RideGetherMessageHistory,
     private val onPresetSelected: (String) -> Unit,
     private val onCustomRequested: () -> Unit,
 ) : Screen(carContext) {
+    private val historyRefresh = RideGetherMessageHistoryRefresh(history) { invalidate() }
+
+    init {
+        lifecycle.addObserver(
+            object : DefaultLifecycleObserver {
+                override fun onStart(owner: LifecycleOwner) {
+                    historyRefresh.start()
+                }
+
+                override fun onStop(owner: LifecycleOwner) {
+                    historyRefresh.stop()
+                }
+
+                override fun onDestroy(owner: LifecycleOwner) {
+                    historyRefresh.stop()
+                }
+            },
+        )
+    }
+
     override fun onGetTemplate(): Template {
         val items = ItemList.Builder()
-        val recent = messages.takeLast(5)
+        val recent = history.snapshot().takeLast(5)
         if (recent.isEmpty()) {
             items.addItem(Row.Builder().setTitle("No messages yet").build())
         } else {

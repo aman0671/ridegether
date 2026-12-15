@@ -3,6 +3,8 @@ package app.ridegether.ridegether_v2.auto
 import android.graphics.Color
 import android.content.Context
 import android.app.Application
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.car.app.AppManager
 import androidx.car.app.CarContext
@@ -84,7 +86,8 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
             dispatchEnd = { dispatch(mapOf("type" to "endNavigation")) },
             exitCar = { carContext.finishCarApp() },
         )
-    private val messageHistory = mutableListOf<RideGetherCarMessage>()
+    private val messageHistory = RideGetherMessageHistory()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val carSosObserver: (Map<String, Any?>?) -> Unit = { presentation ->
         if (!destroyed) showCurrentSos(presentation)
     }
@@ -371,7 +374,7 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
         screenManager.push(
             RideGetherMessageScreen(
                 carContext,
-                messages = messageHistory.toList(),
+                history = messageHistory,
                 onPresetSelected = { code ->
                     dispatch(mapOf("type" to "selectPreset", "presetCode" to code))
                 },
@@ -492,13 +495,15 @@ class RideGetherNavigationScreen(carContext: CarContext) : AndroidAutoBaseScreen
             "showMessage" -> showCurrentMessage(map)
             "syncMessages" -> {
                 val messages = map["messages"] as? List<*> ?: return
-                messageHistory.clear()
-                messages.mapNotNullTo(messageHistory) { raw ->
-                    val message = raw as? Map<*, *> ?: return@mapNotNullTo null
-                    val eventId = message["eventId"] as? String ?: return@mapNotNullTo null
+                val nextMessages = messages.mapNotNull { raw ->
+                    val message = raw as? Map<*, *> ?: return@mapNotNull null
+                    val eventId = message["eventId"] as? String ?: return@mapNotNull null
                     val sender = message["sender"] as? String ?: "Rider"
-                    val text = message["text"] as? String ?: return@mapNotNullTo null
+                    val text = message["text"] as? String ?: return@mapNotNull null
                     RideGetherCarMessage(eventId, sender, text)
+                }
+                mainHandler.post {
+                    if (!destroyed) messageHistory.replace(nextMessages)
                 }
             }
             "navigationAudioState" -> {

@@ -42,14 +42,17 @@ select lives_ok($$select public.ride_api_v2_propose_route_with_stop_plan('800000
 select throws_ok($$select public.ride_api_v2_propose_route_with_stop_plan('80000000-0000-0000-0000-000000000004','80000000-0000-0000-0000-000000000002','80000000-0000-0000-0000-000000000009',2,'along_route_stop','{"placeId":"fuel-stop","name":"Fuel stop","lat":1.5,"lng":1.5}','{"category":"rest","dwellS":0,"notes":""}')$$,'P0001','operation_id_conflict','typed proposal retry cannot change the plan');
 select throws_ok($$select public.ride_api_v2_propose_route_with_stop_plan('80000000-0000-0000-0000-000000000010','80000000-0000-0000-0000-000000000002','80000000-0000-0000-0000-000000000011',2,'along_route_stop','{"placeId":"fuel-stop","name":"Fuel stop","lat":1.5,"lng":1.5}','{"category":"sos","dwellS":0,"notes":""}')$$,'P0001','invalid_proposal','invalid planned-stop category is rejected');
 select throws_ok($$select public.ride_api_v2_propose_route_with_stop_plan('80000000-0000-0000-0000-000000000004','80000000-0000-0000-0000-000000000002','80000000-0000-0000-0000-000000000012',2,'destination','{"placeId":"other","name":"Other","lat":2,"lng":2}','{"category":"fuel","dwellS":300,"notes":"Pump 2"}')$$,'P0001','invalid_proposal','destination request cannot carry stop metadata');
-create function pg_temp.approve_stop() returns jsonb language sql as $$
+create function pg_temp.approve_stop(expected jsonb default '0'::jsonb) returns jsonb language sql as $$
   select public.ride_api_v2_approve_route_proposal_with_stop_etas(
     '80000000-0000-0000-0000-000000000004','80000000-0000-0000-0000-000000000001','80000000-0000-0000-0000-000000000009',repeat('c',64),
     jsonb_build_object('routeToken','verified-stop','encodedPolyline','??','distanceM',1300,'durationS',700,'originLat',0,'originLng',0,'destinationPlaceId','new-place','destinationName','New destination','destinationLat',2,'destinationLng',2,
-      'waypoints',jsonb_build_array(jsonb_build_object('placeId','fuel-stop','name','Fuel stop','lat',1.5,'lng',1.5,'category','fuel','dwellS',300,'notes','Pump 2'))),
+      'waypoints',jsonb_build_array(jsonb_build_object('placeId','fuel-stop','name','Fuel stop','lat',1.5,'lng',1.5,'category','fuel','dwellS',300,'notes','Pump 2')))
+      || case when expected is null then '{}'::jsonb else jsonb_build_object('expectedStopIndex',expected) end,
     '[900]'::jsonb
   );
 $$;
+select throws_ok($$select pg_temp.approve_stop(null)$$,'P0001','stop_progress_changed','adding a proposed stop requires progress evidence');
+select throws_ok($$select pg_temp.approve_stop('"0"'::jsonb)$$,'P0001','stop_progress_changed','proposal approval rejects invalid progress evidence');
 select lives_ok($$select pg_temp.approve_stop()$$,'leader approval applies metadata-bearing route version');
 select is((select waypoints->0->>'stopType' from public.ride_routes where ride_id='80000000-0000-0000-0000-000000000004' and version=3),'along_route_stop','approved proposal remains distinctly typed');
 select is((select waypoints->0->>'dwellS' from public.ride_routes where ride_id='80000000-0000-0000-0000-000000000004' and version=3),'300','approved route retains dwell metadata');
@@ -62,6 +65,63 @@ select public.ride_api_v2_propose_route('80000000-0000-0000-0000-000000000004','
 update public.ride_route_proposals set expires_at=clock_timestamp()-interval '1 second' where id='80000000-0000-0000-0000-000000000008';
 select is((public.ride_api_v2_approve_route_proposal('80000000-0000-0000-0000-000000000004','80000000-0000-0000-0000-000000000001','80000000-0000-0000-0000-000000000008',repeat('b',64),'{}')->>'error'),'proposal_expired','expired proposals cannot apply');
 select is((select active_route_version from public.rides where code='PROPOSAL'),3,'reject and expiry preserve the current version');
+
+do $$
+begin
+  perform public.ride_api_v2_propose_route(
+    '80000000-0000-0000-0000-000000000004','80000000-0000-0000-0000-000000000002',
+    '80000000-0000-0000-0000-000000000013',3,'destination',
+    '{"placeId":"waiting-destination","name":"Waiting destination","lat":4,"lng":4}'
+  );
+  perform public.ride_api_v2_update_route_progress(
+    '80000000-0000-0000-0000-000000000004','80000000-0000-0000-0000-000000000001',
+    3,0,'arrive','80000000-0000-0000-0000-000000000014',repeat('d',64)
+  );
+end $$;
+
+select is((select status from public.ride_route_progress where ride_id='80000000-0000-0000-0000-000000000004'),
+  'waiting','arrival changes progress to waiting without changing the stop index');
+
+select throws_ok($$select public.ride_api_v2_approve_route_proposal_with_stop_etas(
+  '80000000-0000-0000-0000-000000000004','80000000-0000-0000-0000-000000000002',
+  '80000000-0000-0000-0000-000000000013',repeat('e',64),
+  jsonb_build_object('expectedStopIndex',0,'waypoints',(select waypoints from public.ride_routes
+    where ride_id='80000000-0000-0000-0000-000000000004' and version=3)), '[900]'::jsonb
+)$$,'P0001','leader_only','approval authorization precedes the waiting guard');
+
+select throws_ok($$select public.ride_api_v2_approve_route_proposal_with_stop_etas(
+  '80000000-0000-0000-0000-000000000004','80000000-0000-0000-0000-000000000001',
+  '80000000-0000-0000-0000-000000000013',repeat('e',64),
+  jsonb_build_object('routeToken','waiting-preview','encodedPolyline','??','distanceM',1300,'durationS',700,
+    'originLat',0,'originLng',0,'destinationPlaceId','waiting-destination','destinationName','Waiting destination',
+    'destinationLat',4,'destinationLng',4,'expectedStopIndex',0,'waypoints',(select waypoints from public.ride_routes
+      where ride_id='80000000-0000-0000-0000-000000000004' and version=3)),
+  '[900]'::jsonb
+)$$,'P0001','stop_waiting','a proposal preview made before arrival cannot discard waiting state');
+
+select is((select status from public.ride_route_progress where ride_id='80000000-0000-0000-0000-000000000004'),
+  'waiting','stale proposal approval preserves waiting state');
+
+select lives_ok($$select pg_temp.approve_stop(null)$$,'successful proposal approval replays while the current stop is waiting');
+select throws_ok($$select public.ride_api_v2_approve_route_proposal(
+  '80000000-0000-0000-0000-000000000004','80000000-0000-0000-0000-000000000001',
+  '80000000-0000-0000-0000-000000000009',repeat('f',64),'{}'
+)$$,'P0001','operation_id_conflict','proposal replay still checks its request hash');
+
+select public.ride_api_v2_update_route_progress(
+  '80000000-0000-0000-0000-000000000004','80000000-0000-0000-0000-000000000001',
+  3,0,'skip','80000000-0000-0000-0000-000000000015',repeat('f',64)
+);
+select throws_ok($$select public.ride_api_v2_approve_route_proposal_with_stop_etas(
+  '80000000-0000-0000-0000-000000000004','80000000-0000-0000-0000-000000000001',
+  '80000000-0000-0000-0000-000000000013',repeat('e',64),
+  jsonb_build_object('routeToken','waiting-preview','encodedPolyline','??','distanceM',1300,'durationS',700,
+    'originLat',0,'originLng',0,'destinationPlaceId','waiting-destination','destinationName','Waiting destination',
+    'destinationLat',4,'destinationLng',4,'expectedStopIndex',0,'waypoints',(select waypoints from public.ride_routes
+      where ride_id='80000000-0000-0000-0000-000000000004' and version=3)), '[900]'::jsonb
+)$$,'P0001','stop_progress_changed','stale proposal evidence is rejected before payload comparison');
+select is((select status from public.ride_route_proposals where id='80000000-0000-0000-0000-000000000013'),
+  'pending','failed approvals leave the proposal pending');
 
 delete from public.rides where code='PROPOSAL';
 select is((select count(*) from public.ride_route_proposals),0::bigint,'ride end removes proposal state');

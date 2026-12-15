@@ -8,6 +8,7 @@ import '../../rides/data/ride_api.dart';
 import '../../rides/domain/canonical_route.dart';
 import '../../rides/domain/route_candidate.dart';
 import '../../rides/domain/route_proposal.dart';
+import '../../rides/domain/ride_route_progress.dart';
 import '../../rides/domain/ride_join_link.dart';
 import '../data/car_recent_destination_store.dart';
 import '../domain/car_prepared_operation.dart';
@@ -67,9 +68,10 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
   final Random _random;
   final Map<String, _PlaceSelection> _placeSelections = {};
   final Map<String, _RouteSelection> _routeSelections = {};
-  final Map<String, _PlaceSelection> _activePlaceSelections = {};
+  final Map<String, ({_PlaceSelection place, _ActiveRouteSnapshot snapshot})>
+  _activePlaceSelections = {};
   final Map<String, _ActiveRouteSelection> _activeRouteSelections = {};
-  final Map<String, ({PlaceDetails place, String rideId, int routeVersion})>
+  final Map<String, ({PlaceDetails place, _ActiveRouteSnapshot snapshot})>
   _activeStopSelections = {};
   final Map<
     String,
@@ -106,18 +108,7 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     })
   >
   _proposalPlaces = {};
-  final Map<
-    String,
-    ({
-      String rideId,
-      String userId,
-      int version,
-      String proposalId,
-      DeviceLocation origin,
-      RouteCandidate candidate,
-    })
-  >
-  _proposalRoutes = {};
+  final Map<String, _ProposalRouteSelection> _proposalRoutes = {};
   String? _activePlacesSessionToken;
   _SelectedOrigin? _selectedOrigin;
   int _selectionRevision = 0;
@@ -221,7 +212,10 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     'route_required',
     'route_invalid',
     'route_candidate_required',
+    'route_proof_unavailable',
     'route_version_mismatch',
+    'stop_progress_changed',
+    'stop_waiting',
     'leader_only',
     'not_a_member',
     'ride_not_active',
@@ -534,6 +528,10 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     }
     final userId = currentUserId();
     final rideId = sessionController.state.ride?.id;
+    final snapshot = _captureActiveRouteSnapshot();
+    if (snapshot == null) {
+      return _failure(command, 'route_required', retryable: false);
+    }
     final revision = ++_selectionRevision;
     _activePlaceSelections.clear();
     _activeStopSelections.clear();
@@ -552,9 +550,12 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     final items = <Map<String, Object?>>[];
     for (final suggestion in suggestions.take(_maximumResults)) {
       final selectionId = _newId();
-      _activePlaceSelections[selectionId] = _PlaceSelection(
-        placeId: suggestion.placeId,
-        sessionToken: sessionToken,
+      _activePlaceSelections[selectionId] = (
+        place: _PlaceSelection(
+          placeId: suggestion.placeId,
+          sessionToken: sessionToken,
+        ),
+        snapshot: snapshot,
       );
       items.add({'id': selectionId, 'title': suggestion.description});
     }
@@ -706,6 +707,15 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     }
     final rideId = sessionController.state.ride!.id;
     final userId = currentUserId()!;
+    final memberId = sessionController.state.myMemberId!;
+    final snapshot = _captureActiveRouteSnapshot();
+    if (snapshot == null) {
+      return _failure(command, 'selection_expired', retryable: false);
+    }
+    final stopError = _stopSnapshotError(snapshot, hasProposedStops: false);
+    if (stopError != null) {
+      return _failure(command, stopError, retryable: false);
+    }
     _clearSelections();
     final revision = _selectionRevision;
     final readiness = await phoneSetupGate.readinessFor(
@@ -722,24 +732,35 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
       originLat: origin.latitude,
       originLng: origin.longitude,
     );
+    final currentStopError = _stopSnapshotError(
+      snapshot,
+      hasProposedStops: preview.waypoints.isNotEmpty,
+    );
+    if (currentStopError != null) {
+      return _failure(command, currentStopError, retryable: false);
+    }
     if (revision != _selectionRevision ||
         !_isCurrentLeader() ||
         currentUserId() != userId ||
+        sessionController.state.myMemberId != memberId ||
         sessionController.state.ride?.id != rideId ||
         sessionController.state.activeRoute?.version !=
-            preview.baseRouteVersion) {
+            preview.baseRouteVersion ||
+        snapshot.routeVersion != preview.baseRouteVersion) {
       return _failure(command, 'selection_expired', retryable: false);
     }
     final items = <Map<String, Object?>>[];
     for (final candidate in preview.candidates.take(5)) {
       final id = _newId();
-      _proposalRoutes[id] = (
+      _proposalRoutes[id] = _ProposalRouteSelection(
         rideId: rideId,
         userId: userId,
-        version: preview.baseRouteVersion,
+        memberId: memberId,
         proposalId: proposalId,
         origin: origin,
         candidate: candidate,
+        snapshot: snapshot,
+        hasProposedStops: preview.waypoints.isNotEmpty,
       );
       items.add({
         'id': id,
@@ -765,9 +786,32 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     if (selection == null ||
         !_isCurrentLeader() ||
         selection.userId != currentUserId() ||
+        sessionController.state.myMemberId != selection.memberId ||
+        !sessionController.state.members.any(
+          (member) =>
+              member.id == selection.memberId &&
+              member.userId == selection.userId,
+        ) ||
         sessionController.state.ride?.id != selection.rideId ||
-        sessionController.state.activeRoute?.version != selection.version) {
+        (selection.operationId != null &&
+            selection.operationId != command.operationId)) {
       return _failure(command, 'selection_expired', retryable: false);
+    }
+    if (selection.operationId == null) {
+      if (sessionController.state.activeRoute?.version !=
+              selection.snapshot.routeVersion ||
+          sessionController.state.ride?.activeRouteVersion !=
+              selection.snapshot.routeVersion) {
+        return _failure(command, 'selection_expired', retryable: false);
+      }
+      final stopError = _stopSnapshotError(
+        selection.snapshot,
+        hasProposedStops: selection.hasProposedStops,
+      );
+      if (stopError != null) {
+        return _failure(command, stopError, retryable: false);
+      }
+      selection.operationId = command.operationId;
     }
     await sessionController.approveRouteProposal(
       selection.proposalId,
@@ -1023,7 +1067,8 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     }
     final ride = sessionController.state.ride!;
     final routeVersion = ride.activeRouteVersion;
-    if (routeVersion == null) {
+    final snapshot = _captureActiveRouteSnapshot();
+    if (routeVersion == null || snapshot == null) {
       return _failure(command, 'route_required', retryable: false);
     }
     final userId = currentUserId();
@@ -1056,11 +1101,7 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     final items = <Map<String, Object?>>[];
     for (final place in places.take(_maximumResults)) {
       final selectionId = _newId();
-      _activeStopSelections[selectionId] = (
-        place: place,
-        rideId: ride.id,
-        routeVersion: routeVersion,
-      );
+      _activeStopSelections[selectionId] = (place: place, snapshot: snapshot);
       items.add({'id': selectionId, 'title': place.name});
     }
     return CarRuntimeResponse.success(
@@ -1069,12 +1110,6 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     );
   }
 
-  List<RouteWaypoint> get _remainingWaypoints =>
-      (sessionController.state.activeRoute?.waypoints ??
-              const <RouteWaypoint>[])
-          .skip(sessionController.state.routeProgress?.nextStopIndex ?? 0)
-          .toList();
-
   Future<CarRuntimeResponse> _previewActiveRouteForStop(
     CarRuntimeCommand command,
   ) async {
@@ -1082,12 +1117,19 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
       command.payload['selectionId'],
     );
     if (selection == null ||
-        sessionController.state.ride?.id != selection.rideId ||
+        sessionController.state.ride?.id != selection.snapshot.rideId ||
         sessionController.state.ride?.activeRouteVersion !=
-            selection.routeVersion) {
+            selection.snapshot.routeVersion) {
       return _failure(command, 'selection_expired', retryable: false);
     }
-    final waypoints = _remainingWaypoints;
+    final stopError = _stopSnapshotError(
+      selection.snapshot,
+      hasProposedStops: true,
+    );
+    if (stopError != null) {
+      return _failure(command, stopError, retryable: false);
+    }
+    final waypoints = selection.snapshot.remainingWaypoints;
     if (waypoints.length >= 8) {
       return _failure(command, 'route_waypoint_limit', retryable: false);
     }
@@ -1097,6 +1139,7 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     }
     return _makeActiveRoutePreview(
       command,
+      snapshot: selection.snapshot,
       waypoints: [
         ...waypoints,
         RouteWaypoint(
@@ -1122,11 +1165,22 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     final progress = state.routeProgress;
     final routeVersion = command.payload['routeVersion']! as int;
     final stopIndex = command.payload['stopIndex']! as int;
-    final nextStopIndex = progress?.nextStopIndex ?? 0;
     if (route == null || route.version != routeVersion) {
       return _failure(command, 'route_version_mismatch', retryable: false);
     }
-    if (stopIndex < nextStopIndex || stopIndex >= route.waypoints.length) {
+    final snapshot = _captureActiveRouteSnapshot();
+    if (snapshot == null) {
+      return _failure(command, 'route_required', retryable: false);
+    }
+    final stopError = _stopSnapshotError(snapshot, hasProposedStops: true);
+    if (stopError != null) {
+      return _failure(command, stopError, retryable: false);
+    }
+    final nextStopIndex = progress!.nextStopIndex;
+    if (stopIndex != nextStopIndex) {
+      return _failure(command, 'stop_progress_changed', retryable: false);
+    }
+    if (stopIndex >= route.waypoints.length) {
       return _failure(command, 'invalid_payload', retryable: false);
     }
     final waypoints = List<RouteWaypoint>.of(
@@ -1151,7 +1205,11 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
         notes: (command.payload['notes']! as String).trim(),
       );
     }
-    return _makeActiveRoutePreview(command, waypoints: waypoints);
+    return _makeActiveRoutePreview(
+      command,
+      snapshot: snapshot,
+      waypoints: waypoints,
+    );
   }
 
   Future<CarRuntimeResponse> _previewActiveRouteForDestination(
@@ -1164,8 +1222,9 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     }
     return _makeActiveRoutePreview(
       command,
-      destinationPlaceId: selection.placeId,
-      destinationSessionToken: selection.sessionToken,
+      snapshot: selection.snapshot,
+      destinationPlaceId: selection.place.placeId,
+      destinationSessionToken: selection.place.sessionToken,
     );
   }
 
@@ -1175,6 +1234,7 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     String? destinationSessionToken,
     List<RouteWaypoint>? waypoints,
     String? stopName,
+    _ActiveRouteSnapshot? snapshot,
   }) async {
     if (!_isCurrentLeader()) {
       return _failure(command, 'leader_only', retryable: false);
@@ -1183,6 +1243,20 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     final routeVersion = ride?.activeRouteVersion;
     if (ride == null || routeVersion == null) {
       return _failure(command, 'route_required', retryable: false);
+    }
+    snapshot ??= _captureActiveRouteSnapshot();
+    if (snapshot == null ||
+        snapshot.rideId != ride.id ||
+        snapshot.routeVersion != routeVersion) {
+      return _failure(command, 'selection_expired', retryable: false);
+    }
+    final previewWaypoints = waypoints ?? snapshot.remainingWaypoints;
+    final stopError = _stopSnapshotError(
+      snapshot,
+      hasProposedStops: previewWaypoints.isNotEmpty,
+    );
+    if (stopError != null) {
+      return _failure(command, stopError, retryable: false);
     }
     final userId = currentUserId();
     if (userId == null) {
@@ -1203,12 +1277,20 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     final preview = await rideApi.previewActiveRoute(
       rideId: ride.id,
       expectedRouteVersion: routeVersion,
+      expectedStopIndex: snapshot.stopIndex,
       originLat: origin.latitude,
       originLng: origin.longitude,
       destinationPlaceId: destinationPlaceId,
       destinationSessionToken: destinationSessionToken,
-      waypoints: waypoints ?? _remainingWaypoints,
+      waypoints: previewWaypoints,
     );
+    final currentStopError = _stopSnapshotError(
+      snapshot,
+      hasProposedStops: previewWaypoints.isNotEmpty,
+    );
+    if (currentStopError != null) {
+      return _failure(command, currentStopError, retryable: false);
+    }
     if (revision != _selectionRevision ||
         currentUserId() != userId ||
         !_isCurrentLeader() ||
@@ -1222,11 +1304,14 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
       final selectionId = _newId();
       _activeRouteSelections[selectionId] = _ActiveRouteSelection(
         rideId: ride.id,
+        userId: userId,
+        memberId: sessionController.state.myMemberId!,
         expectedRouteVersion: preview.baseRouteVersion,
         origin: preview.origin,
         destination: preview.destination,
         waypoints: preview.waypoints,
         candidate: candidate,
+        snapshot: snapshot,
       );
       items.add({
         'id': selectionId,
@@ -1256,6 +1341,34 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
     }
     if (sessionController.state.ride?.id != selection.rideId) {
       return _failure(command, 'ride_not_found', retryable: false);
+    }
+    if (!_isCurrentLeader() ||
+        currentUserId() != selection.userId ||
+        sessionController.state.myMemberId != selection.memberId ||
+        !sessionController.state.members.any(
+          (member) =>
+              member.id == selection.memberId &&
+              member.userId == selection.userId,
+        )) {
+      return _failure(command, 'leader_only', retryable: false);
+    }
+    if (selection.operationId != null &&
+        selection.operationId != command.operationId) {
+      return _failure(command, 'selection_expired', retryable: false);
+    }
+    if (selection.operationId == null) {
+      if (sessionController.state.ride?.activeRouteVersion !=
+          selection.expectedRouteVersion) {
+        return _failure(command, 'selection_expired', retryable: false);
+      }
+      final stopError = _stopSnapshotError(
+        selection.snapshot,
+        hasProposedStops: selection.waypoints.isNotEmpty,
+      );
+      if (stopError != null) {
+        return _failure(command, stopError, retryable: false);
+      }
+      selection.operationId = command.operationId;
     }
     await sessionController.replaceActiveRoute(
       expectedRouteVersion: selection.expectedRouteVersion,
@@ -1297,6 +1410,44 @@ final class CarDirectOperationController implements CarDirectOperationEndpoint {
         state.members.any(
           (member) => member.id == state.myMemberId && member.isLeader,
         );
+  }
+
+  _ActiveRouteSnapshot? _captureActiveRouteSnapshot() {
+    final state = sessionController.state;
+    final ride = state.ride;
+    final route = state.activeRoute;
+    if (ride == null ||
+        route == null ||
+        ride.activeRouteVersion != route.version) {
+      return null;
+    }
+    final progress = state.routeProgress;
+    return _ActiveRouteSnapshot(
+      rideId: ride.id,
+      routeVersion: route.version,
+      stopIndex: progress?.routeVersion == route.version
+          ? progress?.nextStopIndex
+          : null,
+      waypoints: List.of(route.waypoints),
+    );
+  }
+
+  String? _stopSnapshotError(
+    _ActiveRouteSnapshot snapshot, {
+    required bool hasProposedStops,
+  }) {
+    final progress = sessionController.state.routeProgress;
+    if (progress?.status == RideRouteProgressStatus.waiting) {
+      return 'stop_waiting';
+    }
+    if ((snapshot.stopIndex == null &&
+            (snapshot.waypoints.isNotEmpty || hasProposedStops)) ||
+        progress?.routeVersion !=
+            (snapshot.stopIndex == null ? null : snapshot.routeVersion) ||
+        progress?.nextStopIndex != snapshot.stopIndex) {
+      return 'stop_progress_changed';
+    }
+    return null;
   }
 
   @override
@@ -1407,19 +1558,66 @@ final class _SelectedOrigin {
 }
 
 final class _ActiveRouteSelection {
-  const _ActiveRouteSelection({
+  _ActiveRouteSelection({
     required this.rideId,
+    required this.userId,
+    required this.memberId,
     required this.expectedRouteVersion,
     required this.origin,
     required this.destination,
     required this.waypoints,
     required this.candidate,
+    required this.snapshot,
   });
 
   final String rideId;
+  final String userId;
+  final String memberId;
+  String? operationId;
   final int expectedRouteVersion;
   final PlaceDetails origin;
   final PlaceDetails destination;
   final List<RouteWaypoint> waypoints;
   final RouteCandidate candidate;
+  final _ActiveRouteSnapshot snapshot;
+}
+
+final class _ActiveRouteSnapshot {
+  const _ActiveRouteSnapshot({
+    required this.rideId,
+    required this.routeVersion,
+    required this.stopIndex,
+    required this.waypoints,
+  });
+
+  final String rideId;
+  final int routeVersion;
+  final int? stopIndex;
+  final List<RouteWaypoint> waypoints;
+
+  List<RouteWaypoint> get remainingWaypoints =>
+      stopIndex == null ? const [] : waypoints.skip(stopIndex!).toList();
+}
+
+final class _ProposalRouteSelection {
+  _ProposalRouteSelection({
+    required this.rideId,
+    required this.userId,
+    required this.memberId,
+    required this.proposalId,
+    required this.origin,
+    required this.candidate,
+    required this.snapshot,
+    required this.hasProposedStops,
+  });
+
+  final String rideId;
+  final String userId;
+  final String memberId;
+  final String proposalId;
+  final DeviceLocation origin;
+  final RouteCandidate candidate;
+  final _ActiveRouteSnapshot snapshot;
+  final bool hasProposedStops;
+  String? operationId;
 }

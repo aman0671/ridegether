@@ -99,7 +99,7 @@ try {
     }
 
     Invoke-Gate 'Flutter analysis' $flutter @('analyze')
-    Invoke-Gate 'Flutter tests' $flutter @('test', '--reporter', 'compact')
+    Invoke-Gate 'Flutter tests' $flutter @('test', '--concurrency=2', '--reporter', 'compact')
 
     $denoFiles = @(
         'supabase/functions/ride-api-v2/index.ts',
