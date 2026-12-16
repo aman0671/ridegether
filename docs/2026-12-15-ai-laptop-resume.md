@@ -1,8 +1,14 @@
 # RideGether AI Laptop Resume Handoff
 
-Updated: 2026-12-15
+Updated: 2026-12-17
 
-## Resume Here
+## macOS handoff
+
+- Start from the pushed `feat/live-rider-markers` branch. Work in `ridegether_v2/` and keep iOS changes on a separate branch so the Android release work can continue in parallel. Preserve any changes already made on the Mac.
+- Continue `RG-018` for the iPhone app. The bundle ID is `app.ridegether.mobile` and the Xcode deployment target is iOS 16.0. Check the simulator first and review the shared runtime's `AndroidRideAlertPlatform` initialization when validating the iOS alert and recovery paths. CarPlay is tracked separately under `RG-036`; the simulator CI workflow remains a proposal.
+- Use a staging Supabase configuration for functional tests. Hosted staging passed Places search, motorcycle route preview, ride creation, and private Realtime message delivery. Production still needs the coordinated backend cutover. Keep the iOS Google key in the ignored `ios/Flutter/Secrets.xcconfig` and use an ignored local Dart defines file for staging configuration.
+
+## Windows resume notes from December 15
 
 - Repository: RideGether, Flutter app in `ridegether_v2/`.
 - Branch: `feat/live-rider-markers`.
