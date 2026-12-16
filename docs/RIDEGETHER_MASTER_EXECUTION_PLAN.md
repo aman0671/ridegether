@@ -778,7 +778,9 @@ These capabilities are part of the accepted baseline. A later task may test or e
 - Dependencies: `RG-004`, `RG-021`, `RG-022`, isolated evidence, release approval, and explicit production-deploy authorization.
 - Exit criteria: Production migration history and function version match the approved release; smoke tests pass; existing clients remain compatible; monitoring shows no regression.
 - Verification: Pre/post schema/version evidence, sanitized deployment logs, authenticated smoke tests, operation-journal checks, and rollback readiness review.
-- Evidence: Pending.
+- Evidence: The 2026-12-16 preflight confirmed production `ride-api-v2` v18 and migration history through `20260927071800`. The first pending migration replaces the Create RPC signature used by v18. The recipient-inbox migration removes legacy shared-topic writes. RG-021 and RG-022 remain VERIFYING.
+- Migration rehearsal: The hosted history and checkout use different IDs for the end-ride cleanup grants. The deployed grants matched the migration, and a scratch-only filename mapping produced a clean production dry-run with 14 pending migrations. Isolated staging replayed the 12-migration baseline with the legacy RPCs needed for parity. Legacy Create/Join/End passed before the candidate migrations. Legacy Create returned HTTP 400 after migration, then the candidate passed Create/Start/active Join replay, group messages, SOS resolution, and End. All 192 Edge tests passed.
+- Realtime rehearsal: Disabling staging Realtime disconnected an open test socket and rejected a fresh connection with HTTP 403. After re-enabling Realtime, the authorized private inbox received a test message, and the retired shared topic was rejected. The test ride was cleaned up. Legacy-client upgrade enforcement and production configuration for route proofs remain open. The rehearsal used staging only.
 - Started: —
 - Completed: —
 - Commit: —
